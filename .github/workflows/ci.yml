@@ -3,8 +3,34 @@ name: CI
 on:
   push:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'script/**'
+      - 'scripts/**'
+      - '.githooks/**'
+      - 'docs/**'
+      - 'AGENTS.md'
+      - 'CODING_STANDARDS.md'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vitest.config.ts'
+      - 'tsconfig*.json'
+      - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'script/**'
+      - 'scripts/**'
+      - '.githooks/**'
+      - 'docs/**'
+      - 'AGENTS.md'
+      - 'CODING_STANDARDS.md'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vitest.config.ts'
+      - 'tsconfig*.json'
+      - '.github/workflows/ci.yml'
 
 jobs:
   test:
@@ -23,6 +49,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Governance verification (fast pipeline)
+        run: python3 scripts/verify_pipeline.py --fast
 
       - name: Run type check
         run: npm run typecheck

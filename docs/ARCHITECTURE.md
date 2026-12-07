@@ -198,6 +198,30 @@ Location: `~/.config/opencode/antigravity-accounts.json`
 
 Contains OAuth refresh tokens - treat as sensitive.
 
+### Account Enforcement Model (2026-12-07)
+
+Google enforces account-level sanctions through distinct 403 shapes, and the
+plugin treats each deterministically:
+
+| Signal | Marker | Selection behavior |
+| --- | --- | --- |
+| 403 `TOS_VIOLATION` ("This service has been disabled in this account for violation of Terms of Service") | `tosBlockedAt` + `tosBlockReason`, account set `enabled=false` | Permanently excluded; no auto-recovery. First occurrence benches immediately, so a disabled account is never re-selected within a turn. |
+| 403 `SUBSCRIPTION_REQUIRED` / Code Assist eligibility | `licenseBlockedUntil` per family (12 h bench) | Excluded for the family until the bench expires or limits are cleared. |
+| 403 verification challenge ("Verify your account to continue") | `verificationRequired` + 10 min cooldown | Excluded from selection while the flag is set; returns only after manual browser verification. |
+| 429 / 403 quota exhaustion | `rateLimitResetTimes` per quota key | Rotated with backoff; returns automatically at reset. |
+
+Bench lifetimes are manual-only: `clearLimits` (accounts RPC) releases the
+markers, and for TOS disables the response message points at the appeal flow
+(`https://antigravity.google.com/appeal`). When every eligible account is
+TOS-disabled the no-candidate path fails with the appeal remediation instead of
+cycling the pool.
+
+Enforcement events (`tos_block`, `verification_required`, `license_bench`) are
+appended to `~/.config/opencode/antigravity-logs/incidents-YYYY-MM.jsonl` by
+`src/plugin/incident-log.ts` - one JSONL line per event with timestamp, account
+index, email, and appeal URL, so Google-side escalation ladders are visible
+after the fact.
+
 ---
 
 ## Configuration

@@ -1,0 +1,3 @@
+# Review ownership routing (Tier R: require review from CODEOWNERS in the
+# main ruleset so ownership routing is enforced, not decorative).
+* @SuperBypassUdinnn

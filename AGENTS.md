@@ -27,8 +27,7 @@ No linter or formatter is configured. Style is enforced by convention (see below
 
 - `strict: true` with extra strictness: `noUncheckedIndexedAccess`, `noImplicitOverride`, `noFallthroughCasesInSwitch`
 - `verbatimModuleSyntax: true` — use `import type` for type-only imports
-- `target: ESNext`, `module: Preserve`, `moduleResolution: bundler`
-- `allowImportingTsExtensions: true` — use `.ts` extensions in imports
+- `target: ESNext`, `module: Preserve`, `moduleResolution: bundler` — relative imports are written WITHOUT file extensions (the dominant repo convention; `allowImportingTsExtensions` is enabled but extensionless is canonical, see `CODING_STANDARDS.md`)
 - No path aliases — all imports are relative
 
 ## Code Style
@@ -36,7 +35,7 @@ No linter or formatter is configured. Style is enforced by convention (see below
 ### Imports
 - Use `import type { ... }` for type-only imports (enforced by `verbatimModuleSyntax`)
 - Named imports only — no default imports in src/
-- Relative paths with `.ts` extensions: `import { foo } from "./bar.ts"`
+- Relative paths WITHOUT extensions: `import { foo } from "./plugin/accounts"` (matches the dominant repo convention)
 - Order: node builtins > external packages > local modules
 
 ### Exports
@@ -147,3 +146,25 @@ Per-account device fingerprints stored in `antigravity-accounts.json`. Each fing
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Detailed architecture guide
 - [docs/ANTIGRAVITY_API_SPEC.md](docs/ANTIGRAVITY_API_SPEC.md) — API reference
 - [CHANGELOG.md](CHANGELOG.md) — Version history
+- [CODING_STANDARDS.md](CODING_STANDARDS.md) — Canonical judgement-call standards for the code-review Standards axis
+
+## Verification & Governance
+
+### Verification Pipeline
+
+- Install hooks once per clone: `bash scripts/install_git_hooks.sh` (sets `git config core.hooksPath .githooks`).
+- Pre-commit hook: `python3 scripts/verify_pipeline.py --fast` — typecheck, knip dead-code warnings, documentation drift gate.
+- Full verification: `python3 scripts/verify_pipeline.py` — adds `npm test` and turns knip findings blocking.
+- Windows contributors: run the Python commands with `python` instead of `python3`; bash hooks require Git Bash or WSL.
+
+### Pre-Commit Code Review
+
+Run the two-axis `code-review` check and resolve blocking findings before committing implementation changes or technical contract documents (`docs/api/**`, `docs/decisions/**`, `CODING_STANDARDS.md`, `docs/contracts/doc-contracts.json`, `AGENTS.md`):
+
+- **Standards axis**: against `CODING_STANDARDS.md` + `.agents/rules/`.
+- **Spec axis**: against `.planning/`, `docs/backlog/features/`, or the originating issue/plan.
+
+### Git & Operational Constraints
+
+- No uninstructed git actions: never create commits, push branches, or open or merge pull requests unless the user commands it in the current turn.
+- No PR to `main` for unfinished work: experimental or in-progress commits stay on their feature branches; a PR targeting `main` lands only when the referenced feature log or plan is fully resolved and verified end-to-end.

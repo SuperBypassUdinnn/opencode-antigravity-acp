@@ -62,22 +62,22 @@
         "test:e2e:v2": "node script/test-opencode-v2.mjs"
     },
     "devDependencies": {
+        "@ai-sdk/provider": "^3.0.19",
         "@types/node": "^24.10.1",
         "@types/proper-lockfile": "^4.1.4",
         "@vitest/coverage-v8": "^4.1.12",
         "@vitest/ui": "^4.1.12",
+        "knip": "^6.53.0",
         "typescript": "^5.0.0",
-        "vitest": "^4.1.12",
-        "zod-to-json-schema": "^3.25.1"
+        "vitest": "^4.1.12"
     },
     "dependencies": {
         "@ai-sdk/google": "^3.0.137",
+        "@openauthjs/openauth": "^0.4.3",
+        "@opencode-ai/plugin": "^0.15.30",
         "@opencode/client": "^2.1.2",
         "@opencode/plugin": "^2.1.2",
-        "@opencode-ai/plugin": "^0.15.30",
-        "@openauthjs/openauth": "^0.4.3",
         "proper-lockfile": "^4.1.2",
-        "xdg-basedir": "^5.1.0",
         "zod": "^4.6.7"
     },
     "overrides": {

@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": [
+    "index.ts",
+    "tui.ts",
+    "src/plugin.ts",
+    "src/v2.ts",
+    "script/**/*.{ts,mjs}",
+    "scripts/**/*.{mjs,sh}"
+  ],
+  "project": ["src/**/*.ts", "script/**/*.{ts,mjs}"],
+  "ignore": ["script/fixtures/**"],
+  "ignoreBinaries": ["opencode", "start", "wslview", "xdg-open"]
+}
