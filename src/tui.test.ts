@@ -3,9 +3,9 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { KeymapLayer } from "@opencode/plugin/tui/context"
 import { AntigravityTuiPlugin } from "./tui.ts"
 
-async function host(actions: Array<string | undefined>, confirmed = false) {
+async function host(actions: Array<string | undefined>, confirmed = false, accountOverrides: Record<string, unknown> = {}) {
   let layer: KeymapLayer | undefined
-  const account = { id: "account-id", email: "saved@example.test", enabled: true, current: true, verificationRequired: false, lastUsed: 1, connectionIDs: ["native-credential"] }
+  const account = { id: "account-id", email: "saved@example.test", enabled: true, current: true, verificationRequired: false, lastUsed: 1, connectionIDs: ["native-credential"], ...accountOverrides }
   const rpc = {
     list: vi.fn(async () => [account]), connections: vi.fn(async () => ({ ids: ["native-credential"] })), quotas: vi.fn(async () => ({ report: "Antigravity claude: 84% remaining; resets tomorrow", accounts: [{ id: account.id, email: account.email, disabled: false, report: "Antigravity claude: 84% remaining; resets tomorrow" }] })),
     update: vi.fn(async () => ({ message: "Account updated" })), models: vi.fn(async () => ({ count: 12 })),
@@ -53,5 +53,28 @@ describe("Antigravity native menu", () => {
   it("cancels the OAuth attempt when the account dialog is dismissed", async () => {
     const result = await host(["add", undefined])
     expect(result.cancel).toHaveBeenCalledWith(expect.objectContaining({ attemptID: "attempt" }))
+  })
+
+  it("parks an account from the menu, defaulting the reason server-side", async () => {
+    const { rpc, select } = await host(["account-id", "park", undefined, undefined])
+    expect(rpc.update).toHaveBeenCalledWith({ id: "account-id", action: "park" }, expect.any(Object))
+    const menu = select.mock.calls[0]![0] as { options: Array<{ title: string }> }
+    // The menu entry for a parked account would carry the [parked] marker.
+    expect(menu.options.some(option => option.title.includes("saved@example.test"))).toBe(true)
+  })
+
+  it("unparks a parked account from the menu", async () => {
+    const { rpc, select } = await host(["account-id", "unpark", undefined, undefined], false, { parked: true, parkedReason: "prune-candidate" })
+    expect(rpc.update).toHaveBeenCalledWith({ id: "account-id", action: "unpark" }, expect.any(Object))
+    const accountMenu = select.mock.calls[1]![0] as { options: Array<{ title: string; value: string }> }
+    // A parked account is offered unpark, not park.
+    expect(accountMenu.options.some(option => option.value === "unpark")).toBe(true)
+    expect(accountMenu.options.some(option => option.value === "park")).toBe(false)
+  })
+
+  it("labels parked accounts in the pool list", async () => {
+    const { select } = await host([undefined], false, { parked: true, parkedReason: "prune-candidate" })
+    const menu = select.mock.calls[0]![0] as { options: Array<{ title: string }> }
+    expect(menu.options.some(option => option.title.includes("[parked]"))).toBe(true)
   })
 })

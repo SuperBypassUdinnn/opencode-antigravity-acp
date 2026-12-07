@@ -234,7 +234,10 @@ reason from the account state (tos-appeal-pending, verification-pending,
 disabled, manual) or takes an explicit one. `clearLimits` does not touch the
 park state: the two are separate decisions. The accounts `list` payload omits
 `parkedReason` entirely when unset - the RPC response encoder rejects
-undefined values.
+undefined values. The TUI account menu (src/tui.ts) exposes the same workflow:
+a Park/Unpark toggle with an optional reason prompt (empty = server-derived),
+"Use this account" disabled while parked, and a `[parked]` marker in the pool
+list.
 
 ---
 

@@ -72,8 +72,9 @@ export const AntigravityTuiPlugin = {
         title: account.email,
         options: [
           { title: "Check quotas / verify access", value: "verify" },
-          { title: "Use this account", value: "select", disabled: !account.enabled },
+          { title: "Use this account", value: "select", disabled: !account.enabled || account.parked === true },
           { title: account.enabled ? "Disable account" : "Enable account", value: account.enabled ? "disable" : "enable" },
+          { title: account.parked ? "Unpark (return to rotation)" : "Park (prune candidate)", value: account.parked ? "unpark" : "park" },
           { title: "Clear rate-limit markers (unlock account)", value: "clear-limits" },
           { title: "Re-authenticate / refresh token", value: "login" },
           { title: "Delete this account", value: "delete" },
@@ -93,7 +94,15 @@ export const AntigravityTuiPlugin = {
         const { ids } = await rpc.connections({ id: account.id }, location())
         for (const credentialID of ids) await ctx.client.credential.remove({ credentialID })
       }
-      if (action !== "enable" && action !== "disable" && action !== "select" && action !== "delete") return
+      if (action === "park") {
+        // Empty reason = the server derives one from the account state.
+        const reason = await ctx.ui.dialog.prompt({ title: "Park reason", description: `Why is ${account.email} a prune candidate? Leave empty to derive it from the account state.` })
+        const trimmed = reason?.trim()
+        const result = await rpc.update({ id: account.id, action: "park", ...(trimmed ? { reason: trimmed } : {}) }, location())
+        ctx.ui.toast.show({ message: result.message, variant: "success" })
+        return
+      }
+      if (action !== "enable" && action !== "disable" && action !== "select" && action !== "delete" && action !== "unpark") return
       const result = await rpc.update({ id: account.id, action }, location())
       ctx.ui.toast.show({ message: result.message, variant: "success" })
     }
@@ -110,7 +119,7 @@ export const AntigravityTuiPlugin = {
               { title: "Clear rate-limit markers on all accounts (unlock pool)", value: "clear-limits-all", category: "Actions" },
               { title: "Refresh available models", value: "models", category: "Actions" },
               ...accounts.map(account => ({
-                title: `${account.email}${account.current ? " [current]" : ""}${account.enabled ? "" : " [disabled]"}${account.verificationRequired ? " [needs verification]" : ""}`,
+                title: `${account.email}${account.current ? " [current]" : ""}${account.enabled ? "" : " [disabled]"}${account.verificationRequired ? " [needs verification]" : ""}${account.parked ? " [parked]" : ""}`,
                 value: account.id,
                 category: "Accounts",
               })),
