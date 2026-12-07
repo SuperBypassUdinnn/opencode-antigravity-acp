@@ -122,4 +122,15 @@ describe("checkAccountsQuota shared sweep", () => {
     await checkAccountsQuota(accounts, {} as never, "antigravity")
     expect(modelsCalls()).toBe(4)
   })
+
+  it("still sweeps parked accounts (quota recovery stays observable)", async () => {
+    const accounts = accountsFixture()
+    accounts[0]!.parkedAt = Date.now()
+    accounts[0]!.parkedReason = "prune-candidate"
+
+    const results = await checkAccountsQuota(accounts, {} as never, "antigravity", { maxAgeMs: 60_000 })
+    expect(modelsCalls()).toBe(2)
+    expect(results[0]?.status).toBe("ok")
+    expect(results[0]?.quota?.groups).toBeDefined()
+  })
 })

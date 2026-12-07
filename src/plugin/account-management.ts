@@ -9,6 +9,17 @@ import { formatResetStamp, formatTwoTierQuotaReport } from "./reset-time.ts"
 import { getHealthTracker } from "./rotation.ts"
 import type { PluginClient } from "./types.ts"
 
+/**
+ * Derives a park reason from the account's current state when the caller
+ * does not supply one, so the parked entry in the list is self-explaining.
+ */
+function defaultParkReason(account: AccountMetadataV3): string {
+  if (account.tosBlockedAt !== undefined) return "tos-appeal-pending"
+  if (account.verificationRequired === true) return "verification-pending"
+  if (account.enabled === false) return "disabled"
+  return "manual"
+}
+
 export const accountID = (account: Pick<AccountMetadataV3, "id" | "refreshToken">) => account.id ?? accountTokenHash(account.refreshToken)
 export const accountPoolIdentity = (accounts: AccountMetadataV3[]) => createHash("sha256")
   .update(accounts.filter(account => account.enabled !== false).map(accountID).sort().join(":")).digest("hex")
@@ -42,6 +53,8 @@ export async function registerAccountManagement(
       id: accountID(account), email: account.email ?? `Account ${index + 1}`,
       enabled: account.enabled !== false, current: index === storage.activeIndex,
       verificationRequired: account.verificationRequired === true, lastUsed: account.lastUsed ?? 0,
+      parked: account.parkedAt !== undefined,
+      parkedReason: account.parkedReason,
     }))
   }
 
@@ -139,7 +152,7 @@ export async function registerAccountManagement(
       return { report: lines.join("\n").trim(), accounts: reports }
       })
     },
-    async update({ id, action }) {
+    async update({ id, action, reason }) {
       await beforeWrite()
       const credentialID = action === "select" ? (await connections(id))[0] : undefined
       const storage = await readAccounts()
@@ -153,12 +166,26 @@ export async function registerAccountManagement(
         const active = await ctx.integration.connection.active("google")
         await ctx.storage.set("pool-selection", active?.type === "credential" ? active.id : "pool")
       }
+      const parkReason = action === "park" ? (reason?.trim() || defaultParkReason(account)) : undefined
+      // Captured pre-write: updateAccounts reloads from disk instead of
+      // mutating this object, so this is the only reliable view of whether
+      // the account is currently parked.
+      const wasParked = account.parkedAt !== undefined
       await updateAccounts(storage => {
         const index = storage.accounts.findIndex(account => accountID(account) === id)
         const account = storage.accounts[index]
         if (!account) throw new Error("Account no longer exists; reopen the menu.")
         if (action === "select" && account.enabled === false) throw new Error("Enable this account before selecting it.")
         if (action === "enable" || action === "disable") account.enabled = action === "enable"
+        if (action === "park") {
+          // Keep the original park timestamp on a re-park; only the reason updates.
+          account.parkedAt ??= Date.now()
+          account.parkedReason = parkReason
+        }
+        if (action === "unpark") {
+          delete account.parkedAt
+          delete account.parkedReason
+        }
         if (action === "select") {
           storage.activeIndex = index
           storage.activeIndexByFamily = { claude: index, gemini: index }
@@ -181,6 +208,8 @@ export async function registerAccountManagement(
       })
       await ctx.storage.remove("model-catalog")
       await afterWrite()
+      if (action === "park") return { message: `Account parked: ${parkReason}. Unpark to return it to rotation.` }
+      if (action === "unpark") return { message: wasParked ? "Account unparked; it returns to rotation." : "Account was not parked." }
       return { message: action === "select" ? "Account selected" : action === "delete" ? "Account deleted" : action === "enable" ? "Account enabled" : "Account disabled" }
     },
     async clearLimits({ id }) {

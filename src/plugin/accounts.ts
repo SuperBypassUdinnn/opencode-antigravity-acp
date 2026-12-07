@@ -212,6 +212,12 @@ export function isTosBlocked(account: Pick<ManagedAccount, "tosBlockedAt">): boo
   return account.tosBlockedAt !== undefined;
 }
 
+/** True when the account is parked out of rotation pending a keep/prune
+ * decision. Parked accounts are still swept, never selected. */
+export function isParked(account: Pick<ManagedAccount, "parkedAt">): boolean {
+  return account.parkedAt !== undefined;
+}
+
 export function calculateBackoffMs(
   reason: RateLimitReason,
   consecutiveFailures: number,
@@ -275,6 +281,10 @@ export interface ManagedAccount {
    * it never expires on a timer and only manual intervention clears it. */
   tosBlockedAt?: number;
   tosBlockReason?: string;
+  /** Pool-management flag: parked out of rotation pending a keep/prune
+   * decision. Still swept, never selected until manually unparked. */
+  parkedAt?: number;
+  parkedReason?: string;
   verificationRequired?: boolean;
   verificationRequiredAt?: number;
   verificationRequiredReason?: string;
@@ -755,6 +765,8 @@ export class AccountManager {
             licenseBlockReason: acc.licenseBlockReason,
             tosBlockedAt: acc.tosBlockedAt,
             tosBlockReason: acc.tosBlockReason,
+            parkedAt: acc.parkedAt,
+            parkedReason: acc.parkedReason,
             verificationRequired: acc.verificationRequired,
             verificationRequiredAt: acc.verificationRequiredAt,
             verificationRequiredReason: acc.verificationRequiredReason,
@@ -1151,7 +1163,7 @@ export class AccountManager {
       clearExpiredRateLimits(current);
       const isLimitedForRequestedStyle = isRateLimitedForHeaderStyle(current, family, headerStyle, model);
       const isOverThreshold = isOverSoftQuotaThreshold(current, family, softQuotaThresholdPercent, softQuotaCacheTtlMs, model, weeklySoftQuotaThresholdPercent);
-      if (!isLimitedForRequestedStyle && !isOverThreshold && !this.isAccountCoolingDown(current) && !isLicenseBlocked(current, family) && !isTosBlocked(current) && current.verificationRequired !== true) {
+      if (!isLimitedForRequestedStyle && !isOverThreshold && !this.isAccountCoolingDown(current) && !isLicenseBlocked(current, family) && !isTosBlocked(current) && !isParked(current) && current.verificationRequired !== true) {
         this.markTouchedForQuota(current, quotaKey);
         setSelection(current);
         return current;
@@ -1188,6 +1200,7 @@ export class AccountManager {
       if (this.isAccountCoolingDown(a)) reasons.push("cooling-down");
       if (isLicenseBlocked(a, family)) reasons.push("license-blocked");
       if (isTosBlocked(a)) reasons.push("tos-blocked");
+      if (isParked(a)) reasons.push("parked");
       if (a.verificationRequired === true) reasons.push("verification-required");
       if (isOverSoftQuotaThreshold(a, family, softQuotaThresholdPercent, softQuotaCacheTtlMs, model, weeklySoftQuotaThresholdPercent)) reasons.push("soft-quota");
       const healthScore = healthTracker.getScore(a.index);
@@ -1206,6 +1219,9 @@ export class AccountManager {
              !this.isAccountCoolingDown(a) &&
              !isLicenseBlocked(a, family) &&
              !isTosBlocked(a) &&
+             // Parked accounts are prune candidates: still swept for
+             // observability, never selected until manually unparked.
+             !isParked(a) &&
              // Google demands verification before serving this account;
              // hammering it only adds enforcement signals. The flag clears
              // when the user completes verification (markAccountVerified).
@@ -1300,6 +1316,27 @@ export class AccountManager {
     // selection path (some quota-freshness helpers do not consult the TOS
     // marker) and surfaces the disable in the accounts list.
     account.enabled = false;
+    this.requestSaveToDisk();
+  }
+
+  /**
+   * Park the account pending a keep/prune decision. Unlike a disable, a
+   * parked account keeps being swept - quota recovery stays observable in
+   * reports - but selection never picks it until clearParked lifts the flag
+   * manually (for example when a cooldown proves shorter than expected).
+   */
+  markParked(account: ManagedAccount, reason: string): void {
+    if (account.parkedAt === undefined) {
+      account.parkedAt = nowMs();
+    }
+    account.parkedReason = reason;
+    this.requestSaveToDisk();
+  }
+
+  /** Lift the park flag: the account returns to the rotation. */
+  clearParked(account: ManagedAccount): void {
+    delete account.parkedAt;
+    delete account.parkedReason;
     this.requestSaveToDisk();
   }
 
@@ -1962,6 +1999,10 @@ export class AccountManager {
           current.tosBlockedAt = account.tosBlockedAt;
           current.tosBlockReason = account.tosBlockReason;
         }
+        if ((account.parkedAt ?? 0) > (current.parkedAt ?? 0)) {
+          current.parkedAt = account.parkedAt;
+          current.parkedReason = account.parkedReason;
+        }
         if ((account.cachedQuotaUpdatedAt ?? 0) > (current.cachedQuotaUpdatedAt ?? 0)) {
           current.cachedQuota = account.cachedQuota;
           current.cachedQuotaUpdatedAt = account.cachedQuotaUpdatedAt;
@@ -2039,6 +2080,8 @@ export class AccountManager {
         licenseBlockReason: a.licenseBlockReason,
         tosBlockedAt: a.tosBlockedAt,
         tosBlockReason: a.tosBlockReason,
+        parkedAt: a.parkedAt,
+        parkedReason: a.parkedReason,
         verificationRequired: a.verificationRequired,
         verificationRequiredAt: a.verificationRequiredAt,
         verificationRequiredReason: a.verificationRequiredReason,

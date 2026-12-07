@@ -215,6 +215,11 @@ export interface AccountMetadataV3 {
    * it never expires on a timer and only manual intervention clears it. */
   tosBlockedAt?: number;
   tosBlockReason?: string;
+  /** Pool-management flag: the account is parked out of rotation pending a
+   * keep/prune decision. Parked accounts are still swept (quota recovery
+   * stays observable) but are never selected until manually unparked. */
+  parkedAt?: number;
+  parkedReason?: string;
 }
 
 export const accountTokenHash = (token: string): string => createHash("sha256").update(token).digest("hex").slice(0, 24);

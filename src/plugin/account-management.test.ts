@@ -267,3 +267,70 @@ describe("account management clearLimits", () => {
     expect(result.message).toMatch(/appeal/)
   })
 })
+
+describe("account management park/unpark", () => {
+  it("parks an account with a reason, surfaces it in the list, and unparks it", async () => {
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+
+    const parked = await handlers.update({ id: accountID(target), action: "park", reason: "prune-candidate: 0% for 3 weeks" }, callContext)
+    expect(parked.message).toMatch(/parked/i)
+    expect(state.storage?.accounts[1]?.parkedAt).toBeDefined()
+    expect(state.storage?.accounts[1]?.parkedReason).toBe("prune-candidate: 0% for 3 weeks")
+
+    const listed = await handlers.list({}, callContext)
+    const summary = listed.find(a => a.id === accountID(target))
+    expect(summary?.parked).toBe(true)
+    expect(summary?.parkedReason).toBe("prune-candidate: 0% for 3 weeks")
+
+    await handlers.update({ id: accountID(target), action: "unpark" }, callContext)
+    expect(state.storage?.accounts[1]?.parkedAt).toBeUndefined()
+    expect(state.storage?.accounts[1]?.parkedReason).toBeUndefined()
+    const relisted = await handlers.list({}, callContext)
+    expect(relisted.find(a => a.id === accountID(target))?.parked).toBe(false)
+  })
+
+  it("derives a default park reason from the account state when none is given", async () => {
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+    target.tosBlockedAt = Date.now()
+    target.tosBlockReason = "TOS_VIOLATION"
+
+    await handlers.update({ id: accountID(target), action: "park" }, callContext)
+
+    expect(state.storage?.accounts[1]?.parkedReason).toMatch(/tos/i)
+  })
+
+  it("unpark on an unparked account is a no-op message, not an error", async () => {
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+
+    const result = await handlers.update({ id: accountID(target), action: "unpark" }, callContext)
+    expect(result.message).toMatch(/not parked/i)
+  })
+
+  it("re-parking keeps the original timestamp and updates the reason", async () => {
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+
+    await handlers.update({ id: accountID(target), action: "park", reason: "first" }, callContext)
+    const firstParkedAt = state.storage?.accounts[1]?.parkedAt
+    await handlers.update({ id: accountID(target), action: "park", reason: "second" }, callContext)
+
+    expect(state.storage?.accounts[1]?.parkedAt).toBe(firstParkedAt)
+    expect(state.storage?.accounts[1]?.parkedReason).toBe("second")
+  })
+
+  it("park state survives clearLimits (independent decisions)", async () => {
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+    target.rateLimitResetTimes = { claude: Date.now() + 3600_000 }
+
+    await handlers.update({ id: accountID(target), action: "park", reason: "prune-candidate" }, callContext)
+    await handlers.clearLimits({ id: accountID(target) }, callContext)
+
+    expect(state.storage?.accounts[1]?.rateLimitResetTimes).toEqual({})
+    expect(state.storage?.accounts[1]?.parkedAt).toBeDefined()
+    expect(state.storage?.accounts[1]?.parkedReason).toBe("prune-candidate")
+  })
+})

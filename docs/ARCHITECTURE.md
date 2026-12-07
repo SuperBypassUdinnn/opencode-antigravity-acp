@@ -222,6 +222,20 @@ appended to `~/.config/opencode/antigravity-logs/incidents-YYYY-MM.jsonl` by
 index, email, and appeal URL, so Google-side escalation ladders are visible
 after the fact.
 
+### Pool Parking (prune flag, 2026-12-07)
+
+`park`/`unpark` (accounts RPC update actions) mark an account as a prune
+candidate without removing it: a parked account is excluded from selection
+(`isParked` gate alongside the TOS/verification/license filters) but keeps
+being swept, so its quota recovery stays observable in reports - including a
+cooldown that proves shorter than the weekly window. `unpark` is the manual
+lift (the analog of clearLimits for this flag); `park` derives a default
+reason from the account state (tos-appeal-pending, verification-pending,
+disabled, manual) or takes an explicit one. `clearLimits` does not touch the
+park state: the two are separate decisions.
+
+---
+
 ### Quota Sweep Sharing and Pacing (2026-12-07)
 
 Every location (and hot-reloaded setup) used to run its own full network sweep,

@@ -8,6 +8,8 @@ export const AccountSummary = z.object({
   current: z.boolean(),
   verificationRequired: z.boolean(),
   lastUsed: z.number(),
+  parked: z.boolean().optional(),
+  parkedReason: z.string().optional(),
 })
 
 export const AntigravityAccountsRpc = Rpc.define({
@@ -20,7 +22,7 @@ export const AntigravityAccountsRpc = Rpc.define({
       output: z.object({ report: z.string(), accounts: z.array(z.object({ id: z.string(), email: z.string(), disabled: z.boolean(), report: z.string() })) }),
     },
     update: {
-      input: z.object({ id: z.string(), action: z.enum(["enable", "disable", "select", "delete"]) }),
+      input: z.object({ id: z.string(), action: z.enum(["enable", "disable", "select", "delete", "park", "unpark"]), reason: z.string().optional() }),
       output: z.object({ message: z.string() }),
     },
     clearLimits: {

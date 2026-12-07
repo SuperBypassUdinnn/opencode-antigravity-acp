@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AccountManager, isBareCapacityExhausted, isCodeAssistEligibilityRejection, isLicenseBlocked, isTosBlocked, isTosViolationRejection, type ModelFamily, type HeaderStyle, parseForbiddenQuotaReason, parseRateLimitReason, calculateBackoffMs, type RateLimitReason, resolveQuotaGroup } from "./accounts";
+import { AccountManager, isBareCapacityExhausted, isCodeAssistEligibilityRejection, isLicenseBlocked, isParked, isTosBlocked, isTosViolationRejection, type ModelFamily, type HeaderStyle, parseForbiddenQuotaReason, parseRateLimitReason, calculateBackoffMs, type RateLimitReason, resolveQuotaGroup } from "./accounts";
 import { saveAccounts, type AccountStorageV4 } from "./storage";
 import type { OAuthAuthDetails } from "./types";
 
@@ -2473,5 +2473,59 @@ describe("per-account request cap", () => {
 
     const selected = manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin");
     expect(selected).not.toBeNull();
+  });
+});
+
+describe("parked accounts (prune flag)", () => {
+  function plainAccount(refreshToken: string, overrides: Record<string, unknown> = {}) {
+    return { refreshToken, projectId: "project", addedAt: 1, lastUsed: 1, ...overrides };
+  }
+
+  it("excludes parked accounts from selection until manually unparked", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("parked", { parkedAt: 123, parkedReason: "prune-candidate" }), plainAccount("active")],
+    });
+    expect(isParked(manager.getAccounts()[0]!)).toBe(true);
+    expect(manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin")?.parts.refreshToken).toBe("active");
+
+    // Lift the flag: the account returns to the rotation.
+    manager.clearParked(manager.getAccounts()[0]!);
+    const picks = new Set<string>();
+    for (let i = 0; i < 2; i++) {
+      const pick = manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin");
+      if (pick) picks.add(pick.parts.refreshToken);
+    }
+    expect(picks.has("parked")).toBe(true);
+  });
+
+  it("persists park state through saveToDisk", async () => {
+    const save = vi.mocked(saveAccounts);
+    save.mockClear();
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("park-me")],
+    });
+    manager.markParked(manager.getAccounts()[0]!, "prune-candidate: dead since November");
+    await manager.saveToDisk();
+
+    const written = save.mock.calls.at(-1)?.[0]?.accounts[0];
+    expect(written?.parkedAt).toBeDefined();
+    expect(written?.parkedReason).toBe("prune-candidate: dead since November");
+  });
+
+  it("reloads parked state from storage and keeps the account excluded", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [
+        plainAccount("stored-parked", { parkedAt: 456, parkedReason: "verification-pending" }),
+        plainAccount("fresh"),
+      ],
+    });
+    expect(isParked(manager.getAccounts()[0]!)).toBe(true);
+    expect(manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin")?.parts.refreshToken).toBe("fresh");
   });
 });
