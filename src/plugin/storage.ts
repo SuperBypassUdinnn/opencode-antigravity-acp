@@ -213,6 +213,11 @@ export interface AccountMetadataV3 {
   /** Deterministic product-license rejection bench per family (SUBSCRIPTION_REQUIRED). */
   licenseBlockedUntil?: { claude?: number; gemini?: number };
   licenseBlockReason?: string;
+  /** Set when Google disabled the account service-wide for a Terms of Service
+   * violation (403 TOS_VIOLATION). Permanent from the plugin's perspective:
+   * it never expires on a timer and only manual intervention clears it. */
+  tosBlockedAt?: number;
+  tosBlockReason?: string;
 }
 
 export const accountTokenHash = (token: string): string => createHash("sha256").update(token).digest("hex").slice(0, 24);

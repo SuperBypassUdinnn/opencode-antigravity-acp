@@ -186,6 +186,7 @@ export async function registerAccountManagement(
     async clearLimits({ id }) {
       await beforeWrite()
       let cleared = 0
+      let clearedTos = 0
       await updateAccounts(storage => {
         for (const [index, account] of storage.accounts.entries()) {
           if (id && accountID(account) !== id) continue
@@ -193,14 +194,20 @@ export async function registerAccountManagement(
           const hadMarkers = Object.keys(account.rateLimitResetTimes ?? {}).length > 0
             || account.coolingDownUntil !== undefined
             || account.licenseBlockedUntil !== undefined
+            || account.tosBlockedAt !== undefined
           account.rateLimitResetTimes = {}
           delete account.coolingDownUntil
           delete account.cooldownReason
           // Release license/eligibility benches too: the user clears limits
           // after fixing the underlying cause (e.g. completing age
-          // verification), so the bench must not outlive the fix.
+          // verification), so the bench must not outlive the fix. The TOS
+          // disable only lifts when Google restores the account after an
+          // appeal, so clearing it is a deliberate user decision.
           delete account.licenseBlockedUntil
           delete account.licenseBlockReason
+          if (account.tosBlockedAt !== undefined) clearedTos++
+          delete account.tosBlockedAt
+          delete account.tosBlockReason
           // Health penalties live in a process-wide tracker, so a disk clear
           // alone would leave the hybrid gate excluding the account.
           getHealthTracker().reset(index)
@@ -209,10 +216,13 @@ export async function registerAccountManagement(
       })
       // Rebuild the account manager from the cleared disk state.
       await beforeWrite()
+      const tosWarning = clearedTos > 0
+        ? " Note: a TOS-disabled account keeps returning 403 until Google restores it after an appeal at https://antigravity.google.com/appeal."
+        : ""
       return {
         message: cleared > 0
-          ? `Cleared rate-limit and license-bench markers on ${cleared} account(s)`
-          : "No rate-limit or license-bench markers found to clear",
+          ? `Cleared rate-limit, license-bench, and TOS-disable markers on ${cleared} account(s).${tosWarning}`
+          : "No rate-limit, license-bench, or TOS-disable markers found to clear",
         cleared,
       }
     },

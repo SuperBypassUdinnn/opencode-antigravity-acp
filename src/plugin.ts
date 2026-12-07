@@ -44,7 +44,8 @@ import { fetchWithStallGuard, isStalledError, stallBodyIdleMs } from "./plugin/s
 import { AntigravityTokenRefreshError, refreshAccessToken } from "./plugin/token";
 import { startOAuthListener, type OAuthListener } from "./plugin/server";
 import { clearAccounts, loadAccounts, saveAccountCredentials, saveAccounts, saveAccountsReplace, updateAccountCredentials, updateAccounts, type AccountStorageV4 } from "./plugin/storage";
-import { AccountManager, type ModelFamily, type RateLimitReason, parseForbiddenQuotaReason, parseRateLimitReason, isBareCapacityExhausted, isCodeAssistEligibilityRejection, calculateBackoffMs, computeSoftQuotaCacheTtlMs } from "./plugin/accounts";
+import { AccountManager, type ModelFamily, type RateLimitReason, parseForbiddenQuotaReason, parseRateLimitReason, isBareCapacityExhausted, isCodeAssistEligibilityRejection, isTosViolationRejection, calculateBackoffMs, computeSoftQuotaCacheTtlMs } from "./plugin/accounts";
+import { logPluginIncident } from "./plugin/incident-log";
 import { formatWaitTime } from "./plugin/logging-utils";
 import { formatQuotaResetSuffix, formatResetStamp } from "./plugin/reset-time";
 import { createAutoUpdateCheckerHook } from "./hooks/auto-update-checker";
@@ -2026,6 +2027,18 @@ export const createAntigravityPlugin = (providerId: string) => async (
             );
 
             if (!account) {
+              // A pool whose every enabled account is TOS-disabled cannot
+              // recover by any wait: Google removed the service from those
+              // accounts until an appeal succeeds, so fail with the appeal
+              // flow instead of cycling the pool for hours.
+              const tosSummary = accountManager.tosBenchSummary(eligible);
+              if (tosSummary.allBlocked) {
+                checkAborted();
+                throw new Error(
+                  `Google disabled all ${tosSummary.enabledCount} enabled account(s) for a Terms of Service violation, so no eligible account remains. ` +
+                  `Submit an appeal for one of the accounts at https://antigravity.google.com/appeal, then clear limits from /antigravity to return it to rotation.`
+                );
+              }
               // A pool whose every enabled account carries a deterministic
               // 403 bench (product license or Code Assist eligibility) cannot
               // recover by waiting: fail with the remediation instead of a
@@ -2716,6 +2729,12 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     accountManager.markAccountVerificationRequired(account.index, verificationReason, extracted.verifyUrl);
                     accountManager.markAccountCoolingDown(account, cooldownMs, "validation-required");
                     accountManager.markRateLimited(account, cooldownMs, family, headerStyle, model);
+                    logPluginIncident("verification_required", {
+                      index: account.index,
+                      email: account.email,
+                      reason: verificationReason,
+                      verifyUrl: extracted.verifyUrl ?? null,
+                    });
 
                     const label = account.email || `Account ${account.index + 1}`;
                     if (accountManager.shouldShowAccountToast(account.index, 60000)) {
@@ -2794,6 +2813,13 @@ export const createAntigravityPlugin = (providerId: string) => async (
                   if (bodyInfo.reason === "SUBSCRIPTION_REQUIRED" || eligibilityRejection) {
                     const benchReason = eligibilityRejection ? "CODE_ASSIST_ELIGIBILITY" : "SUBSCRIPTION_REQUIRED";
                     const benchMs = accountManager.markLicenseBlocked(account, family, LICENSE_BENCH_MS, benchReason);
+                    logPluginIncident("license_bench", {
+                      index: account.index,
+                      email: account.email,
+                      family,
+                      reason: benchReason,
+                      benchMs,
+                    });
                     const label = account.email || `Account ${account.index + 1}`;
                     const benchCause = eligibilityRejection
                       ? "not eligible for Gemini Code Assist (verify age at accounts.google.com)"
@@ -2825,6 +2851,43 @@ export const createAntigravityPlugin = (providerId: string) => async (
                       // so synthetic responses must use the Gemini SSE chunk format.
                       return createSyntheticGeminiErrorResponse(licenseMessage, prepared.requestedModel);
                     }
+                    lastFailure = createFailureContext(response);
+                    shouldSwitchAccount = true;
+                    break;
+                  }
+
+                  // A Terms of Service disable is service-wide and permanent
+                  // from the plugin's perspective: Google removed the product
+                  // from the account until an appeal succeeds, so benching
+                  // immediately and rotating is the only useful reaction.
+                  // Repeated requests from a disabled account add enforcement
+                  // signals and risk widening it to linked accounts
+                  // (2026-12-07 incident: the same disabled account was
+                  // re-selected 5x in one turn because no marker existed).
+                  if (isTosViolationRejection(403, bodyInfo, errorBodyText)) {
+                    const tosReason = bodyInfo.reason ?? "TOS_VIOLATION";
+                    const appealUrl = errorBodyText.match(/"appeal_url":\s*"([^"]+)"/)?.[1] ?? "https://antigravity.google.com/appeal";
+                    accountManager.markTosBlocked(account, tosReason);
+                    logPluginIncident("tos_block", {
+                      index: account.index,
+                      email: account.email,
+                      family,
+                      model: model ?? null,
+                      reason: tosReason,
+                      appealUrl,
+                    });
+
+                    const label = account.email || `Account ${account.index + 1}`;
+                    if (accountManager.shouldShowAccountToast(account.index, 60000)) {
+                      await showToast(
+                        `${label}: disabled by Google for a Terms of Service violation. Appeal: ${appealUrl}`,
+                        "warning",
+                      );
+                      accountManager.markToastShown(account.index);
+                    }
+                    pushDebug(`tos-bench: idx=${account.index} reason=${tosReason} appeal=${appealUrl}`);
+                    getHealthTracker().recordFailure(account.index);
+
                     lastFailure = createFailureContext(response);
                     shouldSwitchAccount = true;
                     break;

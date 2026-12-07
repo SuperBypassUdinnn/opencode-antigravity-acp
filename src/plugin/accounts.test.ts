@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AccountManager, isBareCapacityExhausted, isCodeAssistEligibilityRejection, isLicenseBlocked, type ModelFamily, type HeaderStyle, parseForbiddenQuotaReason, parseRateLimitReason, calculateBackoffMs, type RateLimitReason, resolveQuotaGroup } from "./accounts";
+import { AccountManager, isBareCapacityExhausted, isCodeAssistEligibilityRejection, isLicenseBlocked, isTosBlocked, isTosViolationRejection, type ModelFamily, type HeaderStyle, parseForbiddenQuotaReason, parseRateLimitReason, calculateBackoffMs, type RateLimitReason, resolveQuotaGroup } from "./accounts";
 import { saveAccounts, type AccountStorageV4 } from "./storage";
 import type { OAuthAuthDetails } from "./types";
 
@@ -2390,5 +2390,105 @@ describe("isBareCapacityExhausted", () => {
 
   it("matches the snake_case RESOURCE_EXHAUSTED wording too", () => {
     expect(isBareCapacityExhausted(429, { message: "RESOURCE_EXHAUSTED" })).toBe(true);
+  });
+});
+
+describe("TOS violation bench", () => {
+  const TOS_BODY = {
+    reason: "TOS_VIOLATION",
+    message: "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.",
+  };
+
+  function plainAccount(refreshToken: string, overrides: Record<string, unknown> = {}) {
+    return { refreshToken, projectId: "project", addedAt: 1, lastUsed: 1, ...overrides };
+  }
+
+  it("classifies the captured 2026-12-07 TOS_VIOLATION 403", () => {
+    expect(isTosViolationRejection(403, TOS_BODY)).toBe(true);
+  });
+
+  it("classifies a TOS disable that arrives without the reason field", () => {
+    expect(isTosViolationRejection(403, { message: TOS_BODY.message })).toBe(true);
+  });
+
+  it("classifies from raw body text when structured fields are absent", () => {
+    expect(isTosViolationRejection(403, {}, JSON.stringify(TOS_BODY))).toBe(true);
+  });
+
+  it("rejects non-403 statuses and unrelated 403 reasons", () => {
+    expect(isTosViolationRejection(429, TOS_BODY)).toBe(false);
+    expect(isTosViolationRejection(403, { reason: "SUBSCRIPTION_REQUIRED", message: "product license missing" })).toBe(false);
+    expect(isTosViolationRejection(403, { reason: "RESOURCE_EXHAUSTED", message: "quota exceeded" })).toBe(false);
+    expect(isTosViolationRejection(403, { message: "permission denied for this model" })).toBe(false);
+  });
+
+  it("benches the account permanently and selection skips it", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("tos-hit"), plainAccount("healthy")],
+    });
+    const blocked = manager.getAccounts()[0]!;
+    manager.markTosBlocked(blocked, "TOS_VIOLATION");
+
+    expect(isTosBlocked(blocked)).toBe(true);
+    expect(blocked.tosBlockedAt).toBeDefined();
+    expect(blocked.enabled).toBe(false);
+    expect(manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin")?.parts.refreshToken).toBe("healthy");
+  });
+
+  it("returns no candidate once every enabled account carries the TOS bench", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("a"), plainAccount("b")],
+    });
+    for (const acc of manager.getAccounts()) {
+      manager.markTosBlocked(acc, "TOS_VIOLATION");
+    }
+    expect(manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin")).toBeNull();
+    expect(manager.tosBenchSummary(() => true).allBlocked).toBe(true);
+  });
+
+  it("persists the bench fields through saveToDisk", async () => {
+    const save = vi.mocked(saveAccounts);
+    save.mockClear();
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("persist")],
+    });
+    manager.markTosBlocked(manager.getAccounts()[0]!, "TOS_VIOLATION");
+    await manager.saveToDisk();
+
+    const written = save.mock.calls.at(-1)?.[0]?.accounts[0];
+    expect(written?.tosBlockedAt).toBeDefined();
+    expect(written?.tosBlockReason).toBe("TOS_VIOLATION");
+    expect(written?.enabled).toBe(false);
+  });
+
+  it("reloads a persisted TOS bench from storage and keeps the account excluded", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [
+        plainAccount("stored", { tosBlockedAt: 123, tosBlockReason: "TOS_VIOLATION" }),
+        plainAccount("fresh"),
+      ],
+    });
+    expect(isTosBlocked(manager.getAccounts()[0]!)).toBe(true);
+    expect(manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin")?.parts.refreshToken).toBe("fresh");
+  });
+
+  it("excludes verification-pending accounts from selection", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [
+        plainAccount("needs-verify", { verificationRequired: true, verificationRequiredReason: "Verify your account to continue." }),
+        plainAccount("clear"),
+      ],
+    });
+    expect(manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin")?.parts.refreshToken).toBe("clear");
   });
 });

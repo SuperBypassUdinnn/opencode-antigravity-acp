@@ -252,4 +252,18 @@ describe("account management clearLimits", () => {
     expect(state.storage?.accounts[1]?.licenseBlockReason).toBeUndefined()
     expect(result.message).toMatch(/license-bench/)
   })
+
+  it("releases the TOS disable marker together with the other markers", async () => {
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+    target.tosBlockedAt = Date.now()
+    target.tosBlockReason = "TOS_VIOLATION"
+
+    const result = await handlers.clearLimits({ id: accountID(target) }, callContext)
+
+    expect(result.cleared).toBe(1)
+    expect(state.storage?.accounts[1]?.tosBlockedAt).toBeUndefined()
+    expect(state.storage?.accounts[1]?.tosBlockReason).toBeUndefined()
+    expect(result.message).toMatch(/appeal/)
+  })
 })

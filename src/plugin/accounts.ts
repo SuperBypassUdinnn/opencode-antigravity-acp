@@ -182,6 +182,37 @@ export function isCodeAssistEligibilityRejection(
   return /not eligible for gemini code assist for individuals/i.test(body.message ?? "");
 }
 
+/**
+ * Account-wide Terms of Service disable (403 PERMISSION_DENIED,
+ * `reason: TOS_VIOLATION`): "This service has been disabled in this account
+ * for violation of Terms of Service. Please submit an appeal to continue
+ * using this product." First observed 2026-12-07 on daily-cloudcode-pa.
+ * Retrying cannot succeed - the service itself is removed from the account
+ * until an appeal at https://antigravity.google.com/appeal succeeds - and
+ * repeated requests from a disabled account risk widening enforcement to
+ * linked accounts, so the caller must bench the account permanently.
+ * The message-text fallback covers bodies whose ErrorInfo reason is stripped
+ * by a proxy layer.
+ */
+export function isTosViolationRejection(
+  status: number,
+  body: { reason?: string; message?: string },
+  rawBody?: string,
+): boolean {
+  if (status !== 403) return false;
+  if (body.reason?.toUpperCase() === "TOS_VIOLATION") return true;
+  const text = [body.message, rawBody]
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .join(" ");
+  return /violation of terms of service|this service has been disabled in this account/i.test(text);
+}
+
+/** True when Google disabled the account service-wide (TOS_VIOLATION).
+ * Permanent: unlike license benches there is no expiry timestamp. */
+export function isTosBlocked(account: Pick<ManagedAccount, "tosBlockedAt">): boolean {
+  return account.tosBlockedAt !== undefined;
+}
+
 export function calculateBackoffMs(
   reason: RateLimitReason,
   consecutiveFailures: number,
@@ -244,6 +275,11 @@ export interface ManagedAccount {
    * account for that family until this timestamp. */
   licenseBlockedUntil?: Partial<Record<ModelFamily, number>>;
   licenseBlockReason?: string;
+  /** Google disabled the account service-wide for a Terms of Service
+   * violation (403 TOS_VIOLATION). Permanent from the plugin's perspective:
+   * it never expires on a timer and only manual intervention clears it. */
+  tosBlockedAt?: number;
+  tosBlockReason?: string;
   verificationRequired?: boolean;
   verificationRequiredAt?: number;
   verificationRequiredReason?: string;
@@ -721,6 +757,8 @@ export class AccountManager {
             cachedQuotaUpdatedAt: acc.cachedQuotaUpdatedAt,
             licenseBlockedUntil: acc.licenseBlockedUntil,
             licenseBlockReason: acc.licenseBlockReason,
+            tosBlockedAt: acc.tosBlockedAt,
+            tosBlockReason: acc.tosBlockReason,
             verificationRequired: acc.verificationRequired,
             verificationRequiredAt: acc.verificationRequiredAt,
             verificationRequiredReason: acc.verificationRequiredReason,
@@ -1091,7 +1129,7 @@ export class AccountManager {
       clearExpiredRateLimits(current);
       const isLimitedForRequestedStyle = isRateLimitedForHeaderStyle(current, family, headerStyle, model);
       const isOverThreshold = isOverSoftQuotaThreshold(current, family, softQuotaThresholdPercent, softQuotaCacheTtlMs, model, weeklySoftQuotaThresholdPercent);
-      if (!isLimitedForRequestedStyle && !isOverThreshold && !this.isAccountCoolingDown(current) && !isLicenseBlocked(current, family)) {
+      if (!isLimitedForRequestedStyle && !isOverThreshold && !this.isAccountCoolingDown(current) && !isLicenseBlocked(current, family) && !isTosBlocked(current) && current.verificationRequired !== true) {
         this.markTouchedForQuota(current, quotaKey);
         setSelection(current);
         return current;
@@ -1127,6 +1165,8 @@ export class AccountManager {
       if (isRateLimitedForHeaderStyle(a, family, headerStyle, model)) reasons.push("rate-limited");
       if (this.isAccountCoolingDown(a)) reasons.push("cooling-down");
       if (isLicenseBlocked(a, family)) reasons.push("license-blocked");
+      if (isTosBlocked(a)) reasons.push("tos-blocked");
+      if (a.verificationRequired === true) reasons.push("verification-required");
       if (isOverSoftQuotaThreshold(a, family, softQuotaThresholdPercent, softQuotaCacheTtlMs, model, weeklySoftQuotaThresholdPercent)) reasons.push("soft-quota");
       const healthScore = healthTracker.getScore(a.index);
       if (healthScore < minUsable) reasons.push(`health=${healthScore}<${minUsable}`);
@@ -1139,10 +1179,15 @@ export class AccountManager {
     const available = this.accounts.filter((a) => {
       clearExpiredRateLimits(a);
       return a.enabled !== false && eligible(a) &&
-             !isRateLimitedForHeaderStyle(a, family, headerStyle, model) && 
+             !isRateLimitedForHeaderStyle(a, family, headerStyle, model) &&
              !isOverSoftQuotaThreshold(a, family, softQuotaThresholdPercent, softQuotaCacheTtlMs, model, weeklySoftQuotaThresholdPercent) &&
              !this.isAccountCoolingDown(a) &&
-             !isLicenseBlocked(a, family);
+             !isLicenseBlocked(a, family) &&
+             !isTosBlocked(a) &&
+             // Google demands verification before serving this account;
+             // hammering it only adds enforcement signals. The flag clears
+             // when the user completes verification (markAccountVerified).
+             a.verificationRequired !== true;
     });
 
     if (available.length === 0) {
@@ -1214,6 +1259,48 @@ export class AccountManager {
       benchedCount: benched.length,
       enabledCount: candidates.length,
       reasons,
+    };
+  }
+
+  /**
+   * Disable the account after a Google-side Terms of Service enforcement
+   * action (403 TOS_VIOLATION). Unlike a license bench this is service-wide
+   * and has no expiry: only the user clearing limits after a successful
+   * appeal returns the account to rotation. Persisted immediately so a
+   * restart cannot resurrect a disabled account into the retry loop.
+   */
+  markTosBlocked(account: ManagedAccount, reason: string): void {
+    if (account.tosBlockedAt === undefined) {
+      account.tosBlockedAt = nowMs();
+    }
+    account.tosBlockReason = reason;
+    // Mirror a manual disable: enabled=false removes the account from every
+    // selection path (some quota-freshness helpers do not consult the TOS
+    // marker) and surfaces the disable in the accounts list.
+    account.enabled = false;
+    this.requestSaveToDisk();
+  }
+
+  /**
+   * Summarize TOS disables among accounts with model access, mirroring
+   * licenseBenchSummary. Candidates are counted across ALL accounts with the
+   * eligibility filter - not only enabled ones - because the TOS bench itself
+   * disables the account (markTosBlocked sets enabled=false); filtering by
+   * enabled here would empty the candidate set and never report allBlocked.
+   * When every candidate carries the disable, no wait time can recover the
+   * pool and the caller must fail with the appeal flow.
+   */
+  tosBenchSummary(eligible: (account: ManagedAccount) => boolean = () => true): {
+    allBlocked: boolean;
+    blockedCount: number;
+    enabledCount: number;
+  } {
+    const candidates = this.accounts.filter(account => eligible(account));
+    const blocked = candidates.filter(account => isTosBlocked(account));
+    return {
+      allBlocked: candidates.length > 0 && blocked.length === candidates.length,
+      blockedCount: blocked.length,
+      enabledCount: candidates.length,
     };
   }
 
@@ -1822,6 +1909,10 @@ export class AccountManager {
             current.licenseBlockReason = account.licenseBlockReason;
           }
         }
+        if ((account.tosBlockedAt ?? 0) > (current.tosBlockedAt ?? 0)) {
+          current.tosBlockedAt = account.tosBlockedAt;
+          current.tosBlockReason = account.tosBlockReason;
+        }
         if ((account.cachedQuotaUpdatedAt ?? 0) > (current.cachedQuotaUpdatedAt ?? 0)) {
           current.cachedQuota = account.cachedQuota;
           current.cachedQuotaUpdatedAt = account.cachedQuotaUpdatedAt;
@@ -1907,6 +1998,8 @@ export class AccountManager {
         cachedQuotaUpdatedAt: a.cachedQuotaUpdatedAt,
         licenseBlockedUntil: a.licenseBlockedUntil && Object.keys(a.licenseBlockedUntil).length > 0 ? a.licenseBlockedUntil : undefined,
         licenseBlockReason: a.licenseBlockReason,
+        tosBlockedAt: a.tosBlockedAt,
+        tosBlockReason: a.tosBlockReason,
         verificationRequired: a.verificationRequired,
         verificationRequiredAt: a.verificationRequiredAt,
         verificationRequiredReason: a.verificationRequiredReason,
