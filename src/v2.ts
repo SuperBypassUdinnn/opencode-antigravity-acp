@@ -187,9 +187,15 @@ export const AntigravityV2Plugin = Plugin.define({
       const accounts = stored?.accounts.filter(account => account.enabled !== false) ?? []
       hasSavedAccounts = accounts.length > 0
       if (!accounts.length) throw new Error("No enabled Google accounts. Add or enable an account first.")
+      // Sweep pacing: the shared cache (TTL = quota_refresh_interval_minutes)
+      // collapses the N-locations-x-pool-size burst into one network pass, and
+      // the inter-account jitter de-correlates the remaining calls.
+      const config = loadConfig(ctx.location.directory)
       const results = await checkAccountsQuota(accounts, client, PROVIDER_ID, {
         onAccountUpdated: saveAccountCredentials,
         signal: lifetime.signal,
+        maxAgeMs: config.quota_refresh_interval_minutes * 60_000,
+        jitterMs: config.quota_sweep_jitter_ms,
       })
       const successful = results.filter(result => result.quota?.models && Object.keys(result.quota.models).length)
       const models: Record<string, AvailableModel> = {}

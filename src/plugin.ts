@@ -2024,6 +2024,10 @@ export const createAntigravityPlugin = (providerId: string) => async (
               // free_tier_first drains the pool's free accounts on every round
               // for free-tier model requests before any pro account is used.
               config.free_tier_first,
+              // Soft per-account request cap (0 = disabled): prefer an
+              // under-cap account so one account never carries the pool's
+              // whole traffic distribution.
+              config.max_requests_per_account_per_hour,
             );
 
             if (!account) {

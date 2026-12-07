@@ -679,6 +679,9 @@ export class AccountManager {
   /** Free accounts already handed one warm-up request in this process, so a
    * missing weekly bucket cannot cause repeated pokes. */
   private freeWarmupSelected = new Set<number>();
+  /** Sliding-window successful-request timestamps per account index (1 h). */
+  private requestTimestamps = new Map<number, number[]>();
+  private selectionSummaryCount = 0;
   private sessionOffsetApplied: Record<ModelFamily, boolean> = {
     claude: false,
     gemini: false,
@@ -984,7 +987,43 @@ export class AccountManager {
     return candidates[0] ?? null;
   }
 
+  /**
+   * Public selection entry. `requestCapPerHour` is a soft per-account cap
+   * (0 = disabled): when the strategy's pick already reached the cap, the
+   * least-recently-used eligible account under the cap is preferred, falling
+   * back to the strategy's pick when no under-cap account exists. The cap is
+   * a preference layer above the strategy - it never returns null on its own.
+   */
   getCurrentOrNextForFamily(
+    family: ModelFamily,
+    model?: string | null,
+    strategy: AccountSelectionStrategy = 'sticky',
+    headerStyle: HeaderStyle = 'antigravity',
+    pidOffsetEnabled: boolean = false,
+    softQuotaThresholdPercent: number = 100,
+    softQuotaCacheTtlMs: number = 10 * 60 * 1000,
+    eligible: (account: ManagedAccount) => boolean = () => true,
+    weeklySoftQuotaThresholdPercent: number = 100,
+    freeAccountFirst: boolean = true,
+    freeTierFirst: boolean = false,
+    requestCapPerHour: number = 0,
+  ): ManagedAccount | null {
+    const primary = this.selectAccountForFamily(family, model, strategy, headerStyle, pidOffsetEnabled, softQuotaThresholdPercent, softQuotaCacheTtlMs, eligible, weeklySoftQuotaThresholdPercent, freeAccountFirst, freeTierFirst);
+    if (!primary || requestCapPerHour <= 0) return primary;
+    if (!this.isOverRequestCap(primary.index, requestCapPerHour)) return primary;
+
+    const underCap = this.accounts
+      .filter(a => a.enabled !== false && eligible(a) && a.index !== primary.index && !this.isOverRequestCap(a.index, requestCapPerHour))
+      .sort((a, b) => (a.lastUsed ?? 0) - (b.lastUsed ?? 0));
+    const fallback = underCap[0];
+    if (!fallback) return primary;
+    debugLogToFile(
+      `[SelectionGate] request-cap override primary=idx${primary.index} -> idx${fallback.index} cap=${requestCapPerHour}/h`,
+    );
+    return fallback;
+  }
+
+  private selectAccountForFamily(
     family: ModelFamily,
     model?: string | null,
     strategy: AccountSelectionStrategy = 'sticky',
@@ -1306,14 +1345,41 @@ export class AccountManager {
 
   /**
    * Mark an account as used after a successful API request.
-   * This updates the lastUsed timestamp for freshness calculations.
-   * Should be called AFTER request completion, not during account selection.
+   * This updates the lastUsed timestamp for freshness calculations and
+   * records the sliding-window request count backing the per-account soft
+   * cap. Should be called AFTER request completion, not during account
+   * selection.
    */
   markAccountUsed(accountIndex: number): void {
     const account = this.accounts.find(a => a.index === accountIndex);
     if (account) {
       account.lastUsed = nowMs();
     }
+
+    const now = nowMs();
+    const window = this.requestTimestamps.get(accountIndex) ?? [];
+    const recent = window.filter((ts) => now - ts < 3_600_000);
+    recent.push(now);
+    this.requestTimestamps.set(accountIndex, recent);
+
+    // Compact per-account distribution line every 25 requests so the debug
+    // file answers "which account carries the traffic" without grepping every
+    // [Account] Selected line.
+    this.selectionSummaryCount += 1;
+    if (this.selectionSummaryCount % 25 === 0) {
+      const counts = [...this.requestTimestamps.entries()]
+        .map(([index, stamps]) => `idx${index}=${stamps.length}`)
+        .join(" ");
+      debugLogToFile(`[SelectionSummary] requests=${this.selectionSummaryCount} per-account: ${counts}`);
+    }
+  }
+
+  /** True when the account reached the soft per-hour request cap. */
+  isOverRequestCap(accountIndex: number, capPerHour: number): boolean {
+    if (capPerHour <= 0) return false;
+    const now = nowMs();
+    const recent = (this.requestTimestamps.get(accountIndex) ?? []).filter((ts) => now - ts < 3_600_000);
+    return recent.length >= capPerHour;
   }
 
   markRateLimitedWithReason(

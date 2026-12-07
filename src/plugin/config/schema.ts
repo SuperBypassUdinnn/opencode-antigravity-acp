@@ -413,7 +413,26 @@ export const AntigravityConfigSchema = z.object({
     * @default 15
     */
    quota_refresh_interval_minutes: z.number().min(0).max(60).default(15),
-   
+
+   /**
+    * Pause between per-account fetches inside one quota sweep (in ms).
+    * Paces the burst so 26 accounts are not queried back-to-back from one
+    * IP; 0 disables the pause.
+    *
+    * @default 250
+    */
+   quota_sweep_jitter_ms: z.number().min(0).max(10_000).default(250),
+
+   /**
+    * Soft per-account cap on successful requests per rolling hour. When the
+    * strategy's pick reached the cap, the least-recently-used eligible
+    * account under the cap is preferred; falls back to the capped account
+    * when no under-cap account exists. 0 disables the cap.
+    *
+    * @default 0
+    */
+   max_requests_per_account_per_hour: z.number().min(0).max(10_000).default(0),
+
    /**
     * How long quota cache is considered fresh for threshold checks (in minutes).
     * After this time, cache is stale and account is allowed (fail-open).
@@ -501,6 +520,8 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   soft_quota_threshold_percent: 90,
   weekly_soft_quota_threshold_percent: 99,
   quota_refresh_interval_minutes: 15,
+  quota_sweep_jitter_ms: 250,
+  max_requests_per_account_per_hour: 0,
   soft_quota_cache_ttl_minutes: "auto",
   auto_update: true,
   signature_cache: {

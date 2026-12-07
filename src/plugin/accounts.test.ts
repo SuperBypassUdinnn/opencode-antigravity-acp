@@ -2492,3 +2492,63 @@ describe("TOS violation bench", () => {
     expect(manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin")?.parts.refreshToken).toBe("clear");
   });
 });
+
+describe("per-account request cap", () => {
+  function plainAccount(refreshToken: string, overrides: Record<string, unknown> = {}) {
+    return { refreshToken, projectId: "project", addedAt: 1, lastUsed: 1, ...overrides };
+  }
+
+  it("prefers an account under the cap when another reached it", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("capped"), plainAccount("fresh")],
+    });
+    manager.markAccountUsed(0);
+    manager.markAccountUsed(0);
+
+    const selected = manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin", "antigravity", false, 100, 10 * 60_000, () => true, 100, false, false, 2);
+    expect(selected?.parts.refreshToken).toBe("fresh");
+  });
+
+  it("keeps accounts selectable while they are under the cap", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("a"), plainAccount("b")],
+    });
+    manager.markAccountUsed(0);
+
+    const selected = manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin", "antigravity", false, 100, 10 * 60_000, () => true, 100, false, false, 2);
+    expect(selected).not.toBeNull();
+  });
+
+  it("falls back to capped accounts when every candidate reached the cap", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("a"), plainAccount("b")],
+    });
+    for (const index of [0, 1]) {
+      manager.markAccountUsed(index);
+      manager.markAccountUsed(index);
+    }
+
+    const selected = manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin", "antigravity", false, 100, 10 * 60_000, () => true, 100, false, false, 2);
+    expect(selected).not.toBeNull();
+  });
+
+  it("cap defaults to disabled (0 means unlimited)", () => {
+    const manager = new AccountManager(undefined, {
+      version: 4,
+      activeIndex: 0,
+      accounts: [plainAccount("a"), plainAccount("b")],
+    });
+    for (let i = 0; i < 10; i++) {
+      manager.markAccountUsed(0);
+    }
+
+    const selected = manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin");
+    expect(selected).not.toBeNull();
+  });
+});

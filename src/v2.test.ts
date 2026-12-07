@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { resetSweepCacheForTests } from "./plugin/quota-sweep-cache"
 import { EventEmitter, on } from "node:events"
 import { createRequire } from "node:module"
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
@@ -279,6 +280,9 @@ beforeEach(() => {
   // The gate is process-wide; a sweep left behind by another test must not
   // block this one.
   discoveryGate.reset()
+  // The shared sweep cache is global (Symbol.for); a previous test's entries
+  // would serve this test's discovery without any network pass.
+  resetSweepCacheForTests()
   state.storage = pool()
   state.callback = undefined
   state.exchange.mockResolvedValue({ type: "success", refresh: "new-refresh|project", access: "new-access", expires: 12345, projectId: "project", email: "second@example.test" })
@@ -391,9 +395,8 @@ describe("OpenCode V2 adapter", () => {
     const id = accountID(state.storage!.accounts[0]!)
     const adapter = await host({ discoverModels: true, connection: false })
     // Discovery runs after setup so it cannot block the client; wait for the
-    // sweep it started.
-    await vi.waitFor(() => expect(state.storage?.accounts[0]?.refreshToken).toBe("rotated"))
-    expect(adapter.storage.get("model-catalog")).toMatchObject({ version: 4, identity: accountPoolIdentity(state.storage!.accounts), accounts: { "antigravity-gemini-4-hydrogen-high": [id] } })
+    // paced sweep it started (per-account jitter) to reach the catalog write.
+    await vi.waitFor(() => expect(adapter.storage.get("model-catalog")).toMatchObject({ version: 4, identity: accountPoolIdentity(state.storage!.accounts), accounts: { "antigravity-gemini-4-hydrogen-high": [id] } }))
   })
 
   it("sends a discovered model only through an account advertising it", async () => {

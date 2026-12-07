@@ -11,6 +11,7 @@ import {
   type QuotaGroupId,
 } from "./config/models";
 import { logQuotaFetch, logQuotaStatus, debugLogToFile } from "./debug";
+import { activeSweep, freshSweepEntry, joinSharedSweep, startSharedSweep, storeSweepEntry, sweepAccountKey, type SharedSweepEntry } from "./quota-sweep-cache";
 import { ensureProjectContext } from "./project";
 import { refreshAccessToken } from "./token";
 
@@ -337,13 +338,59 @@ export async function checkAccountsQuota(
     onAccountUpdated?: (original: AccountMetadataV3, updated: AccountMetadataV3) => Promise<unknown>;
     signal?: AbortSignal;
     concurrency?: number;
+    /** Bypass the shared sweep cache and refetch every account (manual RPC). */
+    force?: boolean;
+    /** Serve accounts with a shared-cache entry younger than this without network calls. */
+    maxAgeMs?: number;
+    /** Pause between account fetches to de-correlate the sweep burst. */
+    jitterMs?: number;
   } = {},
 ): Promise<AccountQuotaResult[]> {
   logQuotaFetch("start", accounts.length);
 
-  const sweepDeadline = Date.now() + SWEEP_BUDGET_MS;
-  const CONCURRENCY = Math.max(1, Math.min(options.concurrency ?? 4, accounts.length));
+  const force = options.force === true;
+  const share = !force && typeof options.maxAgeMs === "number" && options.maxAgeMs > 0;
   const results: AccountQuotaResult[] = new Array(accounts.length);
+  const cachedByPosition = new Map<number, AccountQuotaResult>();
+  const collect = new Map<string, SharedSweepEntry>();
+
+  const applyCachePass = (entries: Map<string, SharedSweepEntry> | undefined): void => {
+    for (const [position, account] of accounts.entries()) {
+      if (account.enabled === false && options.includeDisabled !== true) continue;
+      if (cachedByPosition.has(position)) continue;
+      const key = sweepAccountKey(account);
+      const cached = entries?.get(key)
+        ?? (share && options.maxAgeMs !== undefined
+          ? freshSweepEntry(key, options.maxAgeMs, Date.now())
+          : undefined);
+      if (!cached) continue;
+      cachedByPosition.set(position, {
+        index: position,
+        email: account.email,
+        status: "ok",
+        disabled: account.enabled === false,
+        // Cross-location view: clone the winner's quota, never carry the
+        // winner's mutated account object or credentials.
+        quota: structuredClone(cached.quota),
+      });
+    }
+  };
+
+  if (share) {
+    // Join a sweep another location started seconds ago instead of doubling
+    // the network pass; the joined map carries full-fidelity quota results.
+    // With no in-flight sweep the pass falls back to the persistent store.
+    applyCachePass(await joinSharedSweep());
+  }
+
+  // Rebased after the join: a caller that waited for the winner gets a full
+  // budget for whatever its cache pass still left stale.
+  const sweepDeadline = Date.now() + SWEEP_BUDGET_MS;
+  // Two workers pace the pool gently; the shared cache plus the inter-account
+  // jitter de-correlate the burst that used to be N locations x pool-size
+  // calls seconds apart.
+  const CONCURRENCY = Math.max(1, Math.min(options.concurrency ?? 2, accounts.length));
+  const jitterMs = Math.max(0, options.jitterMs ?? 0);
   let nextAccountIndex = 0;
 
   async function worker() {
@@ -356,6 +403,12 @@ export async function checkAccountsQuota(
       const disabled = account.enabled === false;
       if (disabled && options.includeDisabled !== true) {
         results[currentIndex] = { index: currentIndex, email: account.email, status: "disabled", disabled: true };
+        continue;
+      }
+
+      const precomputed = cachedByPosition.get(currentIndex);
+      if (precomputed) {
+        results[currentIndex] = precomputed;
         continue;
       }
 
@@ -454,7 +507,12 @@ export async function checkAccountsQuota(
           quota: quotaResult,
           updatedAccount,
         };
-        
+        if (share) {
+          const key = sweepAccountKey(account);
+          storeSweepEntry(key, { email: account.email, quota: quotaResult }, Date.now());
+          collect.set(key, { email: account.email, quota: quotaResult, fetchedAt: Date.now() });
+        }
+
         // Log quota status for each family
         for (const [family, groupQuota] of Object.entries(quotaResult.groups)) {
           const remainingPercent = (groupQuota.remainingFraction ?? 0) * 100;
@@ -471,11 +529,34 @@ export async function checkAccountsQuota(
         };
         logQuotaFetch("error", undefined, `account=${account.email ?? currentIndex} error=${error instanceof Error ? error.message : String(error)}`);
       }
+      if (jitterMs > 0 && nextAccountIndex < accounts.length) {
+        // Pace between accounts, not after the last one: the tail sleep is
+        // pure sweep-latency waste.
+        await new Promise((resolve) => setTimeout(resolve, jitterMs));
+      }
     }
   }
 
-  await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+  const runWorkers = async (): Promise<void> => {
+    await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+  };
 
-  logQuotaFetch("complete", accounts.length, `ok=${results.filter(r => r.status === "ok").length} errors=${results.filter(r => r.status === "error").length}`);
+  if (share) {
+    if (activeSweep()) {
+      // A winner started between our join and now: join it, re-apply its
+      // cache, then fetch whatever is still stale for this caller unjoined.
+      applyCachePass(await joinSharedSweep());
+      await runWorkers();
+    } else {
+      await startSharedSweep(async () => {
+        await runWorkers();
+        return collect;
+      });
+    }
+  } else {
+    await runWorkers();
+  }
+
+  logQuotaFetch("complete", accounts.length, `ok=${results.filter(r => r.status === "ok").length} errors=${results.filter(r => r.status === "error").length} cached=${cachedByPosition.size}`);
   return results;
 }

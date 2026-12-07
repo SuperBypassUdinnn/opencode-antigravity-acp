@@ -222,6 +222,36 @@ appended to `~/.config/opencode/antigravity-logs/incidents-YYYY-MM.jsonl` by
 index, email, and appeal URL, so Google-side escalation ladders are visible
 after the fact.
 
+### Quota Sweep Sharing and Pacing (2026-12-07)
+
+Every location (and hot-reloaded setup) used to run its own full network sweep,
+so N locations starting together produced N x pool-size quota calls seconds
+apart. `src/plugin/quota-sweep-cache.ts` fixes the burst shape:
+
+- **Shared cache**: sweep results are published per account (keyed by email)
+  into a `globalThis`-attached store that survives module reimports. Callers
+  pass `maxAgeMs` (the `quota_refresh_interval_minutes` TTL) and serve fresh
+  entries without network calls.
+- **Single-flight slot**: concurrent callers join the owner's sweep and receive
+  its collected entries; only accounts with no fresh entry are fetched.
+- **Pacing**: two workers with `quota_sweep_jitter_ms` between account fetches
+  (no tail sleep) instead of four back-to-back workers.
+- **Force path**: the manual "Check quotas" RPC passes `force: true`, which
+  neither reads nor writes the shared cache.
+
+The persisted `cachedQuota` store keeps the reduced per-group shape (it feeds
+soft-quota selection); the shared cache keeps the full `QuotaSummary` with the
+model catalog, which is why the two are separate layers.
+
+### Per-Account Request Cap (soft, opt-in)
+
+`max_requests_per_account_per_hour` (default 0 = disabled) is a preference
+layer above the selection strategy: when the strategy's pick has reached the
+rolling-hour cap recorded by `markAccountUsed`, the least-recently-used
+eligible account under the cap is preferred, falling back to the capped pick
+when no under-cap account exists. A `[SelectionSummary]` debug line every 25
+requests shows the per-account traffic distribution.
+
 ---
 
 ## Configuration
