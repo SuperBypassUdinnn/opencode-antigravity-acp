@@ -98,7 +98,6 @@ src/
     ├── stall-guard.ts       # Network header & stream body idle timers
     ├── discovery-gate.ts    # Concurrency gate for model discovery
     ├── storage.ts           # Persistent storage schemas (Zod)
-    ├── fingerprint.ts       # Device fingerprint generation & headers
     ├── project.ts           # Managed project context resolution
     ├── reset-time.ts        # Local-timezone reset stamps for user-facing output
     └── debug.ts             # Debug logging utilities
@@ -107,7 +106,7 @@ src/
 ## Key Design Patterns
 
 ### 1. Request Interception
-Plugin intercepts `fetch()` for `generativelanguage.googleapis.com`, transforms to Antigravity format. Two header styles: `antigravity` (Electron-style UA + fingerprint) and `gemini-cli` (nodejs-client UA).
+Plugin intercepts `fetch()` for `generativelanguage.googleapis.com`, transforms to Antigravity format. Two header styles: `antigravity` (Hub User-Agent) and `gemini-cli` (nodejs-client UA).
 
 ### 2. Claude Thinking Blocks
 ALL thinking blocks are stripped from outgoing requests for Claude models. Claude generates fresh thinking each turn. This eliminates signature validation errors.
@@ -119,10 +118,10 @@ When tool execution is interrupted (ESC/timeout), the plugin injects synthetic `
 Tool schemas are cleaned via allowlist. Unsupported fields (`const`, `$ref`, `$defs`) are removed or converted to Antigravity-compatible format.
 
 ### 5. Multi-Account Load Balancing
-Accounts rotate on rate limits. Gemini has dual quota pools (Antigravity headers + Gemini CLI headers). Fingerprints are per-account and regenerated on capacity exhaustion.
+Accounts rotate on rate limits. Gemini has dual quota pools (Antigravity headers + Gemini CLI headers). Deterministic rejections (license, eligibility, TOS) bench accounts persistently instead of paying for another attempt.
 
-### 6. Fingerprint System
-Per-account device fingerprints stored in `antigravity-accounts.json`. Each fingerprint includes deviceId, sessionToken, userAgent, and a reduced clientMetadata (ideType, platform, pluginType — no osVersion, arch, or sqmId). The only header composed is `User-Agent`, built by `buildFingerprintHeaders()` in `fingerprint.ts` and applied on the antigravity request path in `request.ts`. History tracked (max 5), restorable.
+### 6. Client Identity
+The only identity on the wire is the Hub User-Agent (`antigravity/hub/<version> (aidev_client; os_type=darwin; arch=arm64; cl=<changelist>)`), resolved at call time from the live Hub update manifest. The darwin/arm64 platform claim mirrors the only build channel the Hub updater publishes (`latest-arm64-mac.yml`; the linux/mac/generic channels return 404 as of 2026-12-07). Do not introduce per-account synthetic device identities (random deviceIds, session tokens, client metadata): the earlier fingerprint bookkeeping was removed because it was never sent on the wire and reads as evasion tooling. Legacy `fingerprint`/`fingerprintHistory` keys in `antigravity-accounts.json` are ignored on load and stripped by the v3-to-v4 migration.
 
 ## Dependencies
 

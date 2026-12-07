@@ -17,6 +17,7 @@
 - `sanitizeCompetingClientFingerprints()` must ONLY mutate `systemInstruction` (`string` or `parts[].text`), never `contents[]` or `tools[].functionDeclarations[].description`, and must preserve filesystem paths (`~/.config/opencode`, `opencode.db`) and repository names.
 - Keep `EMPTY_SCHEMA_PLACEHOLDER_NAME` (`_placeholder`), `tool-call-N`, and `SKIP_THOUGHT_SIGNATURE` functional defaults intact.
 - Keep `fingerprint` and `fingerprintHistory` fields optional in storage schemas so existing `antigravity-accounts.json` files continue loading without migration errors.
+- **2026-12-07 resolution**: superseded by the full fingerprint retirement (`fingerprint.ts` deleted; legacy keys ignored on load and stripped by `migrateV3ToV4`) - the load-without-error property is preserved by the legacy-tolerance test in `accounts.test.ts`.
 - Do NOT commit changes to `main` or push without explicit user instruction (branch-before-commit in PR-flow repos; every implementation change requires `npm run typecheck`, `npm test`, `npm run build`, and `code-review`).
 
 ## Review Focus

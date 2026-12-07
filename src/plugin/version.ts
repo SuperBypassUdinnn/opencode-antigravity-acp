@@ -27,6 +27,10 @@ import { join } from "node:path";
 
 export const ANTIGRAVITY_HUB_MANIFEST_URL =
   "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml";
+// The arm64-mac channel is the ONLY manifest the updater publishes (verified
+// 2026-12-07: latest-linux.yml, latest.yml, and latest-mac.yml all return 404),
+// so the User-Agent's darwin/arm64 platform claim in constants.ts mirrors the
+// one build whose version and changelist this module can actually track.
 
 export interface VersionCacheEntry {
   version: string;

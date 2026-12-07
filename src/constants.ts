@@ -76,7 +76,13 @@ export const ANTIGRAVITY_HUB_CHANGELISTS: Readonly<Record<string, string>> = {
   "2.36.0": "5596661662220288",
 };
 
-/** Platform of the arm64 macOS update manifest the runtime version is read from. */
+/**
+ * Platform claimed in the Hub User-Agent. The Hub updater publishes exactly one
+ * build channel (latest-arm64-mac.yml on the auto-updater host; the linux, mac,
+ * and generic channels return 404 as of 2026-12-07), so darwin/arm64 is the
+ * only claim that mirrors a build the version/changelist tracking can see.
+ * Keep it in sync with the manifest channel in plugin/version.ts.
+ */
 export const ANTIGRAVITY_HUB_PLATFORM = "os_type=darwin; arch=arm64";
 /** Suffix the Hub appends to its User-Agent on onboardUser control-plane calls. */
 export const ANTIGRAVITY_NODE_API_CLIENT = "google-api-nodejs-client/10.3.0";

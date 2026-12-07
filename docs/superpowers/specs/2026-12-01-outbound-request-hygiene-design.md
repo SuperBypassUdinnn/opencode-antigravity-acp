@@ -99,6 +99,7 @@ Currently, `sanitizeCompetingClientFingerprints()` only matches `/tools\.opencod
 3. **Stop Dead `fingerprint.ts` Regeneration (`src/plugin.ts`, `src/plugin/request.ts`, `src/plugin/fingerprint.ts`, `src/plugin/storage.ts`)**:
    - Remove the ineffective `accountManager.regenerateAccountFingerprint(account.index)` call on capacity retry exhaustion (`plugin.ts:2634-2640`) and the `fingerprint` debug/option plumbing (`plugin.ts:2352-2354, 2489`, `request.ts:753`).
    - Keep `fingerprint` and `fingerprintHistory` fields optional in `storage.ts` / `accounts.ts` and preserve `fingerprint.ts` exports (marked `@deprecated`) so existing `antigravity-accounts.json` files continue to load without migration errors.
+   - **2026-12-07 resolution**: the retirement was completed beyond this spec's deprecation-only stance - `fingerprint.ts` was deleted, the store fields stripped (legacy keys ignored on load and stripped by `migrateV3ToV4`), after verification that the identity fields were never sent on the wire. Rationale in `docs/ARCHITECTURE.md` "Client Identity on the Wire".
 
 ## 3. Compatibility, Edge Cases, and Risks
 

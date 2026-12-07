@@ -646,7 +646,7 @@ it("removes x-api-key header", () => {
       expect(headers.get("Authorization")).toBe("Bearer other");
     });
 
-    it("sends only the current Hub User-Agent for antigravity, ignoring stored fingerprint agents", () => {
+    it("sends only the current Hub User-Agent for antigravity", () => {
       const result = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models/claude-opus-4-6-thinking:generateContent",
         {
@@ -658,17 +658,7 @@ it("removes x-api-key header", () => {
         mockProjectId,
         undefined,
         "antigravity",
-        false,
-        {
-          fingerprint: {
-            deviceId: "device",
-            sessionToken: "session",
-            userAgent: "antigravity/1.18.3 windows/amd64",
-            apiClient: "google-cloud-sdk vscode/1.96.0",
-            clientMetadata: { ideType: "ANTIGRAVITY", platform: "WINDOWS", pluginType: "GEMINI" },
-            createdAt: 0,
-          },
-        }
+        false
       );
       const headers = result.init.headers as Headers;
       expect(headers.get("User-Agent")).toBe(getAntigravityUserAgent());

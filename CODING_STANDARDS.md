@@ -57,6 +57,7 @@ Nothing below is caught by `scripts/verify_pipeline.py`; the convention lives he
 
 - **Quota and rate-limit errors rotate accounts; they never fail the request** unless the whole pool is exhausted. Deterministic rejections (license, eligibility, TOS) bench the account persistently instead of paying for another attempt.
 - **Enforcement benches never auto-recover**: `tosBlockedAt`/`licenseBlockedUntil` lift only through the manual clear-limits action after the user fixes the cause. Do not add timers that resurrect a benched account.
+- **No synthetic per-account device identities**: the wire identity is the Hub User-Agent only. Random deviceIds, session tokens, client-metadata blocks, or any per-account identity rotation read as evasion tooling and are blocking findings; the 2026-12-07 fingerprint retirement is the precedent.
 - **Instrumentation must not break the request path**: incident logging, toasts, and debug writes are fire-and-forget with targeted `catch` that comments why the failure is non-critical.
 - **Persistent account state changes must hit disk in the same action** (`requestSaveToDisk()`), so a restart cannot resurrect a disabled account into the retry loop.
 

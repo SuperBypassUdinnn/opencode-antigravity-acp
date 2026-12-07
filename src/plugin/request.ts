@@ -76,7 +76,6 @@ import {
   type ThinkingTier,
 } from "./transform";
 import { detectErrorType } from "./recovery";
-import type { Fingerprint } from "./fingerprint";
 import type { GoogleSearchConfig } from "./transform/types";
 
 const log = createLogger("request");
@@ -857,11 +856,6 @@ export interface PrepareRequestOptions {
   claudePromptAutoCaching?: boolean;
   /** Google Search configuration (global default) */
   googleSearch?: GoogleSearchConfig;
-  /**
-   * @deprecated Unused by prepareAntigravityRequest; Antigravity requests always send
-   * the current Hub User-Agent, never a stored fingerprint userAgent.
-   */
-  fingerprint?: Fingerprint;
 }
 
 /**

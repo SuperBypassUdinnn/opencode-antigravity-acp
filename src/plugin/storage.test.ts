@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import {
   deduplicateAccountsByEmail,
   migrateV2ToV3,
+  migrateV3ToV4,
   loadAccounts,
   saveAccounts,
   matchesAccountToken,
@@ -513,6 +514,33 @@ describe("Storage Migration", () => {
   const now = Date.now();
   const future = now + 100000;
   const past = now - 100000;
+
+  describe("migrateV3ToV4", () => {
+    it("strips legacy device-fingerprint bookkeeping from migrated accounts", () => {
+      const v3 = {
+        version: 3,
+        accounts: [
+          {
+            refreshToken: "legacy",
+            addedAt: now,
+            lastUsed: now,
+            // Legacy keys persisted by pre-retirement builds; runtime JSON may
+            // still carry them.
+            fingerprint: { deviceId: "device", sessionToken: "session", userAgent: "stale", apiClient: "x", clientMetadata: { ideType: "ANTIGRAVITY", platform: "MACOS", pluginType: "GEMINI" }, createdAt: 0 },
+            fingerprintHistory: [],
+          },
+        ],
+        activeIndex: 0,
+      } as unknown as Parameters<typeof migrateV3ToV4>[0];
+
+      const v4 = migrateV3ToV4(v3);
+
+      const account = v4.accounts[0] as unknown as Record<string, unknown>;
+      expect(account.refreshToken).toBe("legacy");
+      expect(account.fingerprint).toBeUndefined();
+      expect(account.fingerprintHistory).toBeUndefined();
+    });
+  });
 
   describe("migrateV2ToV3", () => {
     it("converts gemini rate limits to gemini-antigravity", () => {

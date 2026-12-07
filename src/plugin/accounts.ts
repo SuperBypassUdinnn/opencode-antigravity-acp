@@ -3,7 +3,6 @@ import { loadAccounts, normalizeCachedQuota, saveAccounts, updateAccountCredenti
 import type { OAuthAuthDetails, RefreshParts } from "./types";
 import type { AccountSelectionStrategy } from "./config/schema";
 import { getHealthTracker, getTokenTracker, selectHybridAccount, type AccountWithMetrics } from "./rotation";
-import { generateFingerprint, updateFingerprintVersion, type Fingerprint, type FingerprintVersion, MAX_FINGERPRINT_HISTORY } from "./fingerprint";
 import { isProQuotaGroup, type QuotaGroup, type QuotaGroupSummary, type QuotaModelSummary } from "./quota";
 import { isFreeTierModelId, resolveQuotaGroupForModel } from "./config/models";
 import { debugLogToFile } from "./debug";
@@ -263,10 +262,6 @@ export interface ManagedAccount {
   consecutiveFailures?: number;
   /** Timestamp of last failure for TTL-based reset of consecutiveFailures */
   lastFailureTime?: number;
-  /** Per-account device fingerprint for rate limit mitigation */
-  fingerprint?: import("./fingerprint").Fingerprint;
-  /** History of previous fingerprints for this account */
-  fingerprintHistory?: FingerprintVersion[];
   /** Cached quota data from last checkAccountsQuota() call */
   cachedQuota?: Partial<Record<QuotaGroup, QuotaGroupSummary>>;
   cachedQuotaUpdatedAt?: number;
@@ -699,7 +694,7 @@ export class AccountManager {
    * resurrect a deletion, so a clear only reaches disk while the persisted
    * value still matches what was removed. */
   private clearedRateLimits = new Map<number, Map<QuotaKey, number>>();
-  private persistedAccounts = new Map<number, { refreshToken: string; projectId?: string; managedProjectId?: string; enabled: boolean; fingerprintID?: string }>();
+  private persistedAccounts = new Map<number, { refreshToken: string; projectId?: string; managedProjectId?: string; enabled: boolean }>();
   private credentialSources = new Map<number, Map<string, RefreshParts>>();
   private persistedSelections: Partial<Record<ModelFamily, string>> = {};
   private saveTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -754,8 +749,6 @@ export class AccountManager {
             coolingDownUntil: acc.coolingDownUntil,
             cooldownReason: acc.cooldownReason,
             touchedForQuota: {},
-            fingerprint: acc.fingerprint ?? generateFingerprint(),
-            fingerprintHistory: acc.fingerprintHistory ?? [],
             cachedQuota: normalizeCachedQuota(acc.cachedQuota) as Partial<Record<QuotaGroup, QuotaGroupSummary>> | undefined,
             cachedQuotaUpdatedAt: acc.cachedQuotaUpdatedAt,
             licenseBlockedUntil: acc.licenseBlockedUntil,
@@ -769,16 +762,6 @@ export class AccountManager {
           };
         })
         .filter((a): a is ManagedAccount => a !== null);
-
-      // Update fingerprint versions to match the current runtime version.
-      // Saved fingerprints may carry an older version string; this ensures
-      // they always reflect the latest fetched (or fallback) version.
-      let fingerprintVersionChanged = false;
-      for (const acc of this.accounts) {
-        if (acc.fingerprint && updateFingerprintVersion(acc.fingerprint)) {
-          fingerprintVersionChanged = true;
-        }
-      }
 
       // Rate-limit markers persisted by an earlier session can outlive the
       // quota window they recorded. Reconciling them against the cached quota
@@ -805,10 +788,10 @@ export class AccountManager {
         ) % this.accounts.length;
       }
 
-      // Persist updated fingerprint versions and reconciled rate limits to disk.
-      // Managed storage merges rather than replaces, so a reconciled deletion
-      // has to be flushed through its patch path as well.
-      if (rateLimitsReconciled || (fingerprintVersionChanged && !managedStorage)) {
+      // Persist reconciled rate limits to disk. Managed storage merges rather
+      // than replaces, so a reconciled deletion has to be flushed through its
+      // patch path as well.
+      if (rateLimitsReconciled) {
         this.requestSaveToDisk();
       }
 
@@ -1912,7 +1895,7 @@ export class AccountManager {
   useManagedStorage(): void {
     if (this.managedStorage) return;
     this.managedStorage = true;
-    for (const account of this.accounts) this.persistedAccounts.set(account.index, { ...account.parts, enabled: account.enabled, fingerprintID: account.fingerprint?.deviceId });
+    for (const account of this.accounts) this.persistedAccounts.set(account.index, { ...account.parts, enabled: account.enabled });
     for (const family of ["claude", "gemini"] as const) {
       const account = this.accounts[this.currentAccountIndexByFamily[family]];
       if (account) this.persistedSelections[family] = account.id ?? account.parts.refreshToken;
@@ -1983,10 +1966,6 @@ export class AccountManager {
           current.cachedQuota = account.cachedQuota;
           current.cachedQuotaUpdatedAt = account.cachedQuotaUpdatedAt;
         }
-        if (!current.fingerprint || account.fingerprint?.deviceId !== base.fingerprintID) {
-          current.fingerprint = account.fingerprint;
-          current.fingerprintHistory = account.fingerprintHistory;
-        }
       }
       for (const family of ["claude", "gemini"] as const) {
         if (credentialsOnly) break;
@@ -2025,11 +2004,7 @@ export class AccountManager {
       if (account.parts.refreshToken === current.refreshToken && account.parts.projectId === current.projectId && account.parts.managedProjectId === current.managedProjectId) this.credentialSources.delete(account.index);
       const enabled = current.enabled !== false;
       if (account.enabled === snapshot.enabled || (enabled !== base?.enabled && enabled !== snapshot.enabled)) account.enabled = enabled;
-      if (account.fingerprint === snapshot.fingerprint || (current.fingerprint?.deviceId !== base?.fingerprintID && current.fingerprint?.deviceId !== snapshot.fingerprint?.deviceId)) {
-        account.fingerprint = current.fingerprint;
-        account.fingerprintHistory = current.fingerprintHistory;
-      }
-      this.persistedAccounts.set(account.index, { refreshToken: current.refreshToken, projectId: current.projectId, managedProjectId: current.managedProjectId, enabled, fingerprintID: current.fingerprint?.deviceId });
+      this.persistedAccounts.set(account.index, { refreshToken: current.refreshToken, projectId: current.projectId, managedProjectId: current.managedProjectId, enabled });
     }
     for (const family of ["claude", "gemini"] as const) {
       const selected = this.accounts[this.currentAccountIndexByFamily[family]];
@@ -2058,8 +2033,6 @@ export class AccountManager {
         rateLimitResetTimes: Object.keys(a.rateLimitResetTimes).length > 0 ? a.rateLimitResetTimes : undefined,
         coolingDownUntil: a.coolingDownUntil,
         cooldownReason: a.cooldownReason,
-        fingerprint: a.fingerprint,
-        fingerprintHistory: a.fingerprintHistory?.length ? a.fingerprintHistory : undefined,
         cachedQuota: a.cachedQuota && Object.keys(a.cachedQuota).length > 0 ? a.cachedQuota : undefined,
         cachedQuotaUpdatedAt: a.cachedQuotaUpdatedAt,
         licenseBlockedUntil: a.licenseBlockedUntil && Object.keys(a.licenseBlockedUntil).length > 0 ? a.licenseBlockedUntil : undefined,
@@ -2126,100 +2099,6 @@ export class AccountManager {
         resolve();
       }
     }
-  }
-
-  // ========== Fingerprint Management ==========
-
-  /**
-   * Regenerate fingerprint for an account, saving the old one to history.
-   * @param accountIndex - Index of the account to regenerate fingerprint for
-   * @returns The new fingerprint, or null if account not found
-   */
-  regenerateAccountFingerprint(accountIndex: number): Fingerprint | null {
-    const account = this.accounts[accountIndex];
-    if (!account) return null;
-    
-    // Save current fingerprint to history if it exists
-    if (account.fingerprint) {
-      const historyEntry: FingerprintVersion = {
-        fingerprint: account.fingerprint,
-        timestamp: nowMs(),
-        reason: 'regenerated',
-      };
-      
-      if (!account.fingerprintHistory) {
-        account.fingerprintHistory = [];
-      }
-      
-      // Add to beginning of history (most recent first)
-      account.fingerprintHistory.unshift(historyEntry);
-      
-      // Trim to max history size
-      if (account.fingerprintHistory.length > MAX_FINGERPRINT_HISTORY) {
-        account.fingerprintHistory = account.fingerprintHistory.slice(0, MAX_FINGERPRINT_HISTORY);
-      }
-    }
-
-    // Generate and assign new fingerprint
-    account.fingerprint = generateFingerprint();
-    this.requestSaveToDisk();
-    
-    return account.fingerprint;
-  }
-
-  /**
-   * Restore a fingerprint from history for an account.
-   * @param accountIndex - Index of the account
-   * @param historyIndex - Index in the fingerprint history to restore from (0 = most recent)
-   * @returns The restored fingerprint, or null if account/history not found
-   */
-  restoreAccountFingerprint(accountIndex: number, historyIndex: number): Fingerprint | null {
-    const account = this.accounts[accountIndex];
-    if (!account) return null;
-
-    const history = account.fingerprintHistory;
-    if (!history || historyIndex < 0 || historyIndex >= history.length) {
-      return null;
-    }
-    
-    // Capture the fingerprint to restore BEFORE modifying history
-    const fingerprintToRestore = history[historyIndex]!.fingerprint;
-    
-    // Save current fingerprint to history before restoring (if it exists)
-    if (account.fingerprint) {
-      const historyEntry: FingerprintVersion = {
-        fingerprint: account.fingerprint,
-        timestamp: nowMs(),
-        reason: 'restored',
-      };
-      
-      account.fingerprintHistory!.unshift(historyEntry);
-      
-      // Trim to max history size
-      if (account.fingerprintHistory!.length > MAX_FINGERPRINT_HISTORY) {
-        account.fingerprintHistory = account.fingerprintHistory!.slice(0, MAX_FINGERPRINT_HISTORY);
-      }
-    }
-
-    // Restore the fingerprint
-    account.fingerprint = { ...fingerprintToRestore, createdAt: nowMs() };
-    
-    this.requestSaveToDisk();
-    
-    return account.fingerprint;
-  }
-
-  /**
-   * Get fingerprint history for an account.
-   * @param accountIndex - Index of the account
-   * @returns Array of fingerprint versions, or empty array if not found
-   */
-  getAccountFingerprintHistory(accountIndex: number): FingerprintVersion[] {
-    const account = this.accounts[accountIndex];
-    if (!account || !account.fingerprintHistory) {
-      return [];
-    }
-    return [...account.fingerprintHistory];
   }
 
   updateQuotaCache(accountIndex: number, quotaGroups: Partial<Record<QuotaGroup, QuotaGroupSummary>>): void {

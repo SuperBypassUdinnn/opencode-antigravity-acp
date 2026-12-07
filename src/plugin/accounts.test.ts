@@ -1650,109 +1650,32 @@ describe("AccountManager", () => {
     });
   });
 
-  describe("Fingerprint History", () => {
-    it("regenerateAccountFingerprint saves old fingerprint to history", () => {
-      const stored: AccountStorageV4 = {
+  describe("legacy fingerprint bookkeeping", () => {
+    it("loads accounts that still carry fingerprint fields and never exposes them", () => {
+      const stored = {
         version: 4,
         accounts: [
-          { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 0 },
+          {
+            refreshToken: "legacy",
+            projectId: "p1",
+            addedAt: 1,
+            lastUsed: 0,
+            fingerprint: { deviceId: "device", sessionToken: "session", userAgent: "stale", apiClient: "x", clientMetadata: { ideType: "ANTIGRAVITY", platform: "MACOS", pluginType: "GEMINI" }, createdAt: 0 },
+            fingerprintHistory: [{ fingerprint: { deviceId: "d2", sessionToken: "s2", userAgent: "older", apiClient: "x", clientMetadata: { ideType: "ANTIGRAVITY", platform: "MACOS", pluginType: "GEMINI" }, createdAt: 0 }, timestamp: 1, reason: "regenerated" }],
+          },
         ],
         activeIndex: 0,
-      };
+      } as unknown as AccountStorageV4;
 
       const manager = new AccountManager(undefined, stored);
-      const account = manager.getCurrentOrNextForFamily("claude");
-      
-      // Set initial fingerprint
-      const originalFingerprint = account!.fingerprint;
-      
-      // Regenerate
-      const newFingerprint = manager.regenerateAccountFingerprint(0);
-      
-      expect(newFingerprint).not.toBeNull();
-      expect(newFingerprint).not.toEqual(originalFingerprint);
-      expect(account!.fingerprintHistory?.length).toBeGreaterThanOrEqual(0);
-    });
-
-    it("restoreAccountFingerprint restores from history", () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date(1000)); // Start at 1000 to avoid 0 being falsy
-
-      const stored: AccountStorageV4 = {
-        version: 4,
-        accounts: [
-          { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 0 },
-        ],
-        activeIndex: 0,
-      };
-
-      const manager = new AccountManager(undefined, stored);
-      manager.getCurrentOrNextForFamily("claude");
-      
-      // Generate initial fingerprint
-      const original = manager.regenerateAccountFingerprint(0);
-      const originalDeviceId = original?.deviceId;
-      
-      vi.setSystemTime(new Date(2000));
-      
-      // Generate second fingerprint (pushes first to history at index 0)
-      manager.regenerateAccountFingerprint(0);
-      
-      // History[0] should be the "original" fingerprint
-      const history = manager.getAccountFingerprintHistory(0);
-      expect(history.length).toBeGreaterThanOrEqual(1);
-      expect(history[0]?.fingerprint.deviceId).toBe(originalDeviceId);
-      
-      vi.setSystemTime(new Date(3000));
-      
-      // Restore from history[0] - should get the "original" back
-      // Note: restore also pushes current to history, so after restore:
-      // - Current = original fingerprint
-      // - History[0] = what was current before restore
-      const restored = manager.restoreAccountFingerprint(0, 0);
-      
-      expect(restored).not.toBeNull();
-      expect(restored?.deviceId).toBe(originalDeviceId);
-
-      vi.useRealTimers();
-    });
-
-    it("getAccountFingerprintHistory returns empty array for new account", () => {
-      const stored: AccountStorageV4 = {
-        version: 4,
-        accounts: [
-          { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 0 },
-        ],
-        activeIndex: 0,
-      };
-
-      const manager = new AccountManager(undefined, stored);
-      
-      const history = manager.getAccountFingerprintHistory(0);
-      expect(history).toEqual([]);
-    });
-
-    it("limits fingerprint history to MAX_FINGERPRINT_HISTORY", () => {
-      const stored: AccountStorageV4 = {
-        version: 4,
-        accounts: [
-          { refreshToken: "r1", projectId: "p1", addedAt: 1, lastUsed: 0 },
-        ],
-        activeIndex: 0,
-      };
-
-      const manager = new AccountManager(undefined, stored);
-      
-      // Regenerate 7 times (should only keep 5 in history)
-      for (let i = 0; i < 7; i++) {
-        manager.regenerateAccountFingerprint(0);
-      }
-      
-      const history = manager.getAccountFingerprintHistory(0);
-      expect(history.length).toBeLessThanOrEqual(5);
+      const account = manager.getAccounts()[0]!;
+      // Legacy files load without error and the synthetic device bookkeeping
+      // stays out of the runtime account model.
+      expect((account as unknown as Record<string, unknown>).fingerprint).toBeUndefined();
+      expect((account as unknown as Record<string, unknown>).fingerprintHistory).toBeUndefined();
+      expect(manager.getCurrentOrNextForFamily("gemini", "gemini-4-carbon-high", "round-robin")?.parts.refreshToken).toBe("legacy");
     });
   });
-
   describe("soft quota threshold", () => {
     it("skips account over soft quota threshold in sticky mode", () => {
       const stored: AccountStorageV4 = {

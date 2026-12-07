@@ -198,9 +198,6 @@ export interface AccountMetadataV3 {
   rateLimitResetTimes?: RateLimitStateV3;
   coolingDownUntil?: number;
   cooldownReason?: CooldownReason;
-  /** Per-account device fingerprint for rate limit mitigation */
-  fingerprint?: import("./fingerprint").Fingerprint;
-  fingerprintHistory?: import("./fingerprint").FingerprintVersion[];
   /** Set when Google asks the user to verify this account before requests can continue. */
   verificationRequired?: boolean;
   verificationRequiredAt?: number;
@@ -740,11 +737,14 @@ export function migrateV2ToV3(v2: AccountStorage): AccountStorageV3 {
 export function migrateV3ToV4(v3: AccountStorageV3): AccountStorageV4 {
   return {
     version: 4,
-    accounts: v3.accounts.map((acc) => ({
-      ...acc,
-      fingerprint: undefined,
-      fingerprintHistory: undefined,
-    })),
+    accounts: v3.accounts.map((acc) => {
+      // Strip legacy device-fingerprint bookkeeping: it was never sent on the
+      // wire and must not be resurrected into migrated files.
+      const { fingerprint: _legacyFingerprint, fingerprintHistory: _legacyHistory, ...rest } = acc as AccountMetadataV3 & Record<string, unknown>;
+      void _legacyFingerprint;
+      void _legacyHistory;
+      return rest as unknown as AccountMetadataV3;
+    }),
     activeIndex: v3.activeIndex,
     activeIndexByFamily: v3.activeIndexByFamily,
   };

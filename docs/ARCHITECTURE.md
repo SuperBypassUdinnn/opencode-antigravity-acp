@@ -252,6 +252,19 @@ eligible account under the cap is preferred, falling back to the capped pick
 when no under-cap account exists. A `[SelectionSummary]` debug line every 25
 requests shows the per-account traffic distribution.
 
+### Client Identity on the Wire
+
+The only identity sent to Google is the Hub User-Agent, resolved at call time
+from the live Hub update manifest (`plugin/version.ts`). The darwin/arm64
+platform claim mirrors the only build channel the updater publishes
+(`latest-arm64-mac.yml`; linux/mac/generic channels return 404 as of
+2026-12-07). The earlier per-account device-fingerprint bookkeeping
+(`fingerprint.ts`) was removed: its deviceId/sessionToken/clientMetadata were
+never sent on the wire, and synthetic per-account device identities read as
+evasion tooling. Legacy `fingerprint`/`fingerprintHistory` keys in
+`antigravity-accounts.json` are ignored on load and stripped by the v3-to-v4
+migration.
+
 ---
 
 ## Configuration
