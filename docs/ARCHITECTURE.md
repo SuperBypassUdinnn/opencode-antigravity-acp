@@ -232,7 +232,9 @@ cooldown that proves shorter than the weekly window. `unpark` is the manual
 lift (the analog of clearLimits for this flag); `park` derives a default
 reason from the account state (tos-appeal-pending, verification-pending,
 disabled, manual) or takes an explicit one. `clearLimits` does not touch the
-park state: the two are separate decisions.
+park state: the two are separate decisions. The accounts `list` payload omits
+`parkedReason` entirely when unset - the RPC response encoder rejects
+undefined values.
 
 ---
 

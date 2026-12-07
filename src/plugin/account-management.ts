@@ -54,7 +54,9 @@ export async function registerAccountManagement(
       enabled: account.enabled !== false, current: index === storage.activeIndex,
       verificationRequired: account.verificationRequired === true, lastUsed: account.lastUsed ?? 0,
       parked: account.parkedAt !== undefined,
-      parkedReason: account.parkedReason,
+      // The RPC encoder rejects undefined values ("Expected JSON value"), so
+      // the key is omitted entirely when unset rather than passed as undefined.
+      ...(account.parkedReason !== undefined ? { parkedReason: account.parkedReason } : {}),
     }))
   }
 
