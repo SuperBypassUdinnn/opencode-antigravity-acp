@@ -241,6 +241,22 @@ list.
 
 ---
 
+### Stall-Wave Circuit Breaker (2026-12-08)
+
+Google occasionally stops sending response headers pool-wide for 30-90
+minutes (observed 2026-12-08: 92 header-stalls in one session, 2-4 per
+minute, across carbon/high/xhigh tiers alike - and on pre-sweep-cache code
+the day before, so not a plugin regression). Account rotation cannot help:
+fresh accounts stall identically. `src/plugin/stall-wave.ts` records every
+header-phase stall (`error.phase === "headers"`; body-phase stalls keep
+their own bounded retry path) and, once 4 stalls accumulate inside a 3-minute
+window, the retry loop fails fast with a stall-wave message instead of paying
+30s per attempt across the pool. The breaker re-opens on its own when the
+window ages out - no timer, no manual reset. Trips are recorded as
+`stall_wave` events in the incidents log.
+
+---
+
 ### Quota Sweep Sharing and Pacing (2026-12-07)
 
 Every location (and hot-reloaded setup) used to run its own full network sweep,

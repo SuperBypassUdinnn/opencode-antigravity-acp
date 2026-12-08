@@ -41,6 +41,7 @@ import {
 import { EmptyResponseError } from "./plugin/errors";
 import { probeStreamingResponseForEmpty } from "./plugin/core/streaming";
 import { fetchWithStallGuard, isStalledError, stallBodyIdleMs } from "./plugin/stall-guard";
+import { recordStall, stallWaveState } from "./plugin/stall-wave";
 import { AntigravityTokenRefreshError, refreshAccessToken } from "./plugin/token";
 import { startOAuthListener, type OAuthListener } from "./plugin/server";
 import { clearAccounts, loadAccounts, saveAccountCredentials, saveAccounts, saveAccountsReplace, updateAccountCredentials, updateAccounts, type AccountStorageV4 } from "./plugin/storage";
@@ -164,6 +165,9 @@ async function triggerAsyncQuotaRefreshForAccount(
     
     const results = await checkAccountsQuota([singleAccount], client, providerId, {
       onAccountUpdated: saveAccountCredentials,
+      // Join the shared sweep cache (PR-2): a fresh entry elsewhere skips the
+      // network, and this result becomes shareable with sibling locations.
+      maxAgeMs: intervalMs,
     });
     const updatedAccount = results[0]?.updatedAccount;
     if (updatedAccount) {
@@ -1988,6 +1992,19 @@ export const createAntigravityPlugin = (providerId: string) => async (
           while (true) {
             // Check for abort at the start of each iteration
             checkAborted();
+            // Stall-wave circuit breaker: when Google stops sending response
+            // headers pool-wide (observed 2026-12-08: 2-4 header-stalls per
+            // minute for ~30 minutes across carbon/high/xhigh tiers), account
+            // rotation cannot help - fresh accounts stall identically. Fail
+            // fast instead of paying 30s per attempt across the pool.
+            const stallWave = stallWaveState();
+            if (stallWave.blocked) {
+              pushDebug(`stall-wave: failing fast (${stallWave.stalls} header-stalls in window; paused until ${new Date(stallWave.blockUntil).toISOString()})`);
+              throw new Error(
+                `Google is currently stalling Antigravity responses pool-wide (${stallWave.stalls} requests stalled without response headers in the last 3 minutes). ` +
+                `Requests pause until ${new Date(stallWave.blockUntil).toISOString()} and then resume automatically.`
+              );
+            }
             quotaExhausted = null;
             forbiddenDetail = undefined;
             
@@ -3069,6 +3086,17 @@ export const createAntigravityPlugin = (providerId: string) => async (
                 logRetryEvent(
                   `attempt #${attemptOrdinal} threw: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`,
                 );
+                // Feed the stall-wave breaker: header-phase stalls are the
+                // observed wave signature (Google stops sending response
+                // headers pool-wide); body-phase stalls carry their own
+                // bounded retry path below and do not count.
+                if (isStalledError(error) && error.phase === "headers") {
+                  const wave = recordStall();
+                  if (wave.tripped) {
+                    logPluginIncident("stall_wave", { stalls: wave.stalls, windowMs: 180_000 });
+                    pushDebug(`stall-wave: breaker tripped (${wave.stalls} header-stalls in 3m); failing fast until ${new Date(wave.blockUntil).toISOString()}`);
+                  }
+                }
                 // Refund token on network/API error (only if consumed)
                 if (tokenConsumed) {
                   getTokenTracker().refund(account.index);
