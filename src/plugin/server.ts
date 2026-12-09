@@ -1,7 +1,13 @@
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
+import type { Socket } from "node:net";
 
 import { ANTIGRAVITY_REDIRECT_URI } from "../constants";
+
+// Newest login wins: a stale listener from an abandoned flow would keep
+// holding the redirect port and answer later callbacks with a state mismatch
+// ("Invalid state parameter", 2026-12-09 report).
+let activeListener: { cleanup: () => void; reject: (error: Error) => void } | null = null;
 
 export interface OAuthListenerOptions {
   /**
@@ -16,6 +22,10 @@ export interface OAuthListener {
    * Resolves with the callback URL once Google redirects back to the local server.
    */
   waitForCallback(): Promise<URL>;
+  /**
+   * The actually bound port (useful for diagnostics and tests).
+   */
+  port: number;
   /**
    * Cleanly stop listening for callbacks.
    */
@@ -126,6 +136,15 @@ function getBindAddress(): string {
 export async function startOAuthListener(
   { timeoutMs = 5 * 60 * 1000, expectedState }: OAuthListenerOptions = {},
 ): Promise<OAuthListener> {
+  // Close any listener a previous login flow left behind, so a retry
+  // never fails with EADDRINUSE against our own zombie, and its pending
+  // callback is rejected instead of hanging forever.
+  if (activeListener) {
+    activeListener.reject(new Error("OAuth listener closed: a newer login attempt took over the callback port"));
+    activeListener.cleanup();
+    activeListener = null;
+  }
+
   const port = redirectUri.port
     ? Number.parseInt(redirectUri.port, 10)
     : redirectUri.protocol === "https:"
@@ -135,7 +154,7 @@ export async function startOAuthListener(
 
   let settled = false;
   let resolveCallback: (url: URL) => void;
-  let rejectCallback: (error: Error) => void;
+  let rejectCallback!: (error: Error) => void;
   let timeoutHandle: NodeJS.Timeout;
   const callbackPromise = new Promise<URL>((resolve, reject) => {
     resolveCallback = (url: URL) => {
@@ -279,6 +298,11 @@ const successResponse = `<!DOCTYPE html>
 </html>`;
 
   timeoutHandle = setTimeout(() => {
+    // A timed-out listener must stop holding the redirect port: leaving it
+    // bound turned abandoned logins into zombies that answered later
+    // callbacks with "Invalid state parameter" (2026-12-09 report).
+    cleanup?.();
+    activeListener = null;
     rejectCallback(new Error("Timed out waiting for OAuth callback"));
   }, timeoutMs);
   timeoutHandle.unref?.();
@@ -314,7 +338,21 @@ const successResponse = `<!DOCTYPE html>
   });
 
   const bindAddress = getBindAddress();
-  
+
+  // Track accepted sockets so close() can release the port deterministically
+  // instead of waiting for keep-alive connections to drain.
+  const openSockets = new Set<Socket>();
+  server.on("connection", (socket) => {
+    openSockets.add(socket);
+    socket.on("close", () => openSockets.delete(socket));
+  });
+  const cleanup = (): void => {
+    for (const socket of openSockets) socket.destroy();
+    server.close();
+    if (activeListener && activeListener.reject === rejectCallback) activeListener = null;
+  };
+  activeListener = { cleanup, reject: rejectCallback };
+
   await new Promise<void>((resolve, reject) => {
     const handleError = (error: NodeJS.ErrnoException) => {
       server.off("error", handleError);
@@ -341,18 +379,15 @@ const successResponse = `<!DOCTYPE html>
 
   return {
     waitForCallback: () => callbackPromise,
+    port: (server.address() as { port: number }).port,
     close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") {
-            reject(error);
-            return;
-          }
-          if (!settled) {
-            rejectCallback(new Error("OAuth listener closed before callback"));
-          }
-          resolve();
-        });
+      new Promise<void>((resolve) => {
+        if (activeListener && activeListener.reject === rejectCallback) activeListener = null;
+        cleanup();
+        if (!settled) {
+          rejectCallback(new Error("OAuth listener closed before callback"));
+        }
+        server.close(() => resolve());
       }),
   };
 }

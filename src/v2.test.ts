@@ -595,7 +595,7 @@ describe("OpenCode V2 adapter", () => {
       announce()
       await gate
       bound = true
-      return { waitForCallback: () => callback, close }
+      return { waitForCallback: () => callback, close, port: 51121 }
     })
     const adapter = await host({ connection: false })
     const authorizing = adapter.method.authorize({ manual: false }).catch(error => error)

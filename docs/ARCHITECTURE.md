@@ -317,7 +317,13 @@ on the redirect port during login (reusing src/plugin/server.ts) and
 auto-captures Google's callback, so the browser lands on an
 "Authentication Successful" page instead of a dead localhost port; the manual
 code prompt remains as the fallback when the port is busy or the listener
-times out.
+times out. The listener itself is a newest-wins singleton
+(src/plugin/server.ts): starting a new login closes any abandoned listener
+(rejecting its pending callback with "a newer login attempt took over"),
+a timed-out listener stops holding the redirect port, and close() destroys
+tracked sockets so the port releases deterministically - together these
+prevent an abandoned login from turning into a zombie that answers later
+callbacks with "Invalid state parameter".
 
 ---
 
