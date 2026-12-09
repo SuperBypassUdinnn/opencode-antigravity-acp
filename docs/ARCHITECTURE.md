@@ -237,7 +237,11 @@ park state: the two are separate decisions. The accounts `list` payload omits
 undefined values. The TUI account menu (src/tui.ts) exposes the same workflow:
 a Park/Unpark toggle with an optional reason prompt (empty = server-derived),
 "Use this account" disabled while parked, and a `[parked]` marker in the pool
-list.
+list. The TUI menu also carries **Verify (probe + lift flag)**: it runs the
+`verify` RPC, whose probe (refresh token + 1-token generate) reports whether
+the browser challenge is complete; a passing probe clears the verification
+flag, re-enables the account, and lifts a verification-related park in one
+step, while a blocked probe returns Google's message and verification URL.
 
 ---
 

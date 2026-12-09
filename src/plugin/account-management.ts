@@ -5,8 +5,10 @@ import { parseRefreshParts } from "./auth.ts"
 import { QUOTA_BUCKET_BY_ID, QUOTA_BUCKET_ORDER } from "./config/models.ts"
 import { checkAccountsQuota, isProQuotaGroup, type QuotaGroup } from "./quota.ts"
 import { accountTokenHash, loadAccounts, matchesAccountToken, saveAccountCredentials, updateAccountCredentials, updateAccounts, type AccountMetadataV3 } from "./storage.ts"
+import { verifyAccountAccess } from "../plugin.ts"
 import { formatResetStamp, formatTwoTierQuotaReport } from "./reset-time.ts"
 import { getHealthTracker } from "./rotation.ts"
+import { logPluginIncident } from "./incident-log.ts"
 import type { PluginClient } from "./types.ts"
 
 /**
@@ -213,6 +215,60 @@ export async function registerAccountManagement(
       if (action === "park") return { message: `Account parked: ${parkReason}. Unpark to return it to rotation.` }
       if (action === "unpark") return { message: wasParked ? "Account unparked; it returns to rotation." : "Account was not parked." }
       return { message: action === "select" ? "Account selected" : action === "delete" ? "Account deleted" : action === "enable" ? "Account enabled" : "Account disabled" }
+    },
+    async verify({ id }) {
+      await beforeWrite()
+      const storage = await readAccounts()
+      const targets = (storage?.accounts ?? []).filter(account =>
+        (!id || accountID(account) === id) && account.verificationRequired === true)
+      if (!targets.length) {
+        return { report: "No verification-flagged accounts. Complete the browser challenge first if an account still needs it.", accounts: [] }
+      }
+
+      const accounts: Array<{ id: string; email: string; ok: boolean; message: string }> = []
+      for (const account of targets) {
+        const probe = await verifyAccountAccess(account, client, "google")
+        const ok = probe.status === "ok"
+        if (ok) {
+          await updateAccounts(latest => {
+            const current = latest.accounts.find(item => accountID(item) === accountID(account))
+            if (!current) return
+            // Probe passed: the browser challenge worked. Clear the flag,
+            // re-enable, and lift the park flag set for the same reason.
+            const wasVerificationRequired = current.verificationRequired === true
+            current.verificationRequired = false
+            delete current.verificationRequiredAt
+            delete current.verificationRequiredReason
+            delete current.verificationUrl
+            if (wasVerificationRequired) {
+              current.enabled = true
+              delete current.parkedAt
+              delete current.parkedReason
+            }
+          })
+        }
+        logPluginIncident(ok ? "verification_cleared" : "verification_still_blocked", {
+          index: targets.indexOf(account),
+          email: account.email,
+          probe: probe.status,
+          message: probe.message,
+        })
+        accounts.push({
+          id: accountID(account),
+          email: account.email ?? "unknown",
+          ok,
+          message: ok ? "Probe passed; flag cleared and account re-enabled." : probe.message,
+        })
+      }
+
+      const okCount = accounts.filter(a => a.ok).length
+      const report = [
+        `Verification probe: ${okCount}/${targets.length} passed.`,
+        ...accounts.map(a => `- ${a.email}: ${a.ok ? "OK" : "BLOCKED"} - ${a.message}`),
+        okCount < targets.length ? "Blocked accounts still need the browser challenge (see the verification queue) before re-running." : "",
+      ].filter(Boolean).join("\n")
+      await afterWrite()
+      return { report, accounts }
     },
     async clearLimits({ id }) {
       await beforeWrite()

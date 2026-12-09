@@ -292,7 +292,7 @@ async function openBrowser(url: string): Promise<boolean> {
   }
 }
 
-type VerificationProbeResult = {
+export type VerificationProbeResult = {
   status: "ok" | "blocked" | "error";
   message: string;
   verifyUrl?: string;
@@ -459,7 +459,7 @@ function extractVerificationErrorDetails(bodyText: string): {
   };
 }
 
-async function verifyAccountAccess(
+export async function verifyAccountAccess(
   account: {
     refreshToken: string;
     email?: string;
