@@ -12,6 +12,10 @@ vi.mock("../plugin.ts", async importOriginal => ({
   ...await importOriginal<typeof import("../plugin.ts")>(),
   verifyAccountAccess: verifyAccountAccessMock,
 }))
+// The incidents file is an operational log - tests must not append fixture
+// entries (a "second@example.test" fixture leaked into it via the verify
+// handler's logPluginIncident call).
+vi.mock("./incident-log.ts", () => ({ logPluginIncident: vi.fn() }))
 
 vi.mock("./quota.ts", async importOriginal => ({
   ...await importOriginal<typeof import("./quota.ts")>(),

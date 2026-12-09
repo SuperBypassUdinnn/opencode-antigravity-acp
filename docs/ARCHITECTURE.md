@@ -250,7 +250,8 @@ the verification queue stays actionable. The pool list menu adds **Verify all
 flagged accounts** (the same RPC without
 an id), showing the per-account probe report in a dialog. Incident entries
 for verification probes log the real pool index, not the target-list
-position.
+position, and the incidents file is append-only operational record - test
+suites mock the incident logger rather than writing into it.
 
 ---
 
