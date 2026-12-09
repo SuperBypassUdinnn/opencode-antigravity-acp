@@ -7,6 +7,12 @@ import type { AccountStorageV4 } from "./storage.ts"
 import type { PluginClient } from "./types.ts"
 import { checkAccountsQuota } from "./quota.ts"
 
+const { verifyAccountAccessMock } = vi.hoisted(() => ({ verifyAccountAccessMock: vi.fn() }))
+vi.mock("../plugin.ts", async importOriginal => ({
+  ...await importOriginal<typeof import("../plugin.ts")>(),
+  verifyAccountAccess: verifyAccountAccessMock,
+}))
+
 vi.mock("./quota.ts", async importOriginal => ({
   ...await importOriginal<typeof import("./quota.ts")>(),
   checkAccountsQuota: vi.fn(),
@@ -265,6 +271,44 @@ describe("account management clearLimits", () => {
     expect(state.storage?.accounts[1]?.tosBlockedAt).toBeUndefined()
     expect(state.storage?.accounts[1]?.tosBlockReason).toBeUndefined()
     expect(result.message).toMatch(/appeal/)
+  })
+})
+
+describe("account management verify probe", () => {
+  it("clears the flag, re-enables, and unparks when the probe passes", async () => {
+    verifyAccountAccessMock.mockResolvedValue({ status: "ok", message: "Account verification check passed." })
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+    target.verificationRequired = true
+    target.verificationRequiredAt = Date.now()
+    target.parkedAt = Date.now()
+    target.parkedReason = "verification-pending"
+
+    const result = await handlers.verify({ id: accountID(target) }, callContext)
+
+    expect(result.accounts[0]?.ok).toBe(true)
+    expect(state.storage?.accounts[1]?.verificationRequired).toBe(false)
+    expect(state.storage?.accounts[1]?.enabled).toBe(true)
+    expect(state.storage?.accounts[1]?.parkedAt).toBeUndefined()
+  })
+
+  it("refreshes the stored verification URL when the probe is still blocked", async () => {
+    verifyAccountAccessMock.mockResolvedValue({
+      status: "blocked",
+      message: "Verify your account to continue.",
+      verifyUrl: "https://accounts.google.com/v3/signin/continue?plt=fresh",
+    })
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+    target.verificationRequired = true
+    target.verificationUrl = "https://accounts.google.com/stale"
+
+    const result = await handlers.verify({ id: accountID(target) }, callContext)
+
+    expect(result.accounts[0]?.ok).toBe(false)
+    expect(result.accounts[0]?.verifyUrl).toContain("plt=fresh")
+    expect(state.storage?.accounts[1]?.verificationUrl).toContain("plt=fresh")
+    expect(result.report).toMatch(/browser challenge/)
   })
 })
 

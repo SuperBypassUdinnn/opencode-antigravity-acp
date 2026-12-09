@@ -225,7 +225,7 @@ export async function registerAccountManagement(
         return { report: "No verification-flagged accounts. Complete the browser challenge first if an account still needs it.", accounts: [] }
       }
 
-      const accounts: Array<{ id: string; email: string; ok: boolean; message: string }> = []
+      const accounts: Array<{ id: string; email: string; ok: boolean; message: string; verifyUrl?: string }> = []
       for (const account of targets) {
         // Log the real pool index (position in the full store), not the
         // position inside the filtered target list.
@@ -249,18 +249,31 @@ export async function registerAccountManagement(
               delete current.parkedReason
             }
           })
+        } else if (probe.verifyUrl) {
+          // Keep the store's verification URL fresh: each blocked probe
+          // carries Google's CURRENT challenge link, and the one captured at
+          // flag time may already be expired.
+          await updateAccounts(latest => {
+            const current = latest.accounts.find(item => accountID(item) === accountID(account))
+            if (!current) return
+            current.verificationUrl = probe.verifyUrl
+          })
         }
         logPluginIncident(ok ? "verification_cleared" : "verification_still_blocked", {
           index: poolIndex,
           email: account.email,
           probe: probe.status,
           message: probe.message,
+          verifyUrl: probe.verifyUrl ?? null,
         })
         accounts.push({
           id: accountID(account),
           email: account.email ?? "unknown",
           ok,
-          message: ok ? "Probe passed; flag cleared and account re-enabled." : probe.message,
+          message: ok
+            ? "Probe passed; flag cleared and account re-enabled."
+            : `${probe.message}${probe.verifyUrl ? ` — verification URL: ${probe.verifyUrl}` : ""}`,
+          ...(probe.verifyUrl ? { verifyUrl: probe.verifyUrl } : {}),
         })
       }
 
