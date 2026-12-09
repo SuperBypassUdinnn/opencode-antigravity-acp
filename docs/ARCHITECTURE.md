@@ -244,6 +244,10 @@ once routed the probe selection into the quotas dialog): it runs the
 the browser challenge is complete; a passing probe clears the verification
 flag, re-enables the account, and lifts a verification-related park in one
 step, while a blocked probe returns Google's message and verification URL.
+The pool list menu adds **Verify all flagged accounts** (the same RPC without
+an id), showing the per-account probe report in a dialog. Incident entries
+for verification probes log the real pool index, not the target-list
+position.
 
 ---
 

@@ -125,6 +125,7 @@ export const AntigravityTuiPlugin = {
               { title: "Add account", value: "add", category: "Actions" },
               { title: "Check quotas / verify enabled accounts", value: "quotas", category: "Actions" },
               { title: "Clear rate-limit markers on all accounts (unlock pool)", value: "clear-limits-all", category: "Actions" },
+              { title: "Verify all flagged accounts (after browser checks)", value: "verify-all-flagged", category: "Actions" },
               { title: "Refresh available models", value: "models", category: "Actions" },
               ...accounts.map(account => ({
                 title: `${account.email}${account.current ? " [current]" : ""}${account.enabled ? "" : " [disabled]"}${account.verificationRequired ? " [needs verification]" : ""}${account.parked ? " [parked]" : ""}`,
@@ -140,6 +141,11 @@ export const AntigravityTuiPlugin = {
           else if (action === "clear-limits-all") {
             const result = await rpc.clearLimits({}, location())
             ctx.ui.toast.show({ message: result.message, variant: "success" })
+          }
+          else if (action === "verify-all-flagged") {
+            ctx.ui.toast.show({ message: "Probing flagged accounts…", variant: "info" })
+            const result = await rpc.verify({}, location())
+            await ctx.ui.dialog.alert({ title: "Verification probe", message: result.report })
           }
           else if (action === "models") {
             const { count } = await rpc.models({}, location())

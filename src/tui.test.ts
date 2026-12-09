@@ -73,6 +73,12 @@ describe("Antigravity native menu", () => {
     expect(accountMenu.options.some(option => option.value === "park")).toBe(false)
   })
 
+  it("verify-all-flagged probes all flagged accounts and shows the report", async () => {
+    const { rpc, alert } = await host(["verify-all-flagged", undefined])
+    expect(rpc.verify).toHaveBeenCalledWith({}, expect.any(Object))
+    expect(alert).toHaveBeenCalledWith(expect.objectContaining({ title: "Verification probe" }))
+  })
+
   it("labels parked accounts in the pool list", async () => {
     const { select } = await host([undefined], false, { parked: true, parkedReason: "prune-candidate" })
     const menu = select.mock.calls[0]![0] as { options: Array<{ title: string }> }

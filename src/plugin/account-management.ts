@@ -227,6 +227,9 @@ export async function registerAccountManagement(
 
       const accounts: Array<{ id: string; email: string; ok: boolean; message: string }> = []
       for (const account of targets) {
+        // Log the real pool index (position in the full store), not the
+        // position inside the filtered target list.
+        const poolIndex = (storage?.accounts ?? []).findIndex(item => accountID(item) === accountID(account))
         const probe = await verifyAccountAccess(account, client, "google")
         const ok = probe.status === "ok"
         if (ok) {
@@ -248,7 +251,7 @@ export async function registerAccountManagement(
           })
         }
         logPluginIncident(ok ? "verification_cleared" : "verification_still_blocked", {
-          index: targets.indexOf(account),
+          index: poolIndex,
           email: account.email,
           probe: probe.status,
           message: probe.message,
