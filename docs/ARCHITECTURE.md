@@ -312,7 +312,12 @@ platform claim mirrors the only build channel the updater publishes
 never sent on the wire, and synthetic per-account device identities read as
 evasion tooling. Legacy `fingerprint`/`fingerprintHistory` keys in
 `antigravity-accounts.json` are ignored on load and stripped by the v3-to-v4
-migration.
+migration. The TUI "Re-authenticate / refresh token" flow (src/tui.ts) listens
+on the redirect port during login (reusing src/plugin/server.ts) and
+auto-captures Google's callback, so the browser lands on an
+"Authentication Successful" page instead of a dead localhost port; the manual
+code prompt remains as the fallback when the port is busy or the listener
+times out.
 
 ---
 

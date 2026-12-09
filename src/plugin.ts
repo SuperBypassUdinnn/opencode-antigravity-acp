@@ -266,7 +266,7 @@ function shouldSkipLocalServer(): boolean {
   return isWSL2() || isRemoteEnvironment();
 }
 
-async function openBrowser(url: string): Promise<boolean> {
+export async function openBrowser(url: string): Promise<boolean> {
   try {
     if (process.platform === "darwin") {
       exec(`open "${url}"`);

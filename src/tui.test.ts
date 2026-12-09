@@ -1,7 +1,23 @@
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { KeymapLayer } from "@opencode/plugin/tui/context"
 import { AntigravityTuiPlugin } from "./tui.ts"
+
+const { startOAuthListenerMock, openBrowserMock, promptMock } = vi.hoisted(() => ({
+  startOAuthListenerMock: vi.fn(),
+  openBrowserMock: vi.fn(async () => true),
+  promptMock: vi.fn(async (): Promise<string | undefined> => undefined),
+}))
+
+vi.mock("./plugin/server.ts", async importOriginal => ({
+  ...await importOriginal<typeof import("./plugin/server.ts")>(),
+  startOAuthListener: startOAuthListenerMock,
+}))
+
+vi.mock("./plugin.ts", async importOriginal => ({
+  ...await importOriginal<typeof import("./plugin.ts")>(),
+  openBrowser: openBrowserMock,
+}))
 
 async function host(actions: Array<string | undefined>, confirmed = false, accountOverrides: Record<string, unknown> = {}) {
   let layer: KeymapLayer | undefined
@@ -17,21 +33,23 @@ async function host(actions: Array<string | undefined>, confirmed = false, accou
   const cancel = vi.fn(async () => undefined)
   const ctx = {
     client: { rpc: () => rpc, credential: { remove }, integration: { oauth: {
-      connect: vi.fn(async () => ({ data: { attemptID: "attempt", url: "https://accounts.google.com", instructions: "Sign in" } })),
+      connect: vi.fn(async () => ({ data: { attemptID: "attempt", url: "https://accounts.google.com/o/oauth2/auth?state=test-state", instructions: "Sign in" } })),
       complete: vi.fn(async () => undefined), cancel,
     } } },
     location: { directory: "/tmp/menu-test" },
-    ui: { dialog: { select, alert, confirm: async () => confirmed, prompt: async () => undefined }, toast: { show: vi.fn() } },
+    ui: { dialog: { select, alert, confirm: async () => confirmed, prompt: promptMock }, toast: { show: vi.fn() } },
     keymap: { layer: (factory: () => KeymapLayer) => { layer = factory() } },
   } as unknown as Plugin.Context
   await AntigravityTuiPlugin.setup(ctx)
   const command = layer?.commands?.[0]
   if (!command) throw new Error("Account menu command was not registered")
   await command.run()
-  return { command, rpc, select, alert, remove, cancel }
+  return { command, rpc, select, alert, remove, cancel, complete: ctx.client.integration.oauth.complete }
 }
 
 describe("Antigravity native menu", () => {
+  beforeEach(() => { vi.clearAllMocks() })
+
   it("opens from /antigravity, lists saved accounts, and displays quotas", async () => {
     const result = await host(["quotas", undefined])
     expect(result.command.slash).toEqual({ name: "antigravity", aliases: ["ag"] })
@@ -83,6 +101,31 @@ describe("Antigravity native menu", () => {
     const { select } = await host([undefined], false, { parked: true, parkedReason: "prune-candidate" })
     const menu = select.mock.calls[0]![0] as { options: Array<{ title: string }> }
     expect(menu.options.some(option => option.title.includes("[parked]"))).toBe(true)
+  })
+
+  it("auto-captures the OAuth callback through the local listener", async () => {
+    startOAuthListenerMock.mockResolvedValue({
+      waitForCallback: async () => new URL("http://localhost:51121/oauth-callback?state=test-state&code=AUTO_CODE"),
+      close: async () => {},
+    })
+    const { complete } = await host(["account-id", "login", undefined, undefined])
+
+    expect(startOAuthListenerMock).toHaveBeenCalledWith({ expectedState: "test-state" })
+    expect(openBrowserMock).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/auth?state=test-state")
+    // The auto-captured code completes the flow; the manual prompt is untouched.
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({ attemptID: "attempt", code: "AUTO_CODE" }))
+    expect(promptMock).not.toHaveBeenCalled()
+  })
+
+  it("falls back to the manual code prompt when the listener cannot start", async () => {
+    startOAuthListenerMock.mockRejectedValue(new Error("EADDRINUSE"))
+    promptMock.mockResolvedValue("PASTED_CODE")
+    const { complete } = await host(["account-id", "login", undefined, undefined])
+
+    expect(startOAuthListenerMock).toHaveBeenCalled()
+    expect(openBrowserMock).not.toHaveBeenCalled()
+    expect(promptMock).toHaveBeenCalled()
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({ attemptID: "attempt", code: "PASTED_CODE" }))
   })
 
   it("runs the verify probe only from the verify-flag item, not the quotas item", async () => {

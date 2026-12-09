@@ -1,6 +1,8 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import type { LocationRef, OpenCodeClient } from "@opencode/client"
 import { AntigravityAccountsRpc, type AccountSummary } from "./plugin/account-rpc.ts"
+import { startOAuthListener, type OAuthListener } from "./plugin/server.ts"
+import { openBrowser } from "./plugin.ts"
 
 // This plugin uses host dialogs and renders no JSX. Keep its public declarations
 // independent of the SDK's optional Solid/OpenTUI rendering dependencies.
@@ -35,15 +37,41 @@ export const AntigravityTuiPlugin = {
       const { data: attempt } = await ctx.client.integration.oauth.connect({
         integrationID: "google", methodID: "antigravity", answer: { manual: true }, ...location(),
       })
+
+      // Auto-capture the callback: without a local listener the browser lands
+      // on a dead localhost:51121 page ("Unable to connect"), which reads as a
+      // failure even though the code is in the address bar (2026-12-09 report).
+      let listener: OAuthListener | undefined
+      try {
+        const state = new URL(attempt.url).searchParams.get("state") ?? undefined
+        listener = await startOAuthListener({ expectedState: state })
+      } catch {
+        listener = undefined // port busy - fall back to the manual code prompt
+      }
+      if (listener) await openBrowser(attempt.url)
+
       let completed = false
       try {
-        const code = await ctx.ui.dialog.prompt({ title: "Connect Google (Antigravity)", description: `${attempt.instructions}\n\n${attempt.url}` })
-        if (!code?.trim()) return
-        await ctx.client.integration.oauth.complete({ integrationID: "google", attemptID: attempt.attemptID, code: code.trim(), ...location() })
+        let code: string | undefined
+        if (listener) {
+          try {
+            const callbackUrl = await listener.waitForCallback()
+            code = callbackUrl.searchParams.get("code") ?? undefined
+          } catch {
+            // Listener timed out (5 min) - fall back to the manual code prompt.
+          }
+        }
+        if (!code) {
+          const manual = await ctx.ui.dialog.prompt({ title: "Connect Google (Antigravity)", description: `${attempt.instructions}\n\n${attempt.url}` })
+          code = manual?.trim() || undefined
+        }
+        if (!code) return
+        await ctx.client.integration.oauth.complete({ integrationID: "google", attemptID: attempt.attemptID, code, ...location() })
         completed = true
         await rpc.models({}, location())
         ctx.ui.toast.show({ message: "Google account connected", variant: "success" })
       } finally {
+        await listener?.close().catch(() => undefined)
         if (!completed) await ctx.client.integration.oauth.cancel({ integrationID: "google", attemptID: attempt.attemptID, ...location() })
       }
     }
