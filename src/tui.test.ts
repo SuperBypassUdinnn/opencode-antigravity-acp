@@ -9,6 +9,7 @@ async function host(actions: Array<string | undefined>, confirmed = false, accou
   const rpc = {
     list: vi.fn(async () => [account]), connections: vi.fn(async () => ({ ids: ["native-credential"] })), quotas: vi.fn(async () => ({ report: "Antigravity claude: 84% remaining; resets tomorrow", accounts: [{ id: account.id, email: account.email, disabled: false, report: "Antigravity claude: 84% remaining; resets tomorrow" }] })),
     update: vi.fn(async () => ({ message: "Account updated" })), models: vi.fn(async () => ({ count: 12 })),
+    verify: vi.fn(async () => ({ report: "probe", accounts: [{ id: "account-id", email: "saved@example.test", ok: true, message: "Probe passed; flag cleared and account re-enabled." }] })),
   }
   const select = vi.fn(async (_options: { title: string; options: Array<{ title: string; value: string }> }) => actions.shift())
   const alert = vi.fn(async () => undefined)
@@ -76,5 +77,23 @@ describe("Antigravity native menu", () => {
     const { select } = await host([undefined], false, { parked: true, parkedReason: "prune-candidate" })
     const menu = select.mock.calls[0]![0] as { options: Array<{ title: string }> }
     expect(menu.options.some(option => option.title.includes("[parked]"))).toBe(true)
+  })
+
+  it("runs the verify probe only from the verify-flag item, not the quotas item", async () => {
+    // The two menu items used to share the value "verify": selecting the
+    // probe item ran the quotas flow instead (double-highlight + wrong dialog).
+    const { rpc, select } = await host(["account-id", "verify-flag", undefined, undefined])
+    const accountMenu = select.mock.calls[1]![0] as { options: Array<{ title: string; value: string }> }
+    const values = accountMenu.options.map(option => option.value)
+    expect(values.filter(value => value === "verify-flag")).toHaveLength(1)
+    expect(values).toContain("verify") // the quotas item keeps its own value
+    expect(rpc.verify).toHaveBeenCalledWith({ id: "account-id" }, expect.any(Object))
+    expect(rpc.quotas).not.toHaveBeenCalled()
+  })
+
+  it("keeps the quotas item wired to the quotas flow", async () => {
+    const { rpc } = await host(["account-id", "verify", undefined, undefined])
+    expect(rpc.quotas).toHaveBeenCalledWith({ id: "account-id" }, expect.any(Object))
+    expect(rpc.verify).not.toHaveBeenCalled()
   })
 })

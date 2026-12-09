@@ -76,7 +76,7 @@ export const AntigravityTuiPlugin = {
           { title: account.enabled ? "Disable account" : "Enable account", value: account.enabled ? "disable" : "enable" },
           { title: account.parked ? "Unpark (return to rotation)" : "Park (prune candidate)", value: account.parked ? "unpark" : "park" },
           { title: "Clear rate-limit markers (unlock account)", value: "clear-limits" },
-          { title: "Verify (probe + lift flag after browser check)", value: "verify" },
+          { title: "Verify (probe + lift flag after browser check)", value: "verify-flag" },
           { title: "Re-authenticate / refresh token", value: "login" },
           { title: "Delete this account", value: "delete" },
           { title: "Back", value: "back" },
@@ -89,7 +89,7 @@ export const AntigravityTuiPlugin = {
         ctx.ui.toast.show({ message: result.message, variant: "success" })
         return
       }
-      if (action === "verify") {
+      if (action === "verify-flag") {
         ctx.ui.toast.show({ message: "Probing account…", variant: "info" })
         const result = await rpc.verify({ id: account.id }, location())
         const outcome = result.accounts[0]
