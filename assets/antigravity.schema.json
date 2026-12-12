@@ -42,6 +42,11 @@
       "type": "boolean",
       "description": "Preserve thinking blocks for Claude models using signature caching. May cause signature errors."
     },
+    "thinking_warmup": {
+      "default": false,
+      "type": "boolean",
+      "description": "Send the separate Claude thinking warmup request; default false obtains the signature from the first real request instead of spending an extra request on a dummy warmup call."
+    },
     "session_recovery": {
       "default": true,
       "type": "boolean",
@@ -169,13 +174,14 @@
       "description": "Spend one request on a free account whose weekly quota window has not started yet, so its weekly countdown begins, then fall back to normal ranking. Each free account is warmed once per process."
     },
     "free_tier_first": {
-      "default": true,
+      "default": false,
       "type": "boolean",
-      "description": "For free-tier model requests (the hydrogen family), drain the pool's free accounts first on every rotation round; a pro account is only selected when no free account passes the standard availability filters (rate limits, soft quota, cooldown, license bench)."
+      "description": "For free-tier model requests (the hydrogen family), drain the pool's free accounts first on every rotation round; a pro account is only selected when no free account passes the standard availability filters (rate limits, soft quota, cooldown, license bench). Default false keeps free accounts out of the first-pick rotation so free weekly quota is conserved."
     },
     "switch_on_first_rate_limit": {
-      "default": true,
-      "type": "boolean"
+      "default": false,
+      "type": "boolean",
+      "description": "Switch to another account immediately on the first rate limit (after a 1s delay). When false (default), a first 429 retries the same account before rotating, which avoids burning the pool on transient capacity signals."
     },
     "scheduling_mode": {
       "default": "cache_first",
@@ -214,11 +220,11 @@
       "maximum": 300
     },
     "request_jitter_max_ms": {
-      "default": 0,
+      "default": 750,
       "type": "number",
       "minimum": 0,
       "maximum": 5000,
-      "description": "Maximum random jitter in milliseconds added to outgoing requests to avoid thundering herd."
+      "description": "Maximum random jitter in milliseconds added to outgoing requests to avoid thundering herd. Default 750ms."
     },
     "soft_quota_threshold_percent": {
       "default": 90,
@@ -248,10 +254,11 @@
       "maximum": 10000
     },
     "max_requests_per_account_per_hour": {
-      "default": 0,
+      "default": 30,
       "type": "number",
       "minimum": 0,
-      "maximum": 10000
+      "maximum": 10000,
+      "description": "Soft per-account cap on successful requests per rolling hour; 0 disables the cap. Default 30."
     },
     "soft_quota_cache_ttl_minutes": {
       "default": "auto",

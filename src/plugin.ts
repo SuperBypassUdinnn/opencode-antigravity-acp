@@ -1368,11 +1368,11 @@ function createSelectionGuard(): SelectionGuard {
  * limit: the 2026-11-15 incident ran roughly 2.5k attempts in twelve minutes
  * and the debug log hit its 32 MB cap before anything explained why.
  */
-const DEFAULT_MAX_REQUEST_ATTEMPTS = 120;
+const DEFAULT_MAX_REQUEST_ATTEMPTS = 6;
 
 /** Bare-429 upstream capacity events tolerated per request before the turn
  * fails (see TerminalRequestError). */
-const DEFAULT_MAX_BARE_CAPACITY_429S = 24;
+const DEFAULT_MAX_BARE_CAPACITY_429S = 3;
 
 function requestBare429Limit(): number {
   const raw = process.env.OPENCODE_ANTIGRAVITY_MAX_BARE_429S;
@@ -2344,6 +2344,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
               prepared: ReturnType<typeof prepareAntigravityRequest>,
               projectId: string,
             ): Promise<void> => {
+              if (!config.thinking_warmup) return;
               if (!prepared.needsSignedThinkingWarmup || !prepared.sessionId) {
                 return;
               }

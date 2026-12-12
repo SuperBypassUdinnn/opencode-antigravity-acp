@@ -139,6 +139,15 @@ export const AntigravityConfigSchema = z.object({
    * @default false
    */
   keep_thinking: z.boolean().default(false),
+
+  /**
+   * Send the separate Claude thinking warmup request; default false obtains
+   * the signature from the first real request instead of spending an extra
+   * request on a dummy warmup call.
+   *
+   * @default false
+   */
+  thinking_warmup: z.boolean().default(false),
   
   // =========================================================================
   // Session Recovery
@@ -327,17 +336,25 @@ export const AntigravityConfigSchema = z.object({
    * pro account is only selected when no free account passes the standard
    * availability filters (rate limits, soft quota, cooldown, license bench).
    *
-   * @default true
+   * When false (default): free accounts are not drained first, which
+   * conserves free-account weekly quota and avoids burning free accounts on
+   * low-value free-tier requests.
+   *
+   * @default false
    */
-  free_tier_first: z.boolean().default(true),
+  free_tier_first: z.boolean().default(false),
    
    /**
       * Switch to another account immediately on first rate limit (after 1s delay).
       * When disabled, retries same account first, then switches on second rate limit.
       * 
-      * @default true
+      * When false (default): a first 429 retries the same account after a short
+      * delay instead of rotating, which avoids burning through the account pool
+      * on transient capacity signals. Rotation happens on a second rate limit.
+      *
+      * @default false
       */
-    switch_on_first_rate_limit: z.boolean().default(true),
+    switch_on_first_rate_limit: z.boolean().default(false),
     
     /**
      * Scheduling mode for rate limit behavior.
@@ -389,9 +406,9 @@ export const AntigravityConfigSchema = z.object({
     * Adds timing jitter to break predictable request cadence patterns.
     * Set to 0 to disable request jitter.
     * 
-    * @default 0
+    * @default 750
     */
-   request_jitter_max_ms: z.number().min(0).max(5000).default(0),
+   request_jitter_max_ms: z.number().min(0).max(5000).default(750),
    
    /**
     * Soft quota threshold percentage (1-100).
@@ -442,9 +459,9 @@ export const AntigravityConfigSchema = z.object({
     * account under the cap is preferred; falls back to the capped account
     * when no under-cap account exists. 0 disables the cap.
     *
-    * @default 0
+    * @default 30
     */
-   max_requests_per_account_per_hour: z.number().min(0).max(10_000).default(0),
+   max_requests_per_account_per_hour: z.number().min(0).max(10_000).default(30),
 
    /**
     * How long quota cache is considered fresh for threshold checks (in minutes).
@@ -508,6 +525,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   debug: false,
   debug_tui: false,
   keep_thinking: false,
+  thinking_warmup: false,
   session_recovery: true,
   auto_resume: true,
   resume_text: "continue",
@@ -523,19 +541,19 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   account_selection_strategy: 'hybrid',
   pid_offset_enabled: false,
   free_account_first: true,
-  free_tier_first: true,
-  switch_on_first_rate_limit: true,
+  free_tier_first: false,
+  switch_on_first_rate_limit: false,
   scheduling_mode: 'cache_first',
   max_cache_first_wait_seconds: 60,
   failure_ttl_seconds: 3600,
   default_retry_after_seconds: 60,
   max_backoff_seconds: 60,
-  request_jitter_max_ms: 0,
+  request_jitter_max_ms: 750,
   soft_quota_threshold_percent: 90,
   weekly_soft_quota_threshold_percent: 99,
   quota_refresh_interval_minutes: 15,
   quota_sweep_jitter_ms: 250,
-  max_requests_per_account_per_hour: 0,
+  max_requests_per_account_per_hour: 30,
   soft_quota_cache_ttl_minutes: "auto",
   auto_update: true,
   signature_cache: {

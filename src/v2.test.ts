@@ -929,6 +929,46 @@ describe("discovery and account eligibility regressions", () => {
       await expect(stream(sdk, id, controller.signal)).rejects.toThrow(/rate-limited.*claude|Quota resets in/)
     } finally { clearTimeout(timer) }
   })
+
+  it("skips verification-flagged accounts in the discovery sweep", async () => {
+    const modelCalls: Array<{ auth?: string | null }> = []
+    const issued: Record<string, string> = {}
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      const headers = init?.headers as Record<string, string> | undefined
+      if (url.includes("oauth2.googleapis.com/token")) {
+        const body = init?.body
+        const refreshToken = (body instanceof URLSearchParams ? body.get("refresh_token") : (typeof body === "string" ? new URLSearchParams(body).get("refresh_token") ?? "" : "")) ?? ""
+        const access = `access-${refreshToken}`
+        issued[refreshToken] = access
+        return Response.json({ access_token: access, expires_in: 3600 })
+      }
+      if (url.endsWith(":fetchAvailableModels")) {
+        const auth = headers ? headers["Authorization"] : undefined
+        modelCalls.push({ auth })
+        return Response.json({ models: { "gemini-4-hydrogen-high": {} } })
+      }
+      if (url.endsWith(":retrieveUserQuota")) return Response.json({ buckets: [] })
+      if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [] })
+      return Response.json({})
+    })
+
+    // account[0] is flagged for verification; account[1] is healthy.
+    state.storage!.accounts[0]!.verificationRequired = true
+    state.storage!.accounts.push({ ...pool().accounts[0]!, email: "healthy@example.test", refreshToken: "healthy" })
+
+    await host({ discoverModels: true, connection: false })
+
+    // Wait for the sweep to reach the healthy account (one fetch call per swept account).
+    for (let i = 0; i < 100 && !(issued["healthy"] && modelCalls.length >= 1); i += 1) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+
+    expect(issued["healthy"]).toBeDefined()
+    expect(issued["refresh"]).toBeUndefined()
+    expect(modelCalls.some((call) => call.auth === `Bearer ${issued["healthy"]}`)).toBe(true)
+    expect(modelCalls.every((call) => call.auth !== "Bearer access-refresh")).toBe(true)
+  })
 })
 
 describe("account lifecycle regressions", () => {
@@ -2083,13 +2123,14 @@ describe("free account first", () => {
   })
 
   it("drains free accounts on every round for free-tier models when free_tier_first is enabled", async () => {
+    state.configOverrides = { free_tier_first: true }
     const network = mockNetwork()
     const ids = proAndFree()
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { "antigravity-gemini-4-hydrogen-high": ids } })
     const { sdk } = await adapter.sdk("antigravity-gemini-4-hydrogen-high")
 
-    // Default config (free_tier_first: true): both requests stay on free
-    // accounts while any free account is still available.
+    // free_tier_first enabled: both requests stay on the free account while it
+    // is still available.
     await stream(sdk, "antigravity-gemini-4-hydrogen-high")
     expect(tokenBodies(network)[0]).toContain("refresh_token=free")
     await stream(sdk, "antigravity-gemini-4-hydrogen-high")

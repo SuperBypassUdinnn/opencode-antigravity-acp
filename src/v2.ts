@@ -184,7 +184,13 @@ export const AntigravityV2Plugin = Plugin.define({
       const discovery = ++discoveryGeneration
       await resolveAuth()
       const stored = await loadManagedAccounts()
-      const accounts = stored?.accounts.filter(account => account.enabled !== false) ?? []
+      const accounts = stored?.accounts.filter(account =>
+        account.enabled !== false &&
+        account.verificationRequired !== true &&
+        account.tosBlockedAt === undefined &&
+        account.parkedAt === undefined &&
+        account.licenseBlockedUntil === undefined,
+      ) ?? []
       hasSavedAccounts = accounts.length > 0
       if (!accounts.length) throw new Error("No enabled Google accounts. Add or enable an account first.")
       // Sweep pacing: the shared cache (TTL = quota_refresh_interval_minutes)

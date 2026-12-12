@@ -297,7 +297,7 @@ model catalog, which is why the two are separate layers.
 
 ### Per-Account Request Cap (soft, opt-in)
 
-`max_requests_per_account_per_hour` (default 0 = disabled) is a preference
+`max_requests_per_account_per_hour` (default 30) is a preference
 layer above the selection strategy: when the strategy's pick has reached the
 rolling-hour cap recorded by `markAccountUsed`, the least-recently-used
 eligible account under the cap is preferred, falling back to the capped pick
