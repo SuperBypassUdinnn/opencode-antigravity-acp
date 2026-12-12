@@ -91,6 +91,7 @@ function buildSignatureSessionKey(
   model?: string,
   conversationKey?: string,
   projectKey?: string,
+  accountKey?: string,
 ): string {
   const modelKey = typeof model === "string" && model.trim() ? model.toLowerCase() : "unknown";
   const projectPart = typeof projectKey === "string" && projectKey.trim()
@@ -99,7 +100,10 @@ function buildSignatureSessionKey(
   const conversationPart = typeof conversationKey === "string" && conversationKey.trim()
     ? conversationKey.trim()
     : "default";
-  return `${sessionId}:${modelKey}:${projectPart}:${conversationPart}`;
+  const accountPart = typeof accountKey === "string" && accountKey.trim()
+    ? `:${accountKey.trim()}`
+    : "";
+  return `${sessionId}:${modelKey}:${projectPart}:${conversationPart}${accountPart}`;
 }
 
 
@@ -856,6 +860,8 @@ export interface PrepareRequestOptions {
   claudePromptAutoCaching?: boolean;
   /** Google Search configuration (global default) */
   googleSearch?: GoogleSearchConfig;
+  /** Account key for per-account session isolation */
+  accountKey?: string;
 }
 
 /**
@@ -1026,6 +1032,7 @@ export function prepareAntigravityRequest(
     effectiveModel,
     undefined,
     resolveProjectKey(projectId),
+    options?.accountKey,
   );
 
   let body = baseInit.body;
@@ -1089,6 +1096,7 @@ export function prepareAntigravityRequest(
           modelForCacheKey,
           conversationKey,
           resolveProjectKey(parsedBody.project, projectId),
+          options?.accountKey,
         );
 
         if (requestObjects.length > 0) {
@@ -1577,7 +1585,13 @@ export function prepareAntigravityRequest(
         }
 
         const conversationKey = resolveConversationKey(requestPayload);
-        signatureSessionKey = buildSignatureSessionKey(PLUGIN_SESSION_ID, effectiveModel, conversationKey, resolveProjectKey(projectId));
+        signatureSessionKey = buildSignatureSessionKey(
+          PLUGIN_SESSION_ID,
+          effectiveModel,
+          conversationKey,
+          resolveProjectKey(projectId),
+          options?.accountKey,
+        );
 
         // For Claude models, filter out unsigned thinking blocks (required by Claude API)
         // Attempts to restore signatures from cache for multi-turn conversations

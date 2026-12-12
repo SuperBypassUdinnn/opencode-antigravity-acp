@@ -1,4 +1,5 @@
 import { exec } from "node:child_process";
+import crypto from "node:crypto";
 import { tool } from "@opencode-ai/plugin/tool";
 import {
   ANTIGRAVITY_DEFAULT_PROJECT_ID,
@@ -2490,6 +2491,13 @@ export const createAntigravityPlugin = (providerId: string) => async (
               }
 
               try {
+                // Scope the signature session (and the wire sessionId derived
+                // from it) to the selected account so a mid-conversation
+                // rotation cannot replay signatures under another account's
+                // session key. Never use the email on the wire.
+                const accountKey =
+                  account.id?.trim() ||
+                  crypto.createHash("sha256").update(account.parts.refreshToken).digest("hex").slice(0, 16);
                 const prepared = prepareAntigravityRequest(
                   input,
                   init,
@@ -2501,6 +2509,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                   {
                     claudeToolHardening: config.claude_tool_hardening,
                     claudePromptAutoCaching: config.claude_prompt_auto_caching,
+                    accountKey,
                   },
                 );
 

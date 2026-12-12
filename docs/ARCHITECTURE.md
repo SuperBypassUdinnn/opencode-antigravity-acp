@@ -328,6 +328,39 @@ tracked sockets so the port releases deterministically - together these
 prevent an abandoned login from turning into a zombie that answers later
 callbacks with "Invalid state parameter".
 
+### Account-Scoped Signature Session Keys
+
+The signature session key (`buildSignatureSessionKey` in `plugin/request.ts`)
+is scoped to the selected Google account so a mid-conversation account
+rotation cannot replay thinking signatures generated under a previous
+account's wire session id.
+
+Key format:
+
+```
+<sessionId>:<modelKey>:<projectPart>:<conversationPart>[:<accountKey>]
+```
+
+The fifth `:<accountKey>` segment is appended only when a non-empty
+`accountKey` is provided, keeping the historical 4-part key (and every
+existing cache entry) valid for accounts without a key. `accountKey` flows
+from `PrepareRequestOptions.accountKey` into all three
+`buildSignatureSessionKey` call sites in `prepareAntigravityRequest`.
+
+In `plugin.ts` the account key is computed once per attempt, next to the
+`prepareAntigravityRequest` call:
+
+```
+account.id?.trim() || sha256(account.refreshToken).slice(0, 16)
+```
+
+The account id is preferred; the email is never used. When an account has no
+id, the first 16 hex characters of the SHA-256 of its refresh token provide
+a stable, opaque per-account identifier. The wire `sessionId`
+(`toWireSessionId`) and the internal signature cache namespace are both
+derived from this key, so every account gets its own session key, its own
+wire session id, and its own signature-cache namespace.
+
 ---
 
 ## Configuration

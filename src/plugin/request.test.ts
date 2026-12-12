@@ -1023,6 +1023,36 @@ it("removes x-api-key header", () => {
       expect(result.sessionId).toContain("ses_123");
     });
 
+    it("scopes the wire sessionId to the account key", () => {
+      const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent";
+      const init = { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hello" }] }] }) };
+
+      const resA = prepareAntigravityRequest(url, init, mockAccessToken, mockProjectId, undefined, undefined, false, { accountKey: "acc-a" });
+      const resB = prepareAntigravityRequest(url, init, mockAccessToken, mockProjectId, undefined, undefined, false, { accountKey: "acc-b" });
+
+      const bodyA = JSON.parse(resA.init.body as string);
+      const bodyB = JSON.parse(resB.init.body as string);
+
+      expect(bodyA.request.sessionId).not.toBe(bodyB.request.sessionId);
+      expect(resA.sessionId).not.toBe(resB.sessionId);
+      expect(resA.sessionId).toContain("acc-a");
+      expect(resB.sessionId).toContain("acc-b");
+    });
+
+    it("keeps the wire sessionId stable for one account across turns", () => {
+      const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent";
+      const init = { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hello" }] }] }) };
+
+      const resA1 = prepareAntigravityRequest(url, init, mockAccessToken, mockProjectId, undefined, undefined, false, { accountKey: "acc-a" });
+      const resA2 = prepareAntigravityRequest(url, init, mockAccessToken, mockProjectId, undefined, undefined, false, { accountKey: "acc-a" });
+
+      const bodyA1 = JSON.parse(resA1.init.body as string);
+      const bodyA2 = JSON.parse(resA2.init.body as string);
+
+      expect(bodyA1.request.sessionId).toBe(bodyA2.request.sessionId);
+      expect(resA1.sessionId).toBe(resA2.sessionId);
+    });
+
     it("does not prepend ANTIGRAVITY_SYSTEM_INSTRUCTION on image generation models", () => {
       const result = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent",
