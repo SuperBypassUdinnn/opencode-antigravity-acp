@@ -172,3 +172,25 @@ describe("rotate_on_risk_signal config", () => {
     expect(rotateOnRisk?.description?.length ?? 0).toBeGreaterThan(0);
   });
 });
+
+describe("sanitize_payload_scope config", () => {
+  it("defaults sanitize_payload_scope to all so tool descriptions and contents text are sanitized", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("sanitize_payload_scope", "all");
+  });
+
+  it("documents sanitize_payload_scope in the JSON schema", () => {
+    const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+    const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+      properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
+    };
+
+    const payloadScope = schema.properties?.sanitize_payload_scope;
+    expect(payloadScope).toBeDefined();
+    expect(payloadScope).toMatchObject({
+      type: "string",
+      default: "all",
+    });
+    expect(typeof payloadScope?.description).toBe("string");
+    expect(payloadScope?.description?.length ?? 0).toBeGreaterThan(0);
+  });
+});

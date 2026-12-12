@@ -21,6 +21,8 @@ const optionDescriptions: Record<string, string> = {
     "Suppress most toast notifications (rate limit, account switching). Recovery toasts always shown.",
   rotate_on_risk_signal:
     "When true, restores the legacy behavior of rotating to other accounts after a Terms of Service or account-verification 403. Default false stops the turn immediately and surfaces the rejection to the caller.",
+  sanitize_payload_scope:
+    "Scope of competing-client fingerprint sanitization. 'system' sanitizes the system instruction only (the function-level default); 'all' also sanitizes tool descriptions and contents text, never tool names or thinking parts. Schema default is 'all'.",
   debug:
     "Enable debug logging to file.",
   log_dir:

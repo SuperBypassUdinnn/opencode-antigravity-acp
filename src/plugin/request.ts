@@ -856,6 +856,8 @@ export interface PrepareRequestOptions {
   googleSearch?: GoogleSearchConfig;
   /** Account key for per-account session isolation */
   accountKey?: string;
+  /** Competing-client fingerprint sanitization scope: "system" (systemInstruction only, the function-level default) or "all" (also tool descriptions and contents text). */
+  sanitizePayloadScope?: "system" | "all";
 }
 
 /**
@@ -894,8 +896,12 @@ const COMPETING_CLIENT_PATTERNS: ReadonlyArray<readonly [RegExp, PatternReplacem
   [/\b(?:opencode|claude[- ]?code)\s+(?:coding\s+)?(?:agent\s+)?harness\b/gi, "coding harness"],
 ];
 
-export function sanitizeCompetingClientFingerprints(bodyText: string): { body: string; replacements: number } {
-  if (!bodyText.includes("systemInstruction")) {
+export function sanitizeCompetingClientFingerprints(bodyText: string, scope: "system" | "all" = "system"): { body: string; replacements: number } {
+  const needsSystemInstruction = scope === "system";
+  if (needsSystemInstruction && !bodyText.includes("systemInstruction")) {
+    return { body: bodyText, replacements: 0 };
+  }
+  if (scope === "all" && !bodyText.includes("systemInstruction") && !bodyText.includes("tools") && !bodyText.includes("contents")) {
     return { body: bodyText, replacements: 0 };
   }
   let parsed: unknown;
@@ -918,19 +924,52 @@ export function sanitizeCompetingClientFingerprints(bodyText: string): { body: s
   const visit = (payload: unknown): void => {
     if (!payload || typeof payload !== "object") return;
     const container = payload as {
-      systemInstruction?: string | { parts?: Array<{ text?: unknown }> };
+      systemInstruction?: string | { parts?: Array<{ text?: unknown; thought?: boolean }> };
+      tools?: Array<{ functionDeclarations?: Array<{ name?: unknown; description?: unknown; parameters?: unknown }> }>;
+      contents?: Array<{ parts?: Array<{ text?: unknown; thought?: boolean }> }>;
     };
     const sys = container.systemInstruction;
     if (typeof sys === "string") {
       container.systemInstruction = sanitizeText(sys);
-      return;
+      if (scope === "system") return;
+    } else {
+      const parts = sys?.parts;
+      if (Array.isArray(parts)) {
+        for (const part of parts) {
+          if (part?.thought === true) continue;
+          const text = part?.text;
+          if (typeof text !== "string") continue;
+          part.text = sanitizeText(text);
+        }
+      }
+      if (scope === "system") return;
     }
-    const parts = sys?.parts;
-    if (!Array.isArray(parts)) return;
-    for (const part of parts) {
-      const text = part?.text;
-      if (typeof text !== "string") continue;
-      part.text = sanitizeText(text);
+    if (scope === "all") {
+      const tools = container.tools;
+      if (Array.isArray(tools)) {
+        for (const tool of tools) {
+          const declarations = tool?.functionDeclarations;
+          if (!Array.isArray(declarations)) continue;
+          for (const declaration of declarations) {
+            const description = declaration?.description;
+            if (typeof description !== "string") continue;
+            declaration.description = sanitizeText(description);
+          }
+        }
+      }
+      const contents = container.contents;
+      if (Array.isArray(contents)) {
+        for (const content of contents) {
+          const parts = content?.parts;
+          if (!Array.isArray(parts)) continue;
+          for (const part of parts) {
+            if (part?.thought === true) continue;
+            const text = part?.text;
+            if (typeof text !== "string") continue;
+            part.text = sanitizeText(text);
+          }
+        }
+      }
     }
   };
   visit(parsed);
@@ -1768,11 +1807,11 @@ export function prepareAntigravityRequest(
   }
 
   if (typeof body === "string" && body) {
-    const sanitized = sanitizeCompetingClientFingerprints(body);
+    const sanitized = sanitizeCompetingClientFingerprints(body, options?.sanitizePayloadScope);
     if (sanitized.replacements > 0) {
       body = sanitized.body;
       debugLogToFile(
-        `[PromptSanitizer] neutralized ${sanitized.replacements} competing-client fingerprint(s) in the system instruction`,
+        `[PromptSanitizer] neutralized ${sanitized.replacements} competing-client fingerprint(s) in system instruction/tools/contents per scope`,
       );
     }
   }

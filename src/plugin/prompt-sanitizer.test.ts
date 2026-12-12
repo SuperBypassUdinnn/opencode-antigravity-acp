@@ -106,6 +106,61 @@ describe("sanitizeCompetingClientFingerprints", () => {
     expect(parsed.tools[0].functionDeclarations[0].description).toBe("Read OpenCode changelog");
   });
 
+  it("sanitizes tool descriptions when scope is all", () => {
+    const input = JSON.stringify({
+      tools: [{ functionDeclarations: [{ name: "bash", description: "Uses ~/.config/opencode harness rules. tools.opencode.read too." }] }],
+    });
+    const { body, replacements } = sanitizeCompetingClientFingerprints(input, "all");
+    const parsed = JSON.parse(body);
+    expect(replacements).toBeGreaterThan(0);
+    expect(parsed.tools[0].functionDeclarations[0].name).toBe("bash");
+    expect(parsed.tools[0].functionDeclarations[0].description).not.toContain("tools.opencode");
+    expect(parsed.tools[0].functionDeclarations[0].description).toContain("tools.read");
+  });
+
+  it("leaves tool names byte-identical even when adversarially named", () => {
+    const input = JSON.stringify({
+      tools: [{ functionDeclarations: [{ name: "tools.opencode.read", description: "does stuff" }] }],
+    });
+    const { body } = sanitizeCompetingClientFingerprints(input, "all");
+    const parsed = JSON.parse(body);
+    expect(parsed.tools[0].functionDeclarations[0].name).toBe("tools.opencode.read");
+  });
+
+  it("sanitizes contents text but leaves thought parts untouched", () => {
+    const input = JSON.stringify({
+      contents: [
+        { role: "user", parts: [{ text: "run tools.opencode.session_move" }] },
+        { role: "model", parts: [{ thought: true, text: "tools.opencode.read", thoughtSignature: "sig" }] },
+      ],
+    });
+    const { body } = sanitizeCompetingClientFingerprints(input, "all");
+    const parsed = JSON.parse(body);
+    expect(parsed.contents[0].parts[0].text).toBe("run tools.session_move");
+    expect(parsed.contents[1].parts[0]).toEqual({ thought: true, text: "tools.opencode.read", thoughtSignature: "sig" });
+  });
+
+  it("sanitizes a sibling systemInstruction part but leaves a thought part byte-identical under scope all", () => {
+    const input = JSON.stringify({
+      systemInstruction: {
+        parts: [
+          { thought: true, text: "tools.opencode.read", thoughtSignature: "sig" },
+          { text: "You are an AI agent running in OpenCode. Use tools.opencode.read." },
+        ],
+      },
+    });
+    const { body, replacements } = sanitizeCompetingClientFingerprints(input, "all");
+    const parsed = JSON.parse(body);
+    expect(replacements).toBeGreaterThan(0);
+    expect(parsed.systemInstruction.parts[0]).toEqual({
+      thought: true,
+      text: "tools.opencode.read",
+      thoughtSignature: "sig",
+    });
+    expect(parsed.systemInstruction.parts[1].text).toContain("tools.read");
+    expect(parsed.systemInstruction.parts[1].text).not.toContain("tools.opencode");
+  });
+
   it("neutralizes harness phrases and claude-code tool namespaces", () => {
     const input = envelope("The opencode agent harness invokes tools.claude-code.run inside ~/.config/opencode.");
     const { body, replacements } = sanitizeCompetingClientFingerprints(input);

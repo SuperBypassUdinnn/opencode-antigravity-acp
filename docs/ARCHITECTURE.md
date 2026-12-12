@@ -183,6 +183,17 @@ Claude rejects unsupported JSON Schema features. The plugin uses an **allowlist 
 
 ---
 
+## Payload Sanitization (Competing-Client Fingerprints)
+
+Google's Antigravity filter rejects requests whose prose carries fingerprints of competing coding-agent clients (for example `tools.opencode.*` namespaces or "You are opencode" identity claims). The plugin strips these from outgoing requests via `sanitizeCompetingClientFingerprints()` in `plugin/request.ts`, using the same six regex families in every scope:
+
+- **Scope `system`** (function-level default): Sanitize `systemInstruction` text only. This is the legacy, narrow behavior; callers that do not pass a scope keep it.
+- **Scope `all`** (config default `sanitize_payload_scope: "all"`): Also sanitize `systemInstruction[].parts[].text`, `tools[].functionDeclarations[].description`, and `contents[].parts[].text`. Tool `name`s are never touched, and thinking parts (`thought: true`, which carry `thoughtSignature`) are never mutated anywhere, including `systemInstruction` parts.
+
+The sanitizer walks the top-level payload and the nested `request` envelope, matching where Google's filter reads. It never logs or asserts real emails or tokens.
+
+---
+
 ## Multi-Account Load Balancing
 
 ### How It Works
@@ -407,9 +418,12 @@ Location: `~/.config/opencode/antigravity.json`
   "session_recovery": true,
   "auto_resume": true,
   "resume_text": "continue",
-  "keep_thinking": false
+  "keep_thinking": false,
+  "sanitize_payload_scope": "all"
 }
 ```
+
+`sanitize_payload_scope` (`"system"` | `"all"`, default `"all"`): scope of competing-client fingerprint sanitization. `"system"` covers `systemInstruction` only; `"all"` also covers tool descriptions and contents text, never tool names or thinking parts. Config file only, no environment variable override.
 
 ---
 
@@ -420,6 +434,7 @@ Location: `~/.config/opencode/antigravity.json`
 | Function | Purpose |
 |----------|---------|
 | `prepareAntigravityRequest()` | Main request transformation |
+| `sanitizeCompetingClientFingerprints()` | Strips competing-client fingerprints from system instruction, tool descriptions, and contents text |
 | `transformAntigravityResponse()` | SSE streaming, format conversion |
 | `ensureThinkingBeforeToolUseInContents()` | Inject cached thinking |
 | `createStreamingTransformer()` | Real-time SSE processing |

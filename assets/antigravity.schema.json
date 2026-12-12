@@ -15,6 +15,15 @@
       "type": "boolean",
       "description": "When true, restores the legacy behavior of rotating to other accounts after a Terms of Service or account-verification 403. Default false stops the turn immediately and surfaces the rejection to the caller."
     },
+    "sanitize_payload_scope": {
+      "default": "all",
+      "type": "string",
+      "enum": [
+        "system",
+        "all"
+      ],
+      "description": "Scope of competing-client fingerprint sanitization. 'system' sanitizes the system instruction only (the function-level default); 'all' also sanitizes tool descriptions and contents text, never tool names or thinking parts. Schema default is 'all'."
+    },
     "toast_scope": {
       "default": "root_only",
       "type": "string",

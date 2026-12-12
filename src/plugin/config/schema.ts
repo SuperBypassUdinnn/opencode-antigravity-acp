@@ -89,6 +89,26 @@ export const AntigravityConfigSchema = z.object({
    * @default false
    */
   rotate_on_risk_signal: z.boolean().default(false),
+
+  /**
+   * Scope of competing-client fingerprint sanitization in request bodies.
+   * 
+   * - `system`: Sanitize `systemInstruction` text only — the legacy behavior,
+   *   narrow and safe. This is the function-level default when a caller does
+   *   not pass a scope.
+   * - `all`: Also sanitize `tools[].functionDeclarations[].description` and
+   *   `contents[].parts[].text`. Competing-client fingerprints can hide in tool
+   *   descriptions and user text just as they can in the system instruction.
+   *   Tool `name`s are never touched, and thinking parts (`thought: true`) are
+   *   never mutated.
+   * 
+   * The config default is `all` so every intercepted request scrubs prose
+   * everywhere the known filter can read it. Callers that opt out keep the
+   * function-level default of `system`.
+   * Env override: none (config file only)
+   * @default "all"
+   */
+  sanitize_payload_scope: z.enum(["system", "all"]).default("all"),
   
   /**
    * Control which sessions show toast notifications.
@@ -521,6 +541,7 @@ export type SignatureCacheConfig = z.infer<typeof SignatureCacheConfigSchema>;
 export const DEFAULT_CONFIG: AntigravityConfig = {
   quiet_mode: false,
   rotate_on_risk_signal: false,
+  sanitize_payload_scope: "all",
   toast_scope: 'root_only',
   debug: false,
   debug_tui: false,
