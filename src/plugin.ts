@@ -1,4 +1,5 @@
 import { exec } from "node:child_process";
+import crypto from "node:crypto";
 import { tool } from "@opencode-ai/plugin/tool";
 import {
   ANTIGRAVITY_DEFAULT_PROJECT_ID,
@@ -611,6 +612,19 @@ async function promptAccountIndexForVerification(
 async function promptOpenVerificationUrl(): Promise<boolean> {
   const answer = (await promptOAuthCallbackValue("Open verification URL in your browser now? [Y/n]: ")).trim().toLowerCase();
   return answer === "" || answer === "y" || answer === "yes";
+}
+
+async function promptConfirmYN(message: string): Promise<boolean> {
+  if (!process.stdout.isTTY) return false;
+  const { createInterface } = await import("node:readline/promises");
+  const { stdin, stdout } = await import("node:process");
+  const rl = createInterface({ input: stdin, output: stdout });
+  try {
+    const answer = (await rl.question(message)).trim().toLowerCase();
+    return answer === "y" || answer === "yes";
+  } finally {
+    rl.close();
+  }
 }
 
 type VerificationStoredAccount = {
@@ -1354,11 +1368,11 @@ function createSelectionGuard(): SelectionGuard {
  * limit: the 2026-11-15 incident ran roughly 2.5k attempts in twelve minutes
  * and the debug log hit its 32 MB cap before anything explained why.
  */
-const DEFAULT_MAX_REQUEST_ATTEMPTS = 120;
+const DEFAULT_MAX_REQUEST_ATTEMPTS = 6;
 
 /** Bare-429 upstream capacity events tolerated per request before the turn
  * fails (see TerminalRequestError). */
-const DEFAULT_MAX_BARE_CAPACITY_429S = 24;
+const DEFAULT_MAX_BARE_CAPACITY_429S = 3;
 
 function requestBare429Limit(): number {
   const raw = process.env.OPENCODE_ANTIGRAVITY_MAX_BARE_429S;
@@ -1376,6 +1390,24 @@ function requestBare429Limit(): number {
  * treating them as one more rotation signal.
  */
 class TerminalRequestError extends Error {}
+
+/**
+ * A risk signal (Terms of Service disable or account verification required)
+ * that must stop the turn: rotating to another account after these 403s is
+ * what turned rejections into repeated enforcement signals against real
+ * accounts. The attempt catch re-throws it so the SDK caller sees the
+ * rejection instead of a silent rotation burst. Gated by
+ * `config.rotate_on_risk_signal` (default false).
+ */
+class TerminalRiskError extends Error {
+  constructor(
+    readonly kind: "tos" | "verification-required",
+    message: string,
+  ) {
+    super(message);
+    this.name = "TerminalRiskError";
+  }
+}
 
 function requestAttemptLimit(): number {
   const raw = process.env.OPENCODE_ANTIGRAVITY_MAX_ATTEMPTS;
@@ -1883,7 +1915,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
           // selection time instead of paying for another attempt.
           const licenseBenchedAccounts = new Set<number>();
           const LICENSE_BENCH_MS = 12 * 60 * 60 * 1000;
-          const MAX_LICENSE_BENCH_ACCOUNTS = 8;
+          const MAX_LICENSE_BENCH_ACCOUNTS = 3;
           const abortSignal = init?.signal ?? undefined;
 
           const forbiddenError = (accountCount: number): Error | undefined => {
@@ -2312,6 +2344,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
               prepared: ReturnType<typeof prepareAntigravityRequest>,
               projectId: string,
             ): Promise<void> => {
+              if (!config.thinking_warmup) return;
               if (!prepared.needsSignedThinkingWarmup || !prepared.sessionId) {
                 return;
               }
@@ -2459,6 +2492,13 @@ export const createAntigravityPlugin = (providerId: string) => async (
               }
 
               try {
+                // Scope the signature session (and the wire sessionId derived
+                // from it) to the selected account so a mid-conversation
+                // rotation cannot replay signatures under another account's
+                // session key. Never use the email on the wire.
+                const accountKey =
+                  account.id?.trim() ||
+                  crypto.createHash("sha256").update(account.parts.refreshToken).digest("hex").slice(0, 16);
                 const prepared = prepareAntigravityRequest(
                   input,
                   init,
@@ -2470,6 +2510,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                   {
                     claudeToolHardening: config.claude_tool_hardening,
                     claudePromptAutoCaching: config.claude_prompt_auto_caching,
+                    accountKey,
                   },
                 );
 
@@ -2769,9 +2810,15 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     pushDebug(`verification-required: disabled account ${account.index}`);
                     getHealthTracker().recordFailure(account.index);
 
-                    lastFailure = createFailureContext(response);
-                    shouldSwitchAccount = true;
-                    break;
+                    if (config.rotate_on_risk_signal) {
+                      lastFailure = createFailureContext(response);
+                      shouldSwitchAccount = true;
+                      break;
+                    }
+                    throw new TerminalRiskError(
+                      "verification-required",
+                      `${label}: ${verificationReason}${extracted.verifyUrl ? ` Verify at ${extracted.verifyUrl}` : ""}. Complete the browser challenge, then run the account Verify action with confirm.`,
+                    );
                   }
 
                   // Google reports exhausted quota as 403 RESOURCE_EXHAUSTED, so
@@ -2909,9 +2956,19 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     pushDebug(`tos-bench: idx=${account.index} reason=${tosReason} appeal=${appealUrl}`);
                     getHealthTracker().recordFailure(account.index);
 
-                    lastFailure = createFailureContext(response);
-                    shouldSwitchAccount = true;
-                    break;
+                    // Durably persist the permanent TOS bench before the terminal
+                    // throw so a crash within the debounce window cannot lose it.
+                    await accountManager.flushSaveToDisk();
+
+                    if (config.rotate_on_risk_signal) {
+                      lastFailure = createFailureContext(response);
+                      shouldSwitchAccount = true;
+                      break;
+                    }
+                    throw new TerminalRiskError(
+                      "tos",
+                      `${label}: disabled by Google for a Terms of Service violation. Appeal: ${appealUrl}`,
+                    );
                   }
 
                   // Any other 403 keeps its provider wording so the session does
@@ -3107,7 +3164,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                 // below: 2026-11-15 showed the bare-429 cap throwing at 25 and
                 // the catch rotating on anyway, so the request ran to attempt
                 // 121 before the attempt budget stopped it.
-                if (error instanceof TerminalRequestError || error instanceof EmptyResponseError) {
+                if (error instanceof TerminalRiskError || error instanceof TerminalRequestError || error instanceof EmptyResponseError) {
                   throw error;
                 }
 
@@ -3563,6 +3620,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     let blockedCount = 0;
                     let errorCount = 0;
                     let storageUpdated = false;
+                    const verifiedAccounts: Array<{ account: typeof existingStorage.accounts[number]; index: number; label: string }> = [];
 
                     const blockedResults: Array<{ label: string; message: string; verifyUrl?: string }> = [];
 
@@ -3575,12 +3633,10 @@ export const createAntigravityPlugin = (providerId: string) => async (
 
                       const verification = await verifyAccountAccess(account, client, providerId);
                       if (verification.status === "ok") {
-                        const { changed, wasVerificationRequired } = clearStoredAccountVerificationRequired(account, true);
-                        if (changed) {
-                          storageUpdated = true;
-                        }
-                        activeAccountManager?.clearAccountVerificationRequired(i, wasVerificationRequired);
+                        // Probe is diagnostic only: never re-enable here.
+                        // Re-enabling requires explicit human confirmation below.
                         okCount += 1;
+                        verifiedAccounts.push({ account, index: i, label });
                         console.log("ok");
                         continue;
                       }
@@ -3609,6 +3665,23 @@ export const createAntigravityPlugin = (providerId: string) => async (
 
                       errorCount += 1;
                       console.log(`error (${verification.message})`);
+                    }
+
+                    if (verifiedAccounts.length > 0) {
+                      let reenable = false;
+                      if (process.stdout.isTTY) {
+                        reenable = await promptConfirmYN(`Re-enable ${verifiedAccounts.length} verified account(s) now? [y/N]: `);
+                      }
+                      if (reenable) {
+                        for (const { account, index, label } of verifiedAccounts) {
+                          const { changed, wasVerificationRequired } = clearStoredAccountVerificationRequired(account, true);
+                          if (changed) storageUpdated = true;
+                          activeAccountManager?.clearAccountVerificationRequired(index, wasVerificationRequired);
+                          console.log(`✓ ${label} is ready for requests and has been re-enabled.\n`);
+                        }
+                      } else {
+                        console.log(`\n${verifiedAccounts.length} verified account(s) await confirmation. Run verify again with confirm to re-enable.\n`);
+                      }
                     }
 
                     if (storageUpdated) {
@@ -3658,16 +3731,25 @@ export const createAntigravityPlugin = (providerId: string) => async (
                   const verification = await verifyAccountAccess(account, client, providerId);
 
                   if (verification.status === "ok") {
-                    const { changed, wasVerificationRequired } = clearStoredAccountVerificationRequired(account, true);
-                    if (changed) {
-                      await saveAccounts(existingStorage);
+                    // Probe is diagnostic only: never re-enable here.
+                    // Re-enabling requires explicit human confirmation below.
+                    let reenabled = false;
+                    if (process.stdout.isTTY) {
+                      reenabled = await promptConfirmYN(`Re-enable ${label} now? [y/N]: `);
                     }
-                    activeAccountManager?.clearAccountVerificationRequired(verifyAccountIndex, wasVerificationRequired);
-
-                    if (wasVerificationRequired) {
-                      console.log(`✓ ${label} is ready for requests and has been re-enabled.\n`);
+                    if (reenabled) {
+                      const { changed, wasVerificationRequired } = clearStoredAccountVerificationRequired(account, true);
+                      if (changed) {
+                        await saveAccounts(existingStorage);
+                      }
+                      activeAccountManager?.clearAccountVerificationRequired(verifyAccountIndex, wasVerificationRequired);
+                      if (wasVerificationRequired) {
+                        console.log(`✓ ${label} is ready for requests and has been re-enabled.\n`);
+                      } else {
+                        console.log(`✓ ${label} is ready for requests.\n`);
+                      }
                     } else {
-                      console.log(`✓ ${label} is ready for requests.\n`);
+                      console.log(`\n${label} passed the probe. Confirm to re-enable it.\n`);
                     }
                     continue;
                   }

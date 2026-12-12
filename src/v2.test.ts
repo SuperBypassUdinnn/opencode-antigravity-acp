@@ -949,6 +949,46 @@ describe("discovery and account eligibility regressions", () => {
       await expect(stream(sdk, id, controller.signal)).rejects.toThrow(/rate-limited.*claude|Quota resets in/)
     } finally { clearTimeout(timer) }
   })
+
+  it("skips verification-flagged accounts in the discovery sweep", async () => {
+    const modelCalls: Array<{ auth?: string | null }> = []
+    const issued: Record<string, string> = {}
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      const headers = init?.headers as Record<string, string> | undefined
+      if (url.includes("oauth2.googleapis.com/token")) {
+        const body = init?.body
+        const refreshToken = (body instanceof URLSearchParams ? body.get("refresh_token") : (typeof body === "string" ? new URLSearchParams(body).get("refresh_token") ?? "" : "")) ?? ""
+        const access = `access-${refreshToken}`
+        issued[refreshToken] = access
+        return Response.json({ access_token: access, expires_in: 3600 })
+      }
+      if (url.endsWith(":fetchAvailableModels")) {
+        const auth = headers ? headers["Authorization"] : undefined
+        modelCalls.push({ auth })
+        return Response.json({ models: { "gemini-4-hydrogen-high": {} } })
+      }
+      if (url.endsWith(":retrieveUserQuota")) return Response.json({ buckets: [] })
+      if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [] })
+      return Response.json({})
+    })
+
+    // account[0] is flagged for verification; account[1] is healthy.
+    state.storage!.accounts[0]!.verificationRequired = true
+    state.storage!.accounts.push({ ...pool().accounts[0]!, email: "healthy@example.test", refreshToken: "healthy" })
+
+    await host({ discoverModels: true, connection: false })
+
+    // Wait for the sweep to reach the healthy account (one fetch call per swept account).
+    for (let i = 0; i < 100 && !(issued["healthy"] && modelCalls.length >= 1); i += 1) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+
+    expect(issued["healthy"]).toBeDefined()
+    expect(issued["refresh"]).toBeUndefined()
+    expect(modelCalls.some((call) => call.auth === `Bearer ${issued["healthy"]}`)).toBe(true)
+    expect(modelCalls.every((call) => call.auth !== "Bearer access-refresh")).toBe(true)
+  })
 })
 
 describe("account lifecycle regressions", () => {
@@ -2103,13 +2143,14 @@ describe("free account first", () => {
   })
 
   it("drains free accounts on every round for free-tier models when free_tier_first is enabled", async () => {
+    state.configOverrides = { free_tier_first: true }
     const network = mockNetwork()
     const ids = proAndFree()
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { "antigravity-gemini-4-hydrogen-high": ids } })
     const { sdk } = await adapter.sdk("antigravity-gemini-4-hydrogen-high")
 
-    // Default config (free_tier_first: true): both requests stay on free
-    // accounts while any free account is still available.
+    // free_tier_first enabled: both requests stay on the free account while it
+    // is still available.
     await stream(sdk, "antigravity-gemini-4-hydrogen-high")
     expect(tokenBodies(network)[0]).toContain("refresh_token=free")
     await stream(sdk, "antigravity-gemini-4-hydrogen-high")
@@ -2267,6 +2308,148 @@ describe("code assist eligibility bench", () => {
       },
       { timeout: 5000, interval: 100 },
     )
+  })
+})
+
+describe("risk circuit breaker", () => {
+  function tosBody() {
+    return Response.json(
+      {
+        error: {
+          code: 403,
+          message:
+            "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.",
+          status: "PERMISSION_DENIED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "TOS_VIOLATION",
+              metadata: {},
+            },
+          ],
+        },
+        appeal_url: "https://antigravity.google.com/appeal",
+      },
+      { status: 403 },
+    )
+  }
+
+  function verificationBody() {
+    return Response.json(
+      {
+        error: {
+          code: 403,
+          message: "To continue, verify your account at https://accounts.google.com/verify",
+          status: "PERMISSION_DENIED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "VALIDATION_REQUIRED",
+            },
+          ],
+        },
+      },
+      { status: 403 },
+    )
+  }
+
+  function secondAccount() {
+    state.storage!.accounts.push({
+      ...pool().accounts[0]!,
+      email: "second@example.test",
+      refreshToken: "second",
+    })
+  }
+
+  it("fails the turn on the first TOS_VIOLATION instead of rotating", async () => {
+    secondAccount()
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        return tosBody()
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    await expect(stream(sdk)).rejects.toThrow(/Terms of Service|appeal/i)
+    expect(streamCalls).toBe(1)
+    await vi.waitFor(() => expect(state.storage!.accounts[0]!.tosBlockedAt).toBeDefined(), { timeout: 5000, interval: 100 })
+  })
+
+  it("persists the TOS bench before failing the turn", async () => {
+    secondAccount()
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        return tosBody()
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    await expect(stream(sdk)).rejects.toThrow(/Terms of Service|appeal/i)
+    await vi.waitFor(() => {
+      expect(state.storage!.accounts[0]!.enabled).toBe(false)
+      expect(state.storage!.accounts[0]!.tosBlockReason).toBe("TOS_VIOLATION")
+    }, { timeout: 5000, interval: 100 })
+  })
+
+  it("still rotates on TOS when rotate_on_risk_signal is true", async () => {
+    state.configOverrides = { rotate_on_risk_signal: true }
+    secondAccount()
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        if (streamCalls === 1) return tosBody()
+        return new Response(
+          `data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] } })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    const parts = await stream(sdk)
+    expect(streamCalls).toBe(2)
+    expect(parts).toContainEqual(expect.objectContaining({ type: "text-delta" }))
+  })
+
+  it("fails the turn on VALIDATION_REQUIRED instead of rotating", async () => {
+    secondAccount()
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        return verificationBody()
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    await expect(stream(sdk)).rejects.toThrow(/verify your account/i)
+    expect(streamCalls).toBe(1)
+    await vi.waitFor(() => expect(state.storage!.accounts[0]!.verificationRequired).toBe(true), { timeout: 5000, interval: 100 })
   })
 })
 

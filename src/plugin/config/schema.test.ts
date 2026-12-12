@@ -65,8 +65,8 @@ describe("free_account_first config", () => {
 });
 
 describe("free_tier_first config", () => {
-  it("defaults free_tier_first to true so free-tier requests drain free accounts first", () => {
-    expect(DEFAULT_CONFIG).toHaveProperty("free_tier_first", true);
+  it("defaults free_tier_first to false so free accounts are not drained first", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("free_tier_first", false);
   });
 
   it("documents free_tier_first in the JSON schema", () => {
@@ -79,10 +79,53 @@ describe("free_tier_first config", () => {
     expect(freeTierFirst).toBeDefined();
     expect(freeTierFirst).toMatchObject({
       type: "boolean",
-      default: true,
+      default: false,
     });
     expect(typeof freeTierFirst?.description).toBe("string");
     expect(freeTierFirst?.description?.length ?? 0).toBeGreaterThan(0);
+  });
+});
+
+describe("conservative traffic defaults", () => {
+  it("defaults request_jitter_max_ms to 750", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("request_jitter_max_ms", 750);
+  });
+
+  it("defaults max_requests_per_account_per_hour to 30", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("max_requests_per_account_per_hour", 30);
+  });
+
+  it("defaults switch_on_first_rate_limit to false", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("switch_on_first_rate_limit", false);
+  });
+
+  it("defaults rotate_on_risk_signal to false", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("rotate_on_risk_signal", false);
+  });
+
+  it("defaults thinking_warmup to false", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("thinking_warmup", false);
+  });
+});
+
+describe("traffic defaults documented in the JSON schema", () => {
+  const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+  const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+    properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
+  };
+
+  it.each([
+    ["request_jitter_max_ms", 750],
+    ["max_requests_per_account_per_hour", 30],
+    ["switch_on_first_rate_limit", false],
+    ["rotate_on_risk_signal", false],
+    ["thinking_warmup", false],
+  ] as [string, unknown][])("documents %s with the new default", (key, expected) => {
+    const prop = schema.properties?.[key];
+    expect(prop).toBeDefined();
+    expect(prop?.default).toBe(expected);
+    expect(typeof prop?.description).toBe("string");
+    expect(prop?.description?.length ?? 0).toBeGreaterThan(0);
   });
 });
 
@@ -105,5 +148,27 @@ describe("weekly_soft_quota_threshold_percent config", () => {
     });
     expect(typeof weeklySoft?.description).toBe("string");
     expect(weeklySoft?.description?.length ?? 0).toBeGreaterThan(0);
+  });
+});
+
+describe("rotate_on_risk_signal config", () => {
+  it("defaults rotate_on_risk_signal to false so TOS/verification 403s stop the turn", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("rotate_on_risk_signal", false);
+  });
+
+  it("documents rotate_on_risk_signal in the JSON schema", () => {
+    const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+    const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+      properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
+    };
+
+    const rotateOnRisk = schema.properties?.rotate_on_risk_signal;
+    expect(rotateOnRisk).toBeDefined();
+    expect(rotateOnRisk).toMatchObject({
+      type: "boolean",
+      default: false,
+    });
+    expect(typeof rotateOnRisk?.description).toBe("string");
+    expect(rotateOnRisk?.description?.length ?? 0).toBeGreaterThan(0);
   });
 });

@@ -279,7 +279,7 @@ describe("account management clearLimits", () => {
 })
 
 describe("account management verify probe", () => {
-  it("clears the flag, re-enables, and unparks when the probe passes", async () => {
+  it("does not lift the flag, re-enable, or unpark on a passing probe without confirm", async () => {
     verifyAccountAccessMock.mockResolvedValue({ status: "ok", message: "Account verification check passed." })
     const { handlers } = await host()
     const target = state.storage!.accounts[1]!
@@ -287,8 +287,27 @@ describe("account management verify probe", () => {
     target.verificationRequiredAt = Date.now()
     target.parkedAt = Date.now()
     target.parkedReason = "verification-pending"
+    target.enabled = false
 
     const result = await handlers.verify({ id: accountID(target) }, callContext)
+
+    expect(result.accounts[0]?.ok).toBe(true)
+    expect(state.storage?.accounts[1]?.verificationRequired).toBe(true)
+    expect(state.storage?.accounts[1]?.enabled).toBe(false)
+    expect(state.storage?.accounts[1]?.parkedAt).toBeDefined()
+  })
+
+  it("lifts the flag, re-enables, and unparks when the probe passes with confirm", async () => {
+    verifyAccountAccessMock.mockResolvedValue({ status: "ok", message: "Account verification check passed." })
+    const { handlers } = await host()
+    const target = state.storage!.accounts[1]!
+    target.verificationRequired = true
+    target.verificationRequiredAt = Date.now()
+    target.parkedAt = Date.now()
+    target.parkedReason = "verification-pending"
+    target.enabled = false
+
+    const result = await handlers.verify({ id: accountID(target), confirm: true }, callContext)
 
     expect(result.accounts[0]?.ok).toBe(true)
     expect(state.storage?.accounts[1]?.verificationRequired).toBe(false)

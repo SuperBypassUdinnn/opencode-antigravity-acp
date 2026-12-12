@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.2.0] - 2026-12-12
+
+### Added
+
+- `rotate_on_risk_signal` (default false): TOS_VIOLATION and verification-required 403s stop the turn instead of rotating to another account. Set it true to restore legacy rotation.
+- Account-scoped signature sessions: the signature session key now includes an account key (`account.id` or the SHA-256 of `account.parts.refreshToken`) so a mid-turn account rotation cannot replay signatures from another account's wire session.
+
+### Changed
+
+- Hard-stop circuit breaker: TOS and verification rejections fail the turn immediately unless `rotate_on_risk_signal` is true.
+- Verification probes are diagnostic only; re-enabling an account requires the explicit confirm action after completing the browser challenge.
+- Conservative traffic defaults: `request_jitter_max_ms` 0 -> 750, `max_requests_per_account_per_hour` 0 -> 30, `switch_on_first_rate_limit` true -> false, `free_tier_first` true -> false, `thinking_warmup` new/false.
+- Attempt budget 120 -> 6 and bare-429 cap 24 -> 3.
+- Filtered quota sweeps: sweeps now skip accounts that are disabled, verification-flagged, TOS-benched, parked, or license-benched, and are paced between account fetches instead of repeating per location.
+
+### Fixed
+
+- License/eligibility benches (`CODE_ASSIST_ELIGIBILITY`, `SUBSCRIPTION_REQUIRED`) cap at 3 accounts per turn (`MAX_LICENSE_BENCH_ACCOUNTS`) before the turn fails.
+
 ## [Unreleased]
 
 ### Fixed

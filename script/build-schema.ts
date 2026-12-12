@@ -19,12 +19,16 @@ delete rawSchema.required;
 const optionDescriptions: Record<string, string> = {
   quiet_mode:
     "Suppress most toast notifications (rate limit, account switching). Recovery toasts always shown.",
+  rotate_on_risk_signal:
+    "When true, restores the legacy behavior of rotating to other accounts after a Terms of Service or account-verification 403. Default false stops the turn immediately and surfaces the rejection to the caller.",
   debug:
     "Enable debug logging to file.",
   log_dir:
     "Custom directory for debug logs.",
   keep_thinking:
     "Preserve thinking blocks for Claude models using signature caching. May cause signature errors.",
+  thinking_warmup:
+    "Send the separate Claude thinking warmup request; default false obtains the signature from the first real request instead of spending an extra request on a dummy warmup call.",
   session_recovery:
     "Enable automatic session recovery from tool_result_missing errors.",
   auto_resume:
@@ -55,7 +59,7 @@ const optionDescriptions: Record<string, string> = {
   free_account_first:
     "Spend one request on a free account whose weekly quota window has not started yet, so its weekly countdown begins, then fall back to normal ranking. Each free account is warmed once per process.",
   free_tier_first:
-    "For free-tier model requests (the hydrogen family), drain the pool's free accounts first on every rotation round; a pro account is only selected when no free account passes the standard availability filters (rate limits, soft quota, cooldown, license bench).",
+    "For free-tier model requests (the hydrogen family), drain the pool's free accounts first on every rotation round; a pro account is only selected when no free account passes the standard availability filters (rate limits, soft quota, cooldown, license bench). Default false keeps free accounts out of the first-pick rotation so free weekly quota is conserved.",
   toast_scope:
     "Controls which sessions show toast notifications. 'root_only' (default) shows in root session only, 'all' shows in all sessions.",
   scheduling_mode:
@@ -64,8 +68,10 @@ const optionDescriptions: Record<string, string> = {
     "Maximum seconds to wait for a rate-limited account in cache_first mode before switching.",
   failure_ttl_seconds:
     "Time in seconds before a failed account is eligible for retry.",
+  switch_on_first_rate_limit:
+    "Switch to another account immediately on the first rate limit (after a 1s delay). When false (default), a first 429 retries the same account before rotating, which avoids burning the pool on transient capacity signals.",
   request_jitter_max_ms:
-    "Maximum random jitter in milliseconds added to outgoing requests to avoid thundering herd.",
+    "Maximum random jitter in milliseconds added to outgoing requests to avoid thundering herd. Default 750ms.",
   soft_quota_threshold_percent:
     "Percentage of quota usage that triggers soft quota warnings and preemptive account switching.",
   weekly_soft_quota_threshold_percent:
@@ -74,6 +80,8 @@ const optionDescriptions: Record<string, string> = {
     "Interval in minutes between quota usage checks. Set to 0 to disable periodic checks.",
   soft_quota_cache_ttl_minutes:
     "TTL for cached soft quota data. 'auto' (default) calculates from refresh interval, or set a fixed number of minutes.",
+  max_requests_per_account_per_hour:
+    "Soft per-account cap on successful requests per rolling hour; 0 disables the cap. Default 30.",
 };
 
 const signatureCacheDescriptions: Record<string, string> = {

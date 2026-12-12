@@ -107,7 +107,8 @@ export const AntigravityTuiPlugin = {
           { title: account.enabled ? "Disable account" : "Enable account", value: account.enabled ? "disable" : "enable" },
           { title: account.parked ? "Unpark (return to rotation)" : "Park (prune candidate)", value: account.parked ? "unpark" : "park" },
           { title: "Clear rate-limit markers (unlock account)", value: "clear-limits" },
-          { title: "Verify (probe + lift flag after browser check)", value: "verify-flag" },
+          { title: "Verify (probe only)", value: "verify-flag" },
+          { title: "Confirm verified (lift flag)", value: "confirm-verified" },
           { title: "Re-authenticate / refresh token", value: "login" },
           { title: "Delete this account", value: "delete" },
           { title: "Back", value: "back" },
@@ -124,7 +125,14 @@ export const AntigravityTuiPlugin = {
         ctx.ui.toast.show({ message: "Probing account…", variant: "info" })
         const result = await rpc.verify({ id: account.id }, location())
         const outcome = result.accounts[0]
-        ctx.ui.toast.show({ message: outcome ? `${account.email}: ${outcome.ok ? "OK - flag lifted" : `still blocked - ${outcome.message}`}` : result.report, variant: outcome?.ok ? "success" : "info" })
+        ctx.ui.toast.show({ message: outcome ? `${account.email}: ${outcome.ok ? "OK - probe passed" : `still blocked - ${outcome.message}`}` : result.report, variant: outcome?.ok ? "success" : "info" })
+        return
+      }
+      if (action === "confirm-verified") {
+        ctx.ui.toast.show({ message: "Lifting verification flag…", variant: "info" })
+        const result = await rpc.verify({ id: account.id, confirm: true }, location())
+        const outcome = result.accounts[0]
+        ctx.ui.toast.show({ message: outcome ? `${account.email}: ${outcome.ok ? "flag lifted, account re-enabled" : outcome.message}` : result.report, variant: outcome?.ok ? "success" : "info" })
         return
       }
       if (action === "login") return login()
@@ -156,7 +164,7 @@ export const AntigravityTuiPlugin = {
               { title: "Add account", value: "add", category: "Actions" },
               { title: "Check quotas / verify enabled accounts", value: "quotas", category: "Actions" },
               { title: "Clear rate-limit markers on all accounts (unlock pool)", value: "clear-limits-all", category: "Actions" },
-              { title: "Verify all flagged accounts (after browser checks)", value: "verify-all-flagged", category: "Actions" },
+              { title: "Probe all flagged accounts", value: "verify-all-flagged", category: "Actions" },
               { title: "Refresh available models", value: "models", category: "Actions" },
               ...accounts.map(account => ({
                 title: `${account.email}${account.current ? " [current]" : ""}${account.enabled ? "" : " [disabled]"}${account.verificationRequired ? " [needs verification]" : ""}${account.parked ? " [parked]" : ""}`,

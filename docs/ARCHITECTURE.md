@@ -205,18 +205,30 @@ plugin treats each deterministically:
 
 | Signal | Marker | Selection behavior |
 | --- | --- | --- |
-| 403 `TOS_VIOLATION` ("This service has been disabled in this account for violation of Terms of Service") | `tosBlockedAt` + `tosBlockReason`, account set `enabled=false` | Permanently excluded; no auto-recovery. First occurrence benches immediately, so a disabled account is never re-selected within a turn. |
-| 403 `SUBSCRIPTION_REQUIRED` / Code Assist eligibility | `licenseBlockedUntil` per family (12 h bench) | Excluded for the family until the bench expires or limits are cleared. |
-| 403 verification challenge ("Verify your account to continue") | `verificationRequired` + 10 min cooldown | Excluded from selection while the flag is set; returns only after manual browser verification. |
+| 403 `TOS_VIOLATION` ("This service has been disabled in this account for violation of Terms of Service") | `tosBlockedAt` + `tosBlockReason`, account set `enabled=false` | Hard-stop: the turn fails immediately with no rotation unless `rotate_on_risk_signal` is true. Permanently excluded; no auto-recovery; the response points at the appeal flow (`https://antigravity.google.com/appeal`). |
+| 403 `SUBSCRIPTION_REQUIRED` / Code Assist eligibility | `licenseBlockedUntil` per family (12 h bench) | Benched for the family until the bench expires or limits are cleared. Benches cap at 3 accounts per turn (`MAX_LICENSE_BENCH_ACCOUNTS`); once the cap is hit the turn fails with a synthetic quota-exhausted error and no eligible account remains. |
+| 403 verification challenge ("Verify your account to continue") | `verificationRequired` + 10 min cooldown | Excluded from selection while the flag is set. The `verify` probe is diagnostic only: it reports whether the browser challenge is complete but does NOT clear the flag or re-enable the account. Re-enabling requires `confirm: true` after completing the browser challenge. |
 | 429 / 403 quota exhaustion | `rateLimitResetTimes` per quota key | Rotated with backoff; returns automatically at reset. |
 
 Bench lifetimes are manual-only: `clearLimits` (accounts RPC) releases the
-markers, and for TOS disables the response message points at the appeal flow
+markers, and for TOS the response message points at the appeal flow
 (`https://antigravity.google.com/appeal`). When every eligible account is
 TOS-disabled the no-candidate path fails with the appeal remediation instead of
 cycling the pool.
 
-Enforcement events (`tos_block`, `verification_required`, `license_bench`) are
+**Risk signals stop the turn.** With `rotate_on_risk_signal` false (default),
+the first TOS_VIOLATION or verification-required 403 ends the turn: the
+rejection reaches the SDK caller instead of rotating to another account. Set
+`rotate_on_risk_signal` to true to restore the legacy rotation behavior.
+
+**Conservative traffic defaults (2.2.0).** `request_jitter_max_ms` 0 -> 750,
+`max_requests_per_account_per_hour` 0 -> 30, `switch_on_first_rate_limit`
+true -> false, `free_tier_first` true -> false, `thinking_warmup` new/false,
+per-request attempt budget 120 -> 6, bare-429 cap 24 -> 3. The attempt budget
+and bare-429 cap are tunable via `OPENCODE_ANTIGRAVITY_MAX_ATTEMPTS` and
+`OPENCODE_ANTIGRAVITY_MAX_BARE_429S`.
+
+Enforcement events (`tos_block`, `verification_required`, `license_bench`, `verification_probe_passed`) are
 appended to `~/.config/opencode/antigravity-logs/incidents-YYYY-MM.jsonl` by
 `src/plugin/incident-log.ts` - one JSONL line per event with timestamp, account
 index, email, and appeal URL, so Google-side escalation ladders are visible
@@ -237,16 +249,19 @@ park state: the two are separate decisions. The accounts `list` payload omits
 undefined values. The TUI account menu (src/tui.ts) exposes the same workflow:
 a Park/Unpark toggle with an optional reason prompt (empty = server-derived),
 "Use this account" disabled while parked, and a `[parked]` marker in the pool
-list. The TUI menu also carries **Verify (probe + lift flag)** (menu value
+list. The TUI menu also carries **Verify (probe only)** (menu value
 `verify-flag`, distinct from the quotas item's `verify` - sharing the value
 once routed the probe selection into the quotas dialog): it runs the
 `verify` RPC, whose probe (refresh token + 1-token generate) reports whether
-the browser challenge is complete; a passing probe clears the verification
-flag, re-enables the account, and lifts a verification-related park in one
-step, while a blocked probe returns Google's message and verification URL.
+the browser challenge is complete. A passing probe is diagnostic only - it
+does NOT clear the flag or re-enable the account. A second menu item,
+**Confirm verified (lift flag)** (menu value `confirm-verified`), re-runs the
+`verify` RPC with `confirm: true` to clear the verification flag, re-enable the
+account, and lift a verification-related park. A blocked probe returns Google's
+message and verification URL without mutating state.
 A blocked probe also refreshes the account's stored `verificationUrl` with
 Google's current challenge link (the one captured at flag time expires), so
-the verification queue stays actionable. The pool list menu adds **Verify all
+the verification queue stays actionable. The pool list menu adds **Probe all
 flagged accounts** (the same RPC without
 an id), showing the per-account probe report in a dialog. Incident entries
 for verification probes log the real pool index, not the target-list
@@ -294,7 +309,7 @@ model catalog, which is why the two are separate layers.
 
 ### Per-Account Request Cap (soft, opt-in)
 
-`max_requests_per_account_per_hour` (default 0 = disabled) is a preference
+`max_requests_per_account_per_hour` (default 30) is a preference
 layer above the selection strategy: when the strategy's pick has reached the
 rolling-hour cap recorded by `markAccountUsed`, the least-recently-used
 eligible account under the cap is preferred, falling back to the capped pick
@@ -335,6 +350,39 @@ for copy-paste rather than a plain-text dead end. The /connect auto flow
 (src/plugin.ts) waits up to 5 minutes for the redirect - aligned with the
 listener's own timeout - so a real sign-in (profile pick, password, 2FA) does
 not race a 30-second cutoff.
+
+### Account-Scoped Signature Session Keys
+
+The signature session key (`buildSignatureSessionKey` in `plugin/request.ts`)
+is scoped to the selected Google account so a mid-conversation account
+rotation cannot replay thinking signatures generated under a previous
+account's wire session id.
+
+Key format:
+
+```
+<sessionId>:<modelKey>:<projectPart>:<conversationPart>[:<accountKey>]
+```
+
+The fifth `:<accountKey>` segment is appended only when a non-empty
+`accountKey` is provided, keeping the historical 4-part key (and every
+existing cache entry) valid for accounts without a key. `accountKey` flows
+from `PrepareRequestOptions.accountKey` into all three
+`buildSignatureSessionKey` call sites in `prepareAntigravityRequest`.
+
+In `plugin.ts` the account key is computed once per attempt, next to the
+`prepareAntigravityRequest` call:
+
+```
+account.id?.trim() || sha256(account.parts.refreshToken).slice(0, 16)
+```
+
+The account id is preferred; the email is never used. When an account has no
+id, the first 16 hex characters of the SHA-256 of its refresh token provide
+a stable, opaque per-account identifier. The wire `sessionId`
+(`toWireSessionId`) and the internal signature cache namespace are both
+derived from this key, so every account gets its own session key, its own
+wire session id, and its own signature-cache namespace.
 
 ---
 
