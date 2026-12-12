@@ -24,6 +24,7 @@ export function classifyNoticeText(text: string): AcpNotice {
   // contain overlapping words such as "account".
   if (
     lowered.includes("violation of terms of service") ||
+    lowered.includes("terms of service") ||
     lowered.includes(APPEAL_URL.toLowerCase())
   ) {
     const match = text.match(appealUrlPattern)

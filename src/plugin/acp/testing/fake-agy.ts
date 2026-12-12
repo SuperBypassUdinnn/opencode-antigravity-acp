@@ -190,11 +190,6 @@ export function createFakeAgy(
             currentModelId: catalog[0]?.modelId ?? "",
           },
         })
-        if (scenario === "tos-notice") {
-          notify(sessionId, "tos_disable", {
-            notice: "Terms of service disabled this account",
-          })
-        }
         if (scenario === "security-warning") {
           notify(sessionId, "security.warning", {
             notice: "security warning",
@@ -222,6 +217,13 @@ export function createFakeAgy(
         }
         if (scenario === "crash-mid-turn") {
           end()
+          break
+        }
+        if (scenario === "tos-notice") {
+          notify(sessionId, "tos_disable", {
+            notice: "Terms of service disabled this account",
+          })
+          reply(id as number | string, { stopReason: "end_turn" })
           break
         }
         if (scenario === "pong") {

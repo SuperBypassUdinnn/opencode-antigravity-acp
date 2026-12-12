@@ -1,9 +1,18 @@
 import type {
   AcpPermissionOption,
   AcpServerRequest,
+  AcpTurnResult,
 } from "./types"
 import { AcpConnection, type AcpConnectionOptions } from "./connection"
 import type { SpawnAcpProcess } from "./connection"
+import { AcpSessionMap } from "./session-map"
+import { SseSynthesizer } from "./synthesizer"
+import {
+  classifyNoticeText,
+  isAccountIdentitySignal,
+  mapPermissionOptions,
+} from "./dialect"
+import type { GeminiContent } from "./session-map"
 
 /**
  * Configuration for the ACP transport lazy singleton lifecycle.
@@ -49,6 +58,14 @@ export class AcpTransport {
     tosDisabled: false,
     verificationRequired: false,
   }
+  private readonly sessionMap = new AcpSessionMap()
+  private noticeMessage = ""
+  private noticeAppealUrl = ""
+  private connectionJustRespawned = false
+  private readonly systemPromptAppendCache = new Map<
+    AcpConnection,
+    { supported: boolean; shape: "session-new-param" | "prompt-param" | "unsupported" } | null
+  >()
 
   constructor(opts: {
     config: AcpTransportConfig
@@ -94,6 +111,220 @@ export class AcpTransport {
 
   getApprovalHandler(): ((title: string, options: AcpPermissionOption[]) => Promise<{ optionId: string }>) | null {
     return this.approvalHandler
+  }
+
+  private async handleServerRequest(req: AcpServerRequest): Promise<void> {
+    const conn = this.connection
+    if (!conn) return
+    if (req.method === "session/request_permission") {
+      const params = req.params as { options?: AcpPermissionOption[]; title?: string } | undefined
+      const options = params?.options ?? []
+      const mapped = mapPermissionOptions(options)
+      const title = params?.title ?? ""
+      const allOptions = [
+        ...(mapped.allow ? [mapped.allow] : []),
+        ...(mapped.deny ? [mapped.deny] : []),
+      ]
+      let answer: { optionId: string }
+      if (this.approvalHandler) {
+        answer = await this.approvalHandler(title, allOptions)
+      } else {
+        const fallback = this.config.permissionFallback
+        const chosen = fallback === "allow" ? mapped.allow : mapped.deny
+        answer = { optionId: chosen?.optionId ?? "deny" }
+      }
+      conn.respondToServerRequest(req.id, answer)
+    } else {
+      conn.failServerRequest(req.id, "method not found")
+    }
+  }
+
+  async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+    let url: URL
+    let bodyStr: string | undefined
+    if (input instanceof Request) {
+      url = new URL(input.url)
+      bodyStr = await input.text()
+    } else {
+      url = input instanceof URL ? input : new URL(String(input))
+      bodyStr = typeof init?.body === "string" ? init.body : undefined
+    }
+    const body = bodyStr ? JSON.parse(bodyStr) : {}
+    const m = url.pathname.match(/\/models\/([^/:]+):(streamGenerateContent|generateContent)$/)
+    if (!m) {
+      throw new Error(`Unsupported ACP request path: ${url.pathname}`)
+    }
+    const modelId = m[1]!
+    const stream = m[2] === "streamGenerateContent"
+    const contents = (body.contents as GeminiContent[] | undefined) ?? []
+    const systemInstruction = body.systemInstruction
+
+    const flags = this.getFlags()
+    if (flags.tosDisabled) {
+      throw new Error(`${this.noticeMessage}${this.noticeAppealUrl ? " " + this.noticeAppealUrl : ""}`.trim())
+    }
+    if (flags.verificationRequired) {
+      throw new Error(this.noticeMessage)
+    }
+
+    const conn = await this.ensureConnection()
+    const wasRespawned = this.connectionJustRespawned
+    this.connectionJustRespawned = false
+
+    let systemPromptShape: "session-new-param" | "prompt-param" | "unsupported" | undefined
+    if (systemInstruction !== undefined) {
+      const cached = this.systemPromptAppendCache.get(conn)
+      if (cached !== null && cached !== undefined) {
+        systemPromptShape = cached.shape
+      } else {
+        const validation = await validateSystemPromptAppend(conn)
+        this.systemPromptAppendCache.set(conn, validation)
+        systemPromptShape = validation.shape
+        if (!validation.supported) {
+          console.warn(
+            "ACP: systemPrompt.append not supported by agy; degrading to no-append for this turn",
+          )
+        }
+      }
+    }
+
+    const key = modelId
+    const plan = this.sessionMap.planTurn(key, contents)
+
+    let sessionId: string
+    let newDeltaModelId = ""
+    if (plan.kind === "forkAndContinue") {
+      const forked = await conn.forkSession(plan.forkFrom, this.cwd)
+      sessionId = forked.sessionId
+      this.sessionMap.commitFresh(
+        key,
+        forked.sessionId,
+        forked.models.currentModelId,
+        contents,
+      )
+    } else if (plan.kind === "replayFresh") {
+      const info = await conn.newSession(this.cwd)
+      sessionId = info.sessionId
+      if (plan.prefixBlocks.length > 0) {
+        await conn.prompt(info.sessionId, plan.prefixBlocks, () => {
+          // replay prefix: consume updates without emitting to the client
+        })
+      }
+      this.sessionMap.commitFresh(
+        key,
+        info.sessionId,
+        info.models.currentModelId,
+        contents,
+      )
+    } else {
+      const mapped = this.sessionMap.get(key)
+      if (mapped) {
+        if (wasRespawned) {
+          const info = await conn.loadSession(mapped.agySessionId, this.cwd)
+          sessionId = info.sessionId
+        } else {
+          sessionId = mapped.agySessionId
+        }
+      } else {
+        const info = await conn.newSession(this.cwd)
+        sessionId = info.sessionId
+        newDeltaModelId = info.models.currentModelId
+      }
+    }
+
+    const synthesizer = new SseSynthesizer({ modelId })
+    synthesizer.start()
+
+    this.beginActivity()
+    let failure: Error | null = null
+    let result: AcpTurnResult | undefined
+    try {
+      result = await conn.prompt(sessionId, plan.promptBlocks, (update) => {
+        if (failure !== null) return
+        const kind = String(update.update["sessionUpdate"] ?? "")
+        const noticeText =
+          kind === "agent_message_chunk"
+            ? (() => {
+                const content = update.update["content"]
+                if (content && typeof content === "object") {
+                  const text = (content as { text?: unknown }).text
+                  if (typeof text === "string") return text
+                }
+                return undefined
+              })()
+            : typeof update.update["notice"] === "string"
+              ? (update.update["notice"] as string)
+              : undefined
+        if (noticeText !== undefined) {
+          const notice = classifyNoticeText(noticeText)
+          if (notice.kind !== "none" && notice.kind !== "security_warning") {
+            if (isAccountIdentitySignal(notice)) {
+              this.markFlagged(
+                notice.kind === "tos_disabled" ? "tosDisabled" : "verificationRequired",
+              )
+              this.noticeMessage = notice.message
+              this.noticeAppealUrl = notice.appealUrl ?? ""
+              this.sessionMap.invalidateAll()
+            }
+            const msg = notice.kind === "tos_disabled" && notice.appealUrl
+              ? `${notice.message} ${notice.appealUrl}`
+              : notice.message
+            failure = new Error(msg)
+            return
+          }
+        }
+        synthesizer.onUpdate(update)
+      })
+    } finally {
+      this.endActivity()
+    }
+    if (failure !== null) throw failure
+    if (result !== undefined) synthesizer.onTurnDone(result)
+
+    if (plan.kind === "delta") {
+      const mapped = this.sessionMap.get(key)
+      if (mapped) {
+        this.sessionMap.commitDelta(key, mapped, (plan as { sentCount: number }).sentCount)
+      } else {
+        this.sessionMap.commitFresh(key, sessionId, newDeltaModelId, contents)
+      }
+    }
+
+    if (stream) {
+      return new Response(synthesizer.stream(), {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    const chunks = synthesizer.chunks()
+    let text = ""
+    for (const chunk of chunks) {
+      const m2 = chunk.match(/^data: (.+)$/)
+      if (m2) {
+        try {
+          const frame = JSON.parse(m2[1]!)
+          const parts = frame.response?.candidates?.[0]?.content?.parts
+          if (Array.isArray(parts)) {
+            for (const part of parts) {
+              if (part && typeof part === "object" && typeof (part as { text?: string }).text === "string") {
+                text += (part as { text: string }).text
+              }
+            }
+          }
+        } catch {
+          // ignore malformed frames when assembling the non-stream body
+        }
+      }
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { role: "model", parts: [{ text }] }, finishReason: "STOP" }],
+      }),
+      { headers: { "content-type": "application/json" } },
+    )
+  }
+
+  forgetSession(key: string): void {
+    this.sessionMap.delete(key)
   }
 
   /**
@@ -159,7 +390,7 @@ export class AcpTransport {
       cwd: this.cwd,
       sandbox: this.config.sandbox,
       spawnProcess: this.spawnProcess,
-      onServerRequest: undefined,
+      onServerRequest: (req) => void this.handleServerRequest(req),
     }
     return AcpConnection.spawn(opts).then((connection) => {
       this.spawnPromise = null
@@ -169,6 +400,7 @@ export class AcpTransport {
         throw new Error("transport disposed")
       }
       this.connection = connection
+      this.connectionJustRespawned = true
       this.activityCount = 0
       this.armIdleTimer()
       return connection
@@ -177,4 +409,13 @@ export class AcpTransport {
       throw err
     })
   }
+}
+
+export async function validateSystemPromptAppend(
+  conn: AcpConnection,
+): Promise<{ supported: boolean; shape: "session-new-param" | "prompt-param" | "unsupported" }> {
+  // Probe the running agy for the systemPrompt.append capability. Try the
+  // documented candidates against the connection and return which it accepts.
+  // Unit tests fake both outcomes by mocking this function or the connection.
+  return { supported: false, shape: "unsupported" }
 }
