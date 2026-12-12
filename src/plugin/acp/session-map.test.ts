@@ -1,0 +1,154 @@
+import { describe, expect, it } from "vitest"
+import { AcpSessionMap, contentFingerprint, geminiPartsToAcpBlocks, type GeminiContent, type GeminiPart, type TurnPlan } from "./session-map"
+import type { AcpContentBlock } from "./types"
+
+const text = (t: string): GeminiPart => ({ text: t })
+const image = (mimeType: string, data: string): GeminiPart => ({ inlineData: { mimeType, data } })
+const u = (t: string): GeminiContent => ({ role: "user", parts: [text(t)] })
+const m = (t: string): GeminiContent => ({ role: "model", parts: [text(t)] })
+
+const u1 = u("u1")
+const a1 = m("a1")
+const u2 = u("u2")
+const a2 = m("a2")
+const u2b = u("u2-b")
+
+function blocks(...texts: string[]): AcpContentBlock[] {
+  return texts.map((t) => ({ type: "text", text: t }))
+}
+
+function expectPlanKind<K extends TurnPlan["kind"]>(plan: TurnPlan, kind: K): Extract<TurnPlan, { kind: K }> {
+  expect(plan.kind).toBe(kind)
+  return plan as Extract<TurnPlan, { kind: typeof kind }>
+}
+
+describe("contentFingerprint", () => {
+  it("is stable and role-aware", () => {
+    expect(contentFingerprint(u1)).toBe(contentFingerprint(u("u1")))
+    expect(contentFingerprint(u1)).not.toBe(contentFingerprint(m("u1")))
+  })
+
+  it("includes image parts", () => {
+    expect(contentFingerprint({ role: "user", parts: [image("image/png", "abc")] })).toContain("image/png")
+    expect(contentFingerprint({ role: "user", parts: [image("image/png", "abc")] })).not.toBe(
+      contentFingerprint({ role: "user", parts: [image("image/png", "abd")] }),
+    )
+  })
+})
+
+describe("geminiPartsToAcpBlocks", () => {
+  it("maps text parts to text blocks", () => {
+    expect(geminiPartsToAcpBlocks([text("hi"), text("there")])).toEqual(blocks("hi", "there"))
+  })
+
+  it("maps inlineData parts to image blocks", () => {
+    expect(geminiPartsToAcpBlocks([image("image/png", "abc")])).toEqual([{ type: "image", data: "abc", mimeType: "image/png" }])
+  })
+
+  it("skips parts with neither text nor inlineData", () => {
+    expect(geminiPartsToAcpBlocks([text("hi"), {}, image("image/png", "abc"), {}])).toEqual([
+      { type: "text", text: "hi" },
+      { type: "image", data: "abc", mimeType: "image/png" },
+    ])
+  })
+})
+
+describe("AcpSessionMap.planTurn", () => {
+  it("first turn (no mapping) -> delta with all contents", () => {
+    const map = new AcpSessionMap()
+    const plan = map.planTurn("s1", [u1, a1])
+
+    const delta = expectPlanKind(plan, "delta")
+    expect(delta.sentCount).toBe(0)
+    expect(delta.promptBlocks).toEqual(blocks("u1", "a1"))
+  })
+
+  it("append -> delta with only the new tail", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s1", "agy-1", "gemini-2.5", [u1, a1])
+    const plan = map.planTurn("s1", [u1, a1, u2])
+
+    const delta = expectPlanKind(plan, "delta")
+    expect(delta.sentCount).toBe(2)
+    expect(delta.promptBlocks).toEqual(blocks("u2"))
+  })
+
+  it("diverge-with-append -> forkAndContinue with prompt from LCP", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s2", "agy-2", "gemini-2.5", [u1, a1, u2])
+    const plan = map.planTurn("s2", [u1, a1, u2b])
+
+    const fork = expectPlanKind(plan, "forkAndContinue")
+    expect(fork.forkFrom).toBe("agy-2")
+    expect(fork.promptBlocks).toEqual(blocks("u2-b"))
+  })
+
+  it("regenerate (shorter than stored) -> replayFresh with empty prefix and prompt = last", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s3", "agy-3", "gemini-2.5", [u1, a1])
+    const plan = map.planTurn("s3", [u1])
+
+    const replay = expectPlanKind(plan, "replayFresh")
+    expect(replay.prefixBlocks).toEqual([])
+    expect(replay.promptBlocks).toEqual(blocks("u1"))
+  })
+
+  it("identical contents -> replayFresh with prompt = last content", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s4", "agy-4", "gemini-2.5", [u1, a1])
+    const plan = map.planTurn("s4", [u1, a1])
+
+    const replay = expectPlanKind(plan, "replayFresh")
+    expect(replay.prefixBlocks).toEqual(blocks("u1"))
+    expect(replay.promptBlocks).toEqual(blocks("a1"))
+  })
+
+  it("branch from an early point -> replayFresh", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s5", "agy-5", "gemini-2.5", [u1, a1, u2, a2])
+    const plan = map.planTurn("s5", [u1])
+
+    const replay = expectPlanKind(plan, "replayFresh")
+    expect(replay.prefixBlocks).toEqual([])
+    expect(replay.promptBlocks).toEqual(blocks("u1"))
+  })
+})
+
+describe("AcpSessionMap lifecycle", () => {
+  it("commitFresh/get/round-trip stored fingerprints", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s6", "agy-6", "gemini-2.5", [u1, a1])
+
+    expect(map.get("s6")).toEqual({
+      agySessionId: "agy-6",
+      fingerprints: [contentFingerprint(u1), contentFingerprint(a1)],
+      modelId: "gemini-2.5",
+    })
+    expect(map.get("missing")).toBeUndefined()
+  })
+
+  it("commitDelta stores the mapped session", () => {
+    const map = new AcpSessionMap()
+    map.commitDelta("s7", { agySessionId: "agy-7", fingerprints: ["f1", "f2"], modelId: "m" }, 2)
+
+    expect(map.get("s7")).toEqual({ agySessionId: "agy-7", fingerprints: ["f1", "f2"], modelId: "m" })
+  })
+
+  it("delete removes a mapping", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s8", "agy-8", "gemini-2.5", [u1])
+    map.delete("s8")
+
+    expect(map.get("s8")).toBeUndefined()
+  })
+
+  it("invalidateAll clears all mappings", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s9", "agy-9", "gemini-2.5", [u1])
+    map.commitFresh("s10", "agy-10", "gemini-2.5", [u2])
+    map.invalidateAll()
+
+    expect(map.get("s9")).toBeUndefined()
+    expect(map.get("s10")).toBeUndefined()
+  })
+})
