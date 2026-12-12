@@ -17,6 +17,10 @@ interface FakeOpts {
   failPromptWith?: string
   /** Emit the probe-exact TOS notice on the Nth session/prompt call (1-based). */
   noticeOnPrompt?: number
+  /** When set, session/load emits the probe-exact TOS notice via onUpdate before replying. */
+  noticeOnLoad?: boolean
+  /** When set, session/new rejects when a `_meta` param is present (systemPrompt.append meta rejection). */
+  rejectSessionMeta?: boolean
 }
 
 type Json = Record<string, unknown>
@@ -146,6 +150,7 @@ export function createFakeAgy(
             promptCapabilities: { image: true, audio: true },
             mcpCapabilities: { http: true },
             auth: { logout: {} },
+            _meta: { antigravity: { systemPrompt: { append: true } } },
           },
           agentInfo: { name: "Antigravity ACP Server", version },
           authMethods: [
@@ -175,6 +180,14 @@ export function createFakeAgy(
             jsonrpc: "2.0",
             id,
             error: { code: -32603, message: "not logged in: run agy login" },
+          })
+          break
+        }
+        if (opts.rejectSessionMeta && (params as Json | undefined)?._meta !== undefined) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: "systemPrompt.append not supported" },
           })
           break
         }
@@ -323,15 +336,29 @@ export function createFakeAgy(
         })
         break
 
-      case "session/load":
+      case "session/load": {
+        const sessionId =
+          ((params as Json | undefined)?.sessionId ?? "fake-session-1") as string
+        if (opts.noticeOnLoad) {
+          notify(sessionId, "agent_message_chunk", {
+            content: {
+              type: "text",
+              text:
+                "This service has been disabled in this account for violation of Terms of Service. " +
+                "Please submit an appeal to continue using this product.\n\n" +
+                "Submit Appeal: https://antigravity.google.com/appeal",
+            },
+          })
+        }
         reply(id as number | string, {
-          sessionId: (params as Json | undefined)?.sessionId ?? "fake-session-1",
+          sessionId,
           models: {
             availableModels: catalog,
             currentModelId: catalog[0]?.modelId ?? "",
           },
         })
         break
+      }
     }
   }
 

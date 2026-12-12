@@ -12,6 +12,7 @@ const a1 = m("a1")
 const u2 = u("u2")
 const a2 = m("a2")
 const u2b = u("u2-b")
+const u3 = u("u3")
 
 function blocks(...texts: string[]): AcpContentBlock[] {
   return texts.map((t) => ({ type: "text", text: t }))
@@ -127,11 +128,31 @@ describe("AcpSessionMap lifecycle", () => {
     expect(map.get("missing")).toBeUndefined()
   })
 
-  it("commitDelta stores the mapped session", () => {
+  it("commitDelta stores the mapped session and advances fingerprints", () => {
     const map = new AcpSessionMap()
-    map.commitDelta("s7", { agySessionId: "agy-7", fingerprints: ["f1", "f2"], modelId: "m" }, 2)
+    map.commitDelta("s7", { agySessionId: "agy-7", fingerprints: ["f1", "f2"], modelId: "m" }, [
+      u1,
+    ])
 
-    expect(map.get("s7")).toEqual({ agySessionId: "agy-7", fingerprints: ["f1", "f2"], modelId: "m" })
+    expect(map.get("s7")).toEqual({
+      agySessionId: "agy-7",
+      fingerprints: ["f1", "f2", contentFingerprint(u1)],
+      modelId: "m",
+    })
+  })
+
+  it("three consecutive delta turns only re-send the newest tail", () => {
+    const map = new AcpSessionMap()
+    // Turn 1: [u1] -> fresh commit, fingerprints [u1]
+    map.commitFresh("s8", "agy-8", "gemini-2.5", [u1])
+    // Turn 2: [u1, u2] -> delta with prompt [u2], commitDelta advances fingerprints to [u1, u2]
+    const plan2 = map.planTurn("s8", [u1, u2])
+    expect(plan2.kind).toBe("delta")
+    map.commitDelta("s8", map.get("s8")!, [u2])
+    // Turn 3: [u1, u2, u3] -> delta with prompt ONLY [u3] (pre-fix would be [u2, u3])
+    const plan3 = map.planTurn("s8", [u1, u2, u3])
+    const delta = expectPlanKind(plan3, "delta")
+    expect(delta.promptBlocks).toEqual(blocks("u3"))
   })
 
   it("delete removes a mapping", () => {

@@ -90,8 +90,14 @@ export class AcpSessionMap {
     }
   }
 
-  commitDelta(key: string, mapped: MappedSession, _consumed: number): void {
-    this.sessions.set(key, mapped)
+  commitDelta(key: string, mapped: MappedSession, newTail: GeminiContent[]): void {
+    // Advance stored fingerprints by the newly-sent tail so the next delta
+    // re-sends only truly-new messages (spec 5.4). Without this, already-sent
+    // messages would be re-appended into the live agy session on every turn.
+    this.sessions.set(key, {
+      ...mapped,
+      fingerprints: [...mapped.fingerprints, ...newTail.map(contentFingerprint)],
+    })
   }
 
   commitFresh(key: string, agySessionId: string, modelId: string, contents: GeminiContent[]): void {

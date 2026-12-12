@@ -401,12 +401,16 @@ describe("AcpTransport", () => {
     // Turn 2's prompt fails with an auth failure (identity signal).
     fakeOpts.failPromptWith = "not logged in: run agy login"
     await expect(
-      post(transport, "gemini-4-neon-high", { contents: contents("u2") }),
+      post(transport, "gemini-4-neon-high", {
+        contents: contents("u1").concat(contents("u2")),
+      }),
     ).rejects.toThrow(/not logged in/)
     // The stale mapping must be invalidated: turn 3 establishes a fresh
     // session instead of reusing or forking from the failed one.
     fakeOpts.failPromptWith = undefined
-    const res = await post(transport, "gemini-4-neon-high", { contents: contents("u3") })
+    const res = await post(transport, "gemini-4-neon-high", {
+      contents: contents("u1").concat(contents("u2")).concat(contents("u3")),
+    })
     expect(res.status).toBe(200)
     expect(newSessionSpy.mock.calls.length).toBe(2)
     newSessionSpy.mockRestore()
@@ -509,6 +513,126 @@ describe("AcpTransport", () => {
       /Terms of Service/,
     )
     expect(transport.getFlags().tosDisabled).toBe(true)
+    await transport.dispose()
+  })
+
+  it("C1: keys sessions by model + first-user-content fingerprint, not model alone", async () => {
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("pong", { sessionCount: 2 }),
+    })
+    // Same model, different first-user content -> different session key ->
+    // fresh session each turn (model-alone keying would reuse the mapping).
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u2") })
+    expect(newSessionSpy.mock.calls.length).toBe(2)
+    newSessionSpy.mockRestore()
+    await transport.dispose()
+  })
+
+  it("I1: mid-turn auth failure invalidates without a flag; recovery turn succeeds clean", async () => {
+    const fakeOpts: { failPromptWith?: string; sessionCount?: number } = {
+      sessionCount: 2,
+    }
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("pong", fakeOpts),
+    })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    // Mid-turn auth failure on turn 2.
+    fakeOpts.failPromptWith = "not logged in: run agy login"
+    await expect(
+      post(transport, "gemini-4-neon-high", {
+        contents: contents("u1").concat(contents("u2")),
+      }),
+    ).rejects.toThrow(/not logged in/)
+    // No flag may be set for auth failure (I1).
+    expect(transport.getFlags().tosDisabled).toBe(false)
+    expect(transport.getFlags().verificationRequired).toBe(false)
+    // Recovery turn succeeds on a fresh session.
+    fakeOpts.failPromptWith = undefined
+    const res = await post(transport, "gemini-4-neon-high", {
+      contents: contents("u1").concat(contents("u2")).concat(contents("u3")),
+    })
+    expect(res.status).toBe(200)
+    expect(transport.getFlags().tosDisabled).toBe(false)
+    expect(transport.getFlags().verificationRequired).toBe(false)
+    await transport.dispose()
+  })
+
+  it("I2: loadSession replay classifying a TOS notice rejects with appeal + sets tosDisabled", async () => {
+    vi.useFakeTimers()
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 50, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () =>
+        createFakeAgy("pong", { noticeOnLoad: true, sessionCount: 2 }),
+    })
+    // Turn 1 establishes the mapping (first user content "ping").
+    await post(transport, "gemini-4-neon-high", { contents: contents("ping") })
+    expect(transport.isAlive()).toBe(true)
+    // Idle shutdown -> respawn.
+    vi.advanceTimersByTime(50)
+    expect(transport.isAlive()).toBe(false)
+    // Turn 2: respawn + loadSession; same first-user content "ping" reuses the
+    // mapped session, so loadSession runs and the fake emits a TOS notice.
+    await expect(
+      post(transport, "gemini-4-neon-high", {
+        contents: contents("ping").concat(contents("again")),
+      }),
+    ).rejects.toThrow(/Terms of Service/)
+    expect(transport.getFlags().tosDisabled).toBe(true)
+    vi.useRealTimers()
+    await transport.dispose()
+  })
+
+  it("I3: attaches system prompt via session/new meta when append is supported", async () => {
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("catalog"),
+    })
+    await post(transport, "gemini-4-neon-high", {
+      contents: contents("hi"),
+      systemInstruction: { parts: [{ text: "You are a helpful assistant" }] },
+    })
+    expect(newSessionSpy.mock.calls.length).toBe(1)
+    const meta = newSessionSpy.mock.calls[0]![1]
+    expect(meta).toEqual({
+      antigravity: { systemPrompt: { append: "You are a helpful assistant" } },
+    })
+    newSessionSpy.mockRestore()
+    await transport.dispose()
+  })
+
+  it("I3: degrades once without meta when session/new rejects the append payload", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("pong", { rejectSessionMeta: true }),
+    })
+    const res = await post(transport, "gemini-4-neon-high", {
+      contents: contents("hi"),
+      systemInstruction: { parts: [{ text: "You are a helpful assistant" }] },
+    })
+    expect(res.status).toBe(200)
+    // First newSession attempted with meta, second (degraded retry) without.
+    expect(newSessionSpy.mock.calls.length).toBe(2)
+    expect(newSessionSpy.mock.calls[0]![1]).toEqual({
+      antigravity: { systemPrompt: { append: "You are a helpful assistant" } },
+    })
+    expect(newSessionSpy.mock.calls[1]![1]).toBeUndefined()
+    expect(warnSpy).toHaveBeenCalledWith(
+      "ACP: systemPrompt.append rejected by agy; degrading to no-append for this conversation",
+    )
+    newSessionSpy.mockRestore()
+    warnSpy.mockRestore()
     await transport.dispose()
   })
 })

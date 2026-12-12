@@ -1,13 +1,15 @@
+import { createHash } from "node:crypto"
 import type {
   AcpInitializeInfo,
   AcpPermissionOption,
+  AcpSessionInfo,
   AcpServerRequest,
   AcpTurnResult,
   AcpUpdate,
 } from "./types"
 import { AcpConnection, type AcpConnectionOptions } from "./connection"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpSessionMap } from "./session-map"
+import { AcpSessionMap, contentFingerprint } from "./session-map"
 import { SseSynthesizer } from "./synthesizer"
 import {
   classifyNoticeText,
@@ -34,6 +36,43 @@ function noticeTextFromUpdate(update: AcpUpdate): string | undefined {
   }
   if (typeof update.update["notice"] === "string") {
     return update.update["notice"] as string
+  }
+  return undefined
+}
+
+/**
+ * C1 session-identity ruling: no per-session identifier exists in the aisdk
+ * hook event (`sdk: { model, package, options, sdk }`) or in the synthetic
+ * fetch inputs (init.headers/body). The SessionMap key must therefore scope by
+ * conversation, not by model alone — otherwise two OpenCode conversations
+ * sharing a model share one fingerprint chain and contaminate each other's
+ * history (spec 5.4). Key = `modelId + ":" + sha256(firstUserContentFingerprint)`,
+ * falling back to `modelId` alone when there is no user content. The digest is
+ * of the content fingerprint (text + role + images), never of raw user text.
+ */
+function firstUserContentFingerprint(contents: GeminiContent[]): string | undefined {
+  const firstUser = contents.find((c) => c.role === "user")
+  return firstUser ? contentFingerprint(firstUser) : undefined
+}
+
+/**
+ * Extract the system prompt text from a Gemini `systemInstruction` value, which
+ * may be a plain string or `{ parts: [{ text }] }`. Returns undefined when no
+ * text is present.
+ */
+function systemPromptText(systemInstruction: unknown): string | undefined {
+  if (typeof systemInstruction === "string") return systemInstruction
+  if (systemInstruction && typeof systemInstruction === "object") {
+    const parts = (systemInstruction as { parts?: unknown }).parts
+    if (Array.isArray(parts)) {
+      const texts = parts
+        .filter(
+          (p): p is { text: string } =>
+            typeof p === "object" && p !== null && typeof (p as { text?: unknown }).text === "string",
+        )
+        .map((p) => (p as { text: string }).text)
+      if (texts.length > 0) return texts.join("\n")
+    }
   }
   return undefined
 }
@@ -91,6 +130,7 @@ export class AcpTransport {
     AcpConnection,
     { supported: boolean; shape: "session-new-param" | "prompt-param" | "unsupported" } | null
   >()
+  private systemPromptDegraded = false
 
   constructor(opts: {
     config: AcpTransportConfig
@@ -196,20 +236,30 @@ export class AcpTransport {
     const wasRespawned = this.connectionJustRespawned
     this.connectionJustRespawned = false
 
-    if (systemInstruction !== undefined) {
+    const systemPrompt =
+      systemInstruction !== undefined ? systemPromptText(systemInstruction) : undefined
+    let systemPromptSupported = false
+    if (systemPrompt !== undefined && !this.systemPromptDegraded) {
       const cached = this.systemPromptAppendCache.get(conn)
       if (cached === null || cached === undefined) {
         const validation = await validateSystemPromptAppend(conn)
         this.systemPromptAppendCache.set(conn, validation)
+        systemPromptSupported = validation.supported
         if (!validation.supported) {
           console.warn(
             "ACP: systemPrompt.append not supported by agy; degrading to no-append for this turn",
           )
         }
+      } else {
+        systemPromptSupported = cached.supported
       }
     }
 
-    const key = modelId
+    const firstUserFp = firstUserContentFingerprint(contents)
+    const key =
+      firstUserFp !== undefined
+        ? `${modelId}:${createHash("sha256").update(firstUserFp).digest("hex")}`
+        : modelId
     const plan = this.sessionMap.planTurn(key, contents)
 
     let sessionId: string
@@ -225,7 +275,12 @@ export class AcpTransport {
           contents,
         )
       } else if (plan.kind === "replayFresh") {
-        const info = await conn.newSession(this.cwd)
+        const info = await this.establishFreshSession(
+          conn,
+          this.cwd,
+          systemPrompt,
+          systemPromptSupported,
+        )
         sessionId = info.sessionId
         if (plan.prefixBlocks.length > 0) {
           let replayNotice: string | null = null
@@ -257,13 +312,35 @@ export class AcpTransport {
         const mapped = this.sessionMap.get(key)
         if (mapped) {
           if (wasRespawned) {
-            const info = await conn.loadSession(mapped.agySessionId, this.cwd)
+            const info = await conn.loadSession(
+              mapped.agySessionId,
+              this.cwd,
+              // I2: replayed in-band notices (e.g. TOS text) must be classified,
+              // not skipped — a non-none/non-security_warning notice throws into
+              // the same enrichTurnFailure path (spec 6.3, section 8).
+              (update) => {
+                const noticeText = noticeTextFromUpdate(update)
+                if (noticeText === undefined) return
+                const notice = classifyNoticeText(noticeText)
+                if (notice.kind === "none" || notice.kind === "security_warning") return
+                throw new Error(
+                  notice.kind === "tos_disabled" && notice.appealUrl
+                    ? `${notice.message} ${notice.appealUrl}`
+                    : notice.message,
+                )
+              },
+            )
             sessionId = info.sessionId
           } else {
             sessionId = mapped.agySessionId
           }
         } else {
-          const info = await conn.newSession(this.cwd)
+          const info = await this.establishFreshSession(
+            conn,
+            this.cwd,
+            systemPrompt,
+            systemPromptSupported,
+          )
           sessionId = info.sessionId
           newDeltaModelId = info.models.currentModelId
         }
@@ -285,17 +362,25 @@ export class AcpTransport {
         if (noticeText !== undefined) {
           const notice = classifyNoticeText(noticeText)
           if (notice.kind !== "none" && notice.kind !== "security_warning") {
-            if (isAccountIdentitySignal(notice)) {
-              this.markFlagged(
-                notice.kind === "tos_disabled" ? "tosDisabled" : "verificationRequired",
-              )
+            // I1: align mid-turn mapping with enrichTurnFailure (transport.ts:366).
+            // tos_disabled -> tosDisabled + invalidateAll; auth_failure ->
+            // invalidateAll WITHOUT any flag; verification_required ->
+            // verificationRequired only.
+            if (notice.kind === "tos_disabled") {
+              this.markFlagged("tosDisabled")
               this.noticeMessage = notice.message
               this.noticeAppealUrl = notice.appealUrl ?? ""
               this.sessionMap.invalidateAll()
+            } else if (notice.kind === "verification_required") {
+              this.markFlagged("verificationRequired")
+              this.noticeMessage = notice.message
+            } else if (notice.kind === "auth_failure") {
+              this.sessionMap.invalidateAll()
             }
-            const msg = notice.kind === "tos_disabled" && notice.appealUrl
-              ? `${notice.message} ${notice.appealUrl}`
-              : notice.message
+            const msg =
+              notice.kind === "tos_disabled" && notice.appealUrl
+                ? `${notice.message} ${notice.appealUrl}`
+                : notice.message
             failure = new Error(msg)
             return
           }
@@ -313,7 +398,8 @@ export class AcpTransport {
     if (plan.kind === "delta") {
       const mapped = this.sessionMap.get(key)
       if (mapped) {
-        this.sessionMap.commitDelta(key, mapped, (plan as { sentCount: number }).sentCount)
+        const sentCount = (plan as { sentCount: number }).sentCount
+        this.sessionMap.commitDelta(key, mapped, contents.slice(sentCount))
       } else {
         this.sessionMap.commitFresh(key, sessionId, newDeltaModelId, contents)
       }
@@ -376,6 +462,37 @@ export class AcpTransport {
     }
     const appeal = notice.kind === "tos_disabled" && notice.appealUrl ? ` ${notice.appealUrl}` : ""
     return new Error(`${message}${appeal}`)
+  }
+
+  /**
+   * I3: establishes a fresh agy session, attaching the OpenCode system prompt
+   * via `session/new` params `_meta: { antigravity: { systemPrompt: { append: <text>} } }`
+   * when the probe says supported (spec D7, section 8). A rejection of that
+   * session/new degrades ONCE to a plain session/new without append plus a
+   * one-time warning; subsequent sessions skip the attach.
+   */
+  private async establishFreshSession(
+    conn: AcpConnection,
+    cwd: string,
+    systemPrompt: string | undefined,
+    systemPromptSupported: boolean,
+  ): Promise<AcpSessionInfo> {
+    const meta =
+      systemPromptSupported && systemPrompt !== undefined && !this.systemPromptDegraded
+        ? { antigravity: { systemPrompt: { append: systemPrompt } } }
+        : undefined
+    try {
+      return await conn.newSession(cwd, meta)
+    } catch (err) {
+      if (meta !== undefined && !this.systemPromptDegraded) {
+        this.systemPromptDegraded = true
+        console.warn(
+          "ACP: systemPrompt.append rejected by agy; degrading to no-append for this conversation",
+        )
+        return await conn.newSession(cwd)
+      }
+      throw err
+    }
   }
 
   /**

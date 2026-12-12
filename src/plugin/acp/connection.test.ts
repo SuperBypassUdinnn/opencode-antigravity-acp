@@ -120,6 +120,34 @@ describe("AcpConnection", () => {
     )
   })
 
+  it("version gate fails when agentInfo.version is missing (observed unknown)", async () => {
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      spawnProcess: () => proc,
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    await expect(handshake).rejects.toThrow(
+      /unknown.*1\.5\.22.*antigravity\.google\/docs\/getting-started/,
+    )
+  })
+
   it("request resolves by id", async () => {
     const connection = await AcpConnection.spawn(spawnOpts({ scenario: "pong" }))
     const result = await connection.request("session/prompt", {
@@ -177,8 +205,42 @@ describe("AcpConnection", () => {
     })
     // session/nonexistent is not handled by the fake, so the request stays pending
     const promise = connection.request("session/nonexistent", {})
+    const killSpy = vi.spyOn(fake, "kill")
     ;(fake.stdout as PassThrough).write("not json at all\n")
     await expect(promise).rejects.toThrow(/ndjson parse error/)
+    expect(killSpy).toHaveBeenCalled()
+    expect(connection.isAlive()).toBe(false)
+    await connection.close()
+  })
+
+  it("ndjson parse error kills the child process instead of orphaning it", async () => {
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      spawnProcess: () => proc,
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    const killSpy = vi.spyOn(connection.process, "kill")
+    ;(connection.process.stdout as PassThrough).write("not json at all\n")
+    await expect(connection.process.exited()).resolves.toBeUndefined()
+    expect(killSpy).toHaveBeenCalled()
     expect(connection.isAlive()).toBe(false)
     await connection.close()
   })

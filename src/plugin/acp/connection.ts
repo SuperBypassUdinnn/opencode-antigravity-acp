@@ -188,8 +188,12 @@ export class AcpConnection {
     return this.process.exited()
   }
 
-  async newSession(cwd: string): Promise<AcpSessionInfo> {
-    const result = await this.request("session/new", { cwd, mcpServers: [] })
+  async newSession(cwd: string, meta?: unknown): Promise<AcpSessionInfo> {
+    const params: Record<string, unknown> = { cwd, mcpServers: [] }
+    if (meta !== undefined) {
+      params._meta = meta
+    }
+    const result = await this.request("session/new", params)
     return result as AcpSessionInfo
   }
 
@@ -271,6 +275,9 @@ export class AcpConnection {
       parsed = JSON.parse(trimmed)
     } catch {
       this.dead = true
+      // I4: an ndjson parse error / protocol violation must kill the child
+      // process so it is not left orphaned (spec section 8).
+      this.process.kill()
       for (const { reject } of this.pending.values()) {
         reject(new Error("ndjson parse error"))
       }
@@ -408,7 +415,11 @@ function defaultSpawnProcess(opts: {
 }
 
 function versionGte(observed: string, required: string): boolean {
+  // A missing or empty version (observed="unknown") never satisfies the gate:
+  // the observed side must be a real, parseable version string.
+  if (observed.length === 0) return false
   const o = observed.split(".").map(Number)
+  if (o.some((v) => Number.isNaN(v))) return false
   const r = required.split(".").map(Number)
   const len = Math.max(o.length, r.length)
   for (let i = 0; i < len; i++) {
