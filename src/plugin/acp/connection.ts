@@ -1,0 +1,319 @@
+import { spawn } from "node:child_process"
+import type {
+  AcpInitializeInfo,
+  AcpServerRequest,
+  AcpUpdate,
+} from "./types"
+
+/**
+ * A process speaking ACP over stdio, either a real spawned child or an
+ * in-process fake for tests.
+ */
+export interface AcpProcess {
+  stdin: NodeJS.WritableStream
+  stdout: NodeJS.ReadableStream
+  stderr: NodeJS.ReadableStream
+  kill(): void
+  exited(): Promise<void>
+}
+
+export type SpawnAcpProcess = (opts: {
+  command: string
+  args: string[]
+  cwd: string
+  env: NodeJS.ProcessEnv
+}) => AcpProcess
+
+export interface AcpConnectionOptions {
+  command: string
+  minVersion: string
+  cwd: string
+  sandbox: boolean
+  spawnProcess?: SpawnAcpProcess
+  onServerRequest?: (req: AcpServerRequest) => void
+}
+
+export class AcpConnection {
+  private initializeValue!: AcpInitializeInfo
+  get initialize(): AcpInitializeInfo {
+    return this.initializeValue
+  }
+
+  readonly options: AcpConnectionOptions
+  readonly process: AcpProcess
+  private readonly pending = new Map<
+    number | string,
+    { resolve: (value: unknown) => void; reject: (err: Error) => void }
+  >()
+  private lineBuf = ""
+  private closed = false
+  private dead = false
+  private nextId = 0
+
+  private constructor(opts: AcpConnectionOptions, proc: AcpProcess) {
+    this.options = opts
+    this.process = proc
+    this.initializeStream(proc.stdout)
+    proc.stderr.on("data", () => {
+      // stderr is informational only; drain to avoid backpressure.
+    })
+    proc.exited().then(() => {
+      this.dead = true
+      for (const { reject } of this.pending.values()) {
+        reject(new Error("agy exited"))
+      }
+      this.pending.clear()
+    })
+  }
+
+  static async spawn(opts: AcpConnectionOptions): Promise<AcpConnection> {
+    const spawnProcess = opts.spawnProcess ?? defaultSpawnProcess
+    let proc: AcpProcess
+    try {
+      proc = spawnProcess({
+        command: opts.command,
+        args: ["acp", opts.sandbox ? "--sandbox" : ""].filter(Boolean),
+        cwd: opts.cwd,
+        env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+      })
+    } catch {
+      throw new Error(
+        `Failed to spawn agy at "${opts.command}" (agy_path). Install agy: https://antigravity.google/docs/getting-started`,
+      )
+    }
+
+    const connection = new AcpConnection(opts, proc)
+
+    const init = await connection.request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+      },
+    })
+    connection.initializeValue = init as AcpInitializeInfo
+
+    const observed = String(
+      connection.initialize.agentInfo?.version ?? "unknown",
+    )
+    const required = opts.minVersion
+    if (!versionGte(observed, required)) {
+      proc.kill()
+      throw new Error(
+        `agy version ${observed} is below required minimum ${required}; upgrade agy: https://antigravity.google/docs/getting-started`,
+      )
+    }
+
+    return connection
+  }
+
+  async request(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    const id = this.nextId++
+    const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params })
+    return new Promise<unknown>((resolve, reject) => {
+      const timer =
+        timeoutMs !== undefined
+          ? setTimeout(() => {
+              this.pending.delete(id)
+              reject(new Error(`agy request timed out after ${timeoutMs}ms`))
+            }, timeoutMs)
+          : undefined
+      this.pending.set(id, {
+        resolve: (value: unknown) => {
+          if (timer !== undefined) {
+            clearTimeout(timer)
+          }
+          resolve(value)
+        },
+        reject: (err: Error) => {
+          if (timer !== undefined) {
+            clearTimeout(timer)
+          }
+          reject(err)
+        },
+      })
+      this.process.stdin.write(`${payload}\n`)
+    })
+  }
+
+  respondToServerRequest(id: number | string, result: unknown): void {
+    const payload = JSON.stringify({ jsonrpc: "2.0", id, result })
+    this.process.stdin.write(`${payload}\n`)
+  }
+
+  failServerRequest(id: number | string, message: string): void {
+    const payload = JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32603, message },
+    })
+    this.process.stdin.write(`${payload}\n`)
+  }
+
+  isAlive(): boolean {
+    return !this.closed && !this.dead
+  }
+
+  close(): Promise<void> {
+    this.closed = true
+    this.process.kill()
+    return this.process.exited()
+  }
+
+  private initializeStream(stdout: NodeJS.ReadableStream): void {
+    let buffer = this.lineBuf
+    stdout.on("data", (chunk: unknown) => {
+      const text = Buffer.isBuffer(chunk)
+        ? chunk.toString("utf8")
+        : String(chunk)
+      buffer += text
+      let idx: number
+      while ((idx = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 1)
+        this.handleLine(line)
+      }
+      this.lineBuf = buffer
+    })
+    stdout.on("end", () => {
+      const line = this.lineBuf.trim()
+      this.lineBuf = ""
+      if (line.length > 0) {
+        this.handleLine(line)
+      }
+    })
+  }
+
+  private handleLine(line: string): void {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) {
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      this.dead = true
+      for (const { reject } of this.pending.values()) {
+        reject(new Error("ndjson parse error"))
+      }
+      this.pending.clear()
+      return
+    }
+    const message = parsed as Record<string, unknown>
+    const rawId = message["id"]
+    const id: number | string | undefined =
+      typeof rawId === "string" || typeof rawId === "number"
+        ? rawId
+        : undefined
+    const rawMethod = message["method"]
+    const method: string | undefined = typeof rawMethod === "string" ? rawMethod : undefined
+
+    if (id !== undefined && method !== undefined) {
+      // Server-to-client request: hand off, do not auto-answer.
+      if (this.options.onServerRequest) {
+        this.options.onServerRequest({
+          id,
+          method,
+          params: message["params"],
+        })
+      }
+      return
+    }
+
+    if (id === undefined && method !== undefined) {
+      // Notification: route by session id.
+      const update = message["params"] as
+        | { sessionId?: string; update?: Record<string, unknown> }
+        | undefined
+      if (update && typeof update.sessionId === "string") {
+        const sessionUpdate: AcpUpdate = {
+          sessionId: update.sessionId,
+          update: (update.update as Record<string, unknown>) ?? {},
+        }
+        this.emitUpdate(sessionUpdate)
+      }
+      return
+    }
+
+    // Response to a client request.
+    if (id === undefined) {
+      return
+    }
+    const pending = this.pending.get(id)
+    if (!pending) {
+      return
+    }
+    this.pending.delete(id)
+    if ("error" in message) {
+      const err = message["error"] as {
+        code?: unknown
+        message?: unknown
+      }
+      pending.reject(
+        new Error(`agy error ${String(err.code)}: ${String(err.message)}`),
+      )
+      return
+    }
+    pending.resolve(message["result"])
+  }
+
+  private emitUpdate(_update: AcpUpdate): void {
+    // session-keyed router; prompt subscribes in a later task.
+  }
+}
+
+function defaultSpawnProcess(opts: {
+  command: string
+  args: string[]
+  cwd: string
+  env: NodeJS.ProcessEnv
+}): AcpProcess {
+  const child = spawn(opts.command, opts.args, {
+    cwd: opts.cwd,
+    env: opts.env,
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+  let exitedResolve!: () => void
+  const exited = new Promise<void>((resolve) => {
+    exitedResolve = resolve
+  })
+  child.on("exit", () => {
+    exitedResolve()
+  })
+  child.stdin!.setDefaultEncoding("utf8")
+  child.stdout!.setEncoding("utf8")
+  child.stderr!.setEncoding("utf8")
+  return {
+    stdin: child.stdin!,
+    stdout: child.stdout!,
+    stderr: child.stderr!,
+    kill() {
+      child.kill()
+    },
+    exited() {
+      return exited
+    },
+  }
+}
+
+function versionGte(observed: string, required: string): boolean {
+  const o = observed.split(".").map(Number)
+  const r = required.split(".").map(Number)
+  const len = Math.max(o.length, r.length)
+  for (let i = 0; i < len; i++) {
+    const a = o[i] ?? 0
+    const b = r[i] ?? 0
+    if (a > b) {
+      return true
+    }
+    if (a < b) {
+      return false
+    }
+  }
+  return true
+}

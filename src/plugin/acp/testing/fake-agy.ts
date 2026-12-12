@@ -1,0 +1,334 @@
+import { PassThrough } from "node:stream"
+import type { AcpModelInfo } from "../types"
+import type { AcpProcess } from "../connection"
+
+export type FakeAgyScenario =
+  | "catalog" | "pong" | "tool-allow" | "tool-deny" | "fork"
+  | "load-replay" | "tos-notice" | "tos-notice-mid-stream"
+  | "verification-notice" | "quota-notice" | "auth-failure"
+  | "security-warning" | "crash-mid-turn"
+
+interface FakeOpts {
+  catalog?: AcpModelInfo[]
+  version?: string
+  sessionCount?: number
+  sendFsRequest?: boolean
+}
+
+type Json = Record<string, unknown>
+
+export function createFakeAgy(
+  scenario: FakeAgyScenario,
+  opts: FakeOpts = {},
+): AcpProcess {
+  const version = opts.version ?? "1.5.29"
+  const catalog: AcpModelInfo[] = opts.catalog ?? [
+    { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+  ]
+  const sessionCount = opts.sessionCount ?? 1
+  const sendFsRequest = opts.sendFsRequest ?? false
+
+  const incoming = new PassThrough()
+  const outgoing = new PassThrough()
+  const stderr = new PassThrough()
+  incoming.setEncoding("utf8")
+
+  let buffer = ""
+  let closed = false
+  let sessionsAccepted = 0
+  let exitedResolve!: () => void
+  const exited = new Promise<void>((resolve) => {
+    exitedResolve = resolve
+  })
+  const pendingServer = new Map<
+    number | string,
+    (result: unknown) => void
+  >()
+
+  const send = (obj: unknown): void => {
+    if (closed) {
+      return
+    }
+    outgoing.write(JSON.stringify(obj) + "\n")
+  }
+
+  const end = (): void => {
+    closed = true
+    try {
+      outgoing.end()
+    } catch {
+      // ignored
+    }
+    try {
+      incoming.end()
+    } catch {
+      // ignored
+    }
+    exitedResolve()
+  }
+
+  const reply = (id: number | string, result: unknown): void => {
+    send({ jsonrpc: "2.0", id, result })
+  }
+
+  const notify = (
+    sessionId: string,
+    sessionUpdate: string,
+    update: Record<string, unknown> = {},
+  ): void => {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId, update: { sessionUpdate, ...update } },
+    })
+  }
+
+  const serverRequest = (
+    id: number | string,
+    method: string,
+    params: unknown,
+  ): void => {
+    send({ jsonrpc: "2.0", id, method, params })
+  }
+
+  const defaultUsage = {
+    inputTokens: 1,
+    outputTokens: 1,
+    thoughtTokens: 0,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    totalTokens: 2,
+  }
+
+  function handleLine(line: string): void {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) {
+      return
+    }
+    let msg: unknown
+    try {
+      msg = JSON.parse(trimmed)
+    } catch {
+      return
+    }
+    const m = msg as Json
+    const rawId = m["id"]
+    const id: number | string | undefined =
+      typeof rawId === "string" || typeof rawId === "number"
+        ? rawId
+        : undefined
+    const method = m["method"]
+    const params = m["params"]
+
+    // Response to a server-to-client request we sent.
+    if (
+      id !== undefined &&
+      method === undefined &&
+      pendingServer.has(id)
+    ) {
+      const cont = pendingServer.get(id)!
+      pendingServer.delete(id)
+      cont(params)
+      return
+    }
+
+    switch (method) {
+      case "initialize":
+        reply(id as number | string, {
+          protocolVersion: 1,
+          agentCapabilities: {
+            sessionCapabilities: { fork: {}, load: {} },
+            promptCapabilities: { image: true, audio: true },
+            mcpCapabilities: { http: true },
+            auth: { logout: {} },
+          },
+          agentInfo: { name: "Antigravity ACP Server", version },
+          authMethods: [
+            {
+              id: "oauth-personal",
+              name: "Continue with Google",
+              description: "Log in with your Google account",
+            },
+            {
+              id: "gemini-api-key",
+              name: "Gemini API key",
+              description: "Use an API key with Gemini Developer API",
+            },
+            {
+              id: "agent-platform",
+              name: "Gemini Enterprise Agent Platform",
+              description:
+                "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials",
+            },
+          ],
+        })
+        break
+
+      case "session/new": {
+        if (scenario === "auth-failure") {
+          send({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: "authentication required: run agy login" },
+          })
+          break
+        }
+        if (sessionsAccepted >= sessionCount) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: "no sessions available" },
+          })
+          break
+        }
+        sessionsAccepted++
+        const sessionId = "fake-session-1"
+        reply(id as number | string, {
+          sessionId,
+          models: {
+            availableModels: catalog,
+            currentModelId: catalog[0]?.modelId ?? "",
+          },
+        })
+        if (scenario === "tos-notice") {
+          notify(sessionId, "tos_disable", {
+            notice: "Terms of service disabled this account",
+          })
+        }
+        if (scenario === "security-warning") {
+          notify(sessionId, "security.warning", {
+            notice: "security warning",
+          })
+        }
+        if (scenario === "quota-notice") {
+          notify(sessionId, "quota_notice", {
+            notice: "quota exceeded",
+          })
+        }
+        if (scenario === "verification-notice") {
+          notify(sessionId, "verification_required", {
+            notice: "account verification required",
+          })
+        }
+        break
+      }
+
+      case "session/prompt": {
+        const sessionId = (params as Json | undefined)?.sessionId as
+          | string
+          | undefined
+        if (!sessionId) {
+          break
+        }
+        if (scenario === "crash-mid-turn") {
+          end()
+          break
+        }
+        if (scenario === "pong") {
+          notify(sessionId, "agent_message_chunk", {
+            content: { type: "text", text: "PONG" },
+          })
+          reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+          break
+        }
+        if (scenario === "tool-allow" || scenario === "tool-deny") {
+          notify(sessionId, "tool_call", {
+            id: "call_1",
+            status: "execute",
+            title: "echo test",
+            rawInput: {},
+          })
+          const reqId = "perm-1"
+          serverRequest(reqId, "session/request_permission", {
+            toolKind: "execute",
+            title: "echo test",
+            options: [
+              { optionId: "allow", name: "Allow", kind: "allow_once" },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          })
+          pendingServer.set(reqId, (result: unknown) => {
+            const optionId = (result as Json | undefined)?.optionId
+            if (scenario === "tool-allow" && optionId === "allow") {
+              notify(sessionId, "tool_call_update", {
+                id: "call_1",
+                status: "execute",
+              })
+              reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+            } else {
+              reply(id as number | string, { stopReason: "permission_denied" })
+            }
+          })
+          if (sendFsRequest) {
+            pendingServer.set("fs-1", () => {
+              // fs request answered; nothing further for this scenario
+            })
+            serverRequest("fs-1", "fs/read_text_file", {
+              path: "/tmp/agy-fs-test.txt",
+            })
+          }
+          break
+        }
+        if (scenario === "tos-notice-mid-stream") {
+          notify(sessionId, "agent_message_chunk", {
+            content: { type: "text", text: "hello" },
+          })
+          notify(sessionId, "tos_disable", {
+            notice: "Terms of service disabled this account",
+          })
+          reply(id as number | string, { stopReason: "end_turn" })
+          break
+        }
+        // catalog / default: plain turn result
+        reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+        break
+      }
+
+      case "session/fork":
+        reply(id as number | string, {
+          sessionId: "fake-session-forked",
+          models: {
+            availableModels: catalog,
+            currentModelId: catalog[0]?.modelId ?? "",
+          },
+        })
+        break
+
+      case "session/load":
+        reply(id as number | string, {
+          sessionId: (params as Json | undefined)?.sessionId ?? "fake-session-1",
+          models: {
+            availableModels: catalog,
+            currentModelId: catalog[0]?.modelId ?? "",
+          },
+        })
+        break
+    }
+  }
+
+  incoming.on("data", (chunk: unknown) => {
+    const text =
+      typeof chunk === "string"
+        ? chunk
+        : Buffer.from(chunk as Uint8Array).toString("utf8")
+    buffer += text
+    let idx: number
+    while ((idx = buffer.indexOf("\n")) !== -1) {
+      handleLine(buffer.slice(0, idx))
+      buffer = buffer.slice(idx + 1)
+    }
+  })
+  incoming.on("end", end)
+
+  return {
+    stdin: incoming,
+    stdout: outgoing,
+    stderr,
+    kill() {
+      end()
+    },
+    exited() {
+      return exited
+    },
+  }
+}

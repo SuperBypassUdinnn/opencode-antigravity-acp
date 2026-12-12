@@ -10,5 +10,8 @@
   ],
   "project": ["src/**/*.ts", "script/**/*.{ts,mjs}"],
   "ignore": ["script/fixtures/**"],
+  "ignoreIssues": {
+    "src/plugin/acp/**": ["exports", "types"]
+  },
   "ignoreBinaries": ["opencode", "start", "wslview", "xdg-open"]
 }
