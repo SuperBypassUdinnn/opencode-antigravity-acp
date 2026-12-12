@@ -442,6 +442,16 @@ Location: `~/.config/opencode/antigravity.json`
 
 `native_envelope` (boolean, default `false`): aligns the outbound envelope with the native Antigravity client when enabled. `request.sessionId` becomes a deterministic negative int64 derived from `sha256(signatureSessionKey)` (`toNativeWireSessionId`) so the same conversation plus account keeps a stable wire session id across accounts, `requestId` becomes `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>` (`buildNativeRequestId`) with a per-conversation step counter, and Gemini tools are emitted one `functionDeclaration` per tool object instead of one aggregated object. Opt-in because it changes the wire envelope. `labels` is intentionally unset (native `model_enum` values are internal placeholders). Config file only, no environment variable override.
 
+### ACP Transport
+
+| Key | Type | Default | Purpose |
+|-----|------|---------|---------|
+| `agy_path` | string | `"agy"` | Path segment under the Antigravity hub where the ACP transport is mounted. Config file only, no environment variable override. |
+| `acp_min_version` | string | `"1.5.22"` | Minimum Antigravity protocol version the ACP transport client may speak. Config file only, no environment variable override. |
+| `acp_sandbox` | boolean | `false` | Run the ACP transport in sandbox mode (no real model calls). Config file only, no environment variable override. |
+| `acp_idle_ms` | positive integer | `600000` | Idle timeout in milliseconds before the ACP transport session is closed. Config file only, no environment variable override. |
+| `acp_permission_fallback` | `"deny" \| "allow"` | `"deny"` | Default permission decision when the ACP transport cannot determine the user's intent. Config file only, no environment variable override. |
+
 ---
 
 ## Key Functions Reference

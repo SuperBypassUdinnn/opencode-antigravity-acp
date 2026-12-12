@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_CONFIG } from "./schema";
+import { AntigravityConfigSchema, DEFAULT_CONFIG } from "./schema";
 
 describe("removed Gemini CLI config options", () => {
   it("no longer exposes quota_fallback or cli_first", () => {
@@ -260,4 +260,19 @@ describe("sanitize_payload_scope config", () => {
     expect(typeof payloadScope?.description).toBe("string");
     expect(payloadScope?.description?.length ?? 0).toBeGreaterThan(0);
   });
+});
+
+describe("acp transport config", () => {
+  it("defaults ACP transport keys", () => {
+    const parsed = AntigravityConfigSchema.parse({});
+    expect(parsed.agy_path).toBe("agy")
+    expect(parsed.acp_min_version).toBe("1.5.22")
+    expect(parsed.acp_sandbox).toBe(false)
+    expect(parsed.acp_idle_ms).toBe(600000)
+    expect(parsed.acp_permission_fallback).toBe("deny")
+  })
+
+  it("rejects a non-positive acp_idle_ms", () => {
+    expect(() => AntigravityConfigSchema.parse({ acp_idle_ms: 0 })).toThrow()
+  })
 });

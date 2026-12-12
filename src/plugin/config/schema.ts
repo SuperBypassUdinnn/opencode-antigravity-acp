@@ -174,7 +174,51 @@ export const AntigravityConfigSchema = z.object({
    * @default OS-specific config dir + "/antigravity-logs"
    */
   log_dir: z.string().optional(),
-  
+
+  // =========================================================================
+  // ACP Transport
+  // =========================================================================
+
+  /**
+   * Path segment under the Antigravity hub where the ACP transport is
+   * mounted. Later tasks read this via the same config object the wire keys
+   * use.
+   * Env override: none (config file only)
+   * @default "agy"
+   */
+  agy_path: z.string().default("agy"),
+
+  /**
+   * Minimum Antigravity protocol version the ACP transport client is
+   * allowed to speak.
+   * Env override: none (config file only)
+   * @default "1.5.22"
+   */
+  acp_min_version: z.string().default("1.5.22"),
+
+  /**
+   * Run the ACP transport in sandbox mode (no real model calls).
+   * Env override: none (config file only)
+   * @default false
+   */
+  acp_sandbox: z.boolean().default(false),
+
+  /**
+   * Idle timeout in milliseconds before the ACP transport session is closed.
+   * Must be a positive integer.
+   * Env override: none (config file only)
+   * @default 600000
+   */
+  acp_idle_ms: z.number().int().min(1).default(600000),
+
+  /**
+   * Default permission decision when the ACP transport cannot determine the
+   * user's intent: "deny" blocks, "allow" proceeds.
+   * Env override: none (config file only)
+   * @default "deny"
+   */
+  acp_permission_fallback: z.enum(["deny", "allow"]).default("deny"),
+
   // =========================================================================
   // Thinking Blocks
   // =========================================================================
@@ -610,6 +654,11 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   max_requests_per_account_per_hour: 30,
   soft_quota_cache_ttl_minutes: "auto",
   auto_update: true,
+  agy_path: "agy",
+  acp_min_version: "1.5.22",
+  acp_sandbox: false,
+  acp_idle_ms: 600000,
+  acp_permission_fallback: "deny",
   signature_cache: {
     enabled: true,
     memory_ttl_seconds: 3600,
