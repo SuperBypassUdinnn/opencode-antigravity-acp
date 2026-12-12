@@ -13,7 +13,7 @@
 - Verification probes are diagnostic only; re-enabling an account requires the explicit confirm action after completing the browser challenge.
 - Conservative traffic defaults: `request_jitter_max_ms` 0 -> 750, `max_requests_per_account_per_hour` 0 -> 30, `switch_on_first_rate_limit` true -> false, `free_tier_first` true -> false, `thinking_warmup` new/false.
 - Attempt budget 120 -> 6 and bare-429 cap 24 -> 3.
-- Filtered quota sweeps: quota sweeps are shared across locations and paced between account fetches instead of repeating per location.
+- Filtered quota sweeps: sweeps now skip accounts that are disabled, verification-flagged, TOS-benched, parked, or license-benched, and are paced between account fetches instead of repeating per location.
 
 ### Fixed
 

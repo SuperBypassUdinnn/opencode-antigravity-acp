@@ -106,12 +106,6 @@ function buildSignatureSessionKey(
   return `${sessionId}:${modelKey}:${projectPart}:${conversationPart}${accountPart}`;
 }
 
-
-
-
-
-
-
 function shouldCacheThinkingSignatures(model?: string): boolean {
   if (typeof model !== "string") return false;
   const lower = model.toLowerCase();

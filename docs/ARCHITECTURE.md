@@ -228,7 +228,7 @@ per-request attempt budget 120 -> 6, bare-429 cap 24 -> 3. The attempt budget
 and bare-429 cap are tunable via `OPENCODE_ANTIGRAVITY_MAX_ATTEMPTS` and
 `OPENCODE_ANTIGRAVITY_MAX_BARE_429S`.
 
-Enforcement events (`tos_block`, `verification_required`, `license_bench`) are
+Enforcement events (`tos_block`, `verification_required`, `license_bench`, `verification_probe_passed`) are
 appended to `~/.config/opencode/antigravity-logs/incidents-YYYY-MM.jsonl` by
 `src/plugin/incident-log.ts` - one JSONL line per event with timestamp, account
 index, email, and appeal URL, so Google-side escalation ladders are visible

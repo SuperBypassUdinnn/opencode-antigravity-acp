@@ -2956,6 +2956,10 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     pushDebug(`tos-bench: idx=${account.index} reason=${tosReason} appeal=${appealUrl}`);
                     getHealthTracker().recordFailure(account.index);
 
+                    // Durably persist the permanent TOS bench before the terminal
+                    // throw so a crash within the debounce window cannot lose it.
+                    await accountManager.flushSaveToDisk();
+
                     if (config.rotate_on_risk_signal) {
                       lastFailure = createFailureContext(response);
                       shouldSwitchAccount = true;

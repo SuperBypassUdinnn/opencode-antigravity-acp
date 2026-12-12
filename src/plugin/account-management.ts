@@ -260,13 +260,33 @@ export async function registerAccountManagement(
             current.verificationUrl = probe.verifyUrl
           })
         }
-        logPluginIncident(ok ? "verification_cleared" : "verification_still_blocked", {
-          index: poolIndex,
-          email: account.email,
-          probe: probe.status,
-          message: probe.message,
-          verifyUrl: probe.verifyUrl ?? null,
-        })
+        if (ok && confirm === true) {
+          // The flag was actually cleared: only the confirm path earns this name.
+          logPluginIncident("verification_cleared", {
+            index: poolIndex,
+            email: account.email,
+            probe: probe.status,
+            message: probe.message,
+            verifyUrl: probe.verifyUrl ?? null,
+          })
+        } else if (ok) {
+          // The probe passed but no confirm was given: nothing was cleared yet.
+          logPluginIncident("verification_probe_passed", {
+            index: poolIndex,
+            email: account.email,
+            probe: probe.status,
+            message: probe.message,
+            verifyUrl: probe.verifyUrl ?? null,
+          })
+        } else {
+          logPluginIncident("verification_still_blocked", {
+            index: poolIndex,
+            email: account.email,
+            probe: probe.status,
+            message: probe.message,
+            verifyUrl: probe.verifyUrl ?? null,
+          })
+        }
         accounts.push({
           id: accountID(account),
           email: account.email ?? "unknown",
