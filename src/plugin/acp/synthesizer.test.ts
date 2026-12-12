@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest"
+import { SseSynthesizer } from "./synthesizer"
+import type { AcpTurnResult, AcpUpdate } from "./types"
+
+const usage = {
+  inputTokens: 10,
+  outputTokens: 5,
+  thoughtTokens: 2,
+  cachedReadTokens: 1,
+  cachedWriteTokens: 0,
+  totalTokens: 17,
+}
+
+function messageChunk(text: string): AcpUpdate {
+  return {
+    sessionId: "s1",
+    update: {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text },
+    },
+  }
+}
+
+function thoughtChunk(text: string): AcpUpdate {
+  return {
+    sessionId: "s1",
+    update: {
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text },
+    },
+  }
+}
+
+function toolCall(title: string, status: string): AcpUpdate {
+  return {
+    sessionId: "s1",
+    update: {
+      sessionUpdate: "tool_call",
+      id: "call_1",
+      title,
+      status,
+    },
+  }
+}
+
+function toolCallUpdate(status: string): AcpUpdate {
+  return {
+    sessionId: "s1",
+    update: {
+      sessionUpdate: "tool_call_update",
+      id: "call_1",
+      status,
+    },
+  }
+}
+
+function usageUpdate(tokens: Record<string, number>): AcpUpdate {
+  return {
+    sessionId: "s1",
+    update: {
+      sessionUpdate: "usage_update",
+      ...tokens,
+    },
+  }
+}
+
+function tosNotice(): AcpUpdate {
+  return {
+    sessionId: "s1",
+    update: {
+      sessionUpdate: "tos-notice-mid-stream",
+      text: "violation of Terms of Service https://antigravity.google.com/appeal",
+    },
+  }
+}
+
+const result: AcpTurnResult = { stopReason: "end_turn", usage }
+
+function synth(): SseSynthesizer {
+  const s = new SseSynthesizer({ modelId: "gemini-4-neon-high" })
+  s.start()
+  return s
+}
+
+describe("SseSynthesizer", () => {
+  it("pong sequence: one text delta then final STOP frame with usage totals", () => {
+    const s = synth()
+    s.onUpdate(messageChunk("PONG"))
+    s.onTurnDone(result)
+    expect(s.chunks()).toEqual([
+      `data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"PONG"}]}}]}}\n\n`,
+      `data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"PONG"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":17}}}\n\n`,
+    ])
+  })
+
+  it("thought chunk emits a thinking-flagged part delta", () => {
+    const s = synth()
+    s.onUpdate(thoughtChunk("thinking text"))
+    s.onTurnDone(result)
+    const first = JSON.parse(s.chunks()[0]!.slice(5).slice(0, -2))
+    expect(first.response.candidates[0].content.parts).toEqual([{ thinking: "thinking text" }])
+  })
+
+  it("tool call with two status updates emits exactly ONE narration line", () => {
+    const s = synth()
+    s.onUpdate(toolCall("echo test", "execute"))
+    s.onUpdate(toolCallUpdate("execute"))
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => c.includes("[tool] echo test execute"))
+    expect(narrations).toHaveLength(1)
+  })
+
+  it("usage_update accumulated, not emitted per notification; final frame carries turn-result usage", () => {
+    const s = synth()
+    s.onUpdate(usageUpdate({ outputTokens: 3, totalTokens: 13 }))
+    s.onUpdate(messageChunk("part"))
+    s.onTurnDone({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 13, thoughtTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 23 } })
+    const usageFrames = s.chunks().filter((c) => c.includes("usageMetadata"))
+    expect(usageFrames).toHaveLength(1)
+    expect(usageFrames[0]).toContain("totalTokenCount\":23")
+  })
+
+  it("tos-notice-mid-stream still ends in the final frame (notice ignored, no text invented/dropped)", () => {
+    const s = synth()
+    s.onUpdate(messageChunk("hello"))
+    s.onUpdate(tosNotice())
+    s.onTurnDone(result)
+    expect(s.chunks()).toHaveLength(2)
+    expect(s.chunks()[0]).toContain('"text":"hello"')
+    expect(s.chunks()[1]).toContain('"finishReason":"STOP"')
+  })
+
+  it("stream() yields the same bytes as chunks()", async () => {
+    const s = synth()
+    s.onUpdate(messageChunk("PONG"))
+    s.onTurnDone(result)
+
+    const chunks = s.chunks()
+    const stream = s.stream()
+    const reader = stream.getReader()
+    const parts: Uint8Array[] = []
+    let done = false
+    while (!done) {
+      const { value, done: d } = await reader.read()
+      done = d
+      if (value) parts.push(value)
+    }
+    const joined = new TextDecoder().decode(Buffer.concat(parts))
+    expect(joined).toBe(chunks.join(""))
+  })
+})
