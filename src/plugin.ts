@@ -2512,6 +2512,8 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     claudePromptAutoCaching: config.claude_prompt_auto_caching,
                     accountKey,
                     sanitizePayloadScope: config.sanitize_payload_scope,
+                    compactSystemPrompt: config.compact_system_prompt,
+                    compactSystemPromptChars: config.compact_system_prompt_chars,
                   },
                 );
 

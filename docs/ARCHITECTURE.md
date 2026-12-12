@@ -419,11 +419,15 @@ Location: `~/.config/opencode/antigravity.json`
   "auto_resume": true,
   "resume_text": "continue",
   "keep_thinking": false,
-  "sanitize_payload_scope": "all"
+  "sanitize_payload_scope": "all",
+  "compact_system_prompt": false,
+  "compact_system_prompt_chars": 8000
 }
 ```
 
 `sanitize_payload_scope` (`"system"` | `"all"`, default `"all"`): scope of competing-client fingerprint sanitization. `"system"` covers `systemInstruction` only; `"all"` also covers tool descriptions and contents text, never tool names or thinking parts. Config file only, no environment variable override.
+
+`compact_system_prompt` (boolean, default `false`): rebuilds the upstream system prompt as the preserved Antigravity identity plus a truncated instruction block, so a large upstream manual is not re-sent on every request while the Antigravity identity stays intact. Opt-in because it changes what the model reads. When enabled, the non-identity text is truncated to `compact_system_prompt_chars` (default 8000, range 1000-100000) at the last newline with an explicit `[... truncated ...]` marker. Config file only, no environment variable override.
 
 ---
 
@@ -435,6 +439,7 @@ Location: `~/.config/opencode/antigravity.json`
 |----------|---------|
 | `prepareAntigravityRequest()` | Main request transformation |
 | `sanitizeCompetingClientFingerprints()` | Strips competing-client fingerprints from system instruction, tool descriptions, and contents text |
+| `compactSystemInstruction()` | Rebuilds systemInstruction.parts as [identity, truncatedRest] when compact_system_prompt is on, preserving the Antigravity identity and truncating the rest at the last newline with an explicit marker |
 | `transformAntigravityResponse()` | SSE streaming, format conversion |
 | `ensureThinkingBeforeToolUseInContents()` | Inject cached thinking |
 | `createStreamingTransformer()` | Real-time SSE processing |

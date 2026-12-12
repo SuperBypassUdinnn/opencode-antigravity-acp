@@ -109,6 +109,26 @@ export const AntigravityConfigSchema = z.object({
    * @default "all"
    */
   sanitize_payload_scope: z.enum(["system", "all"]).default("all"),
+
+  /**
+   * Rebuild the upstream system prompt as the preserved Antigravity identity
+   * plus a truncated instruction block, so a large upstream manual (e.g.
+   * ~88 KB) is not re-sent on every request while the Antigravity identity
+   * stays intact.
+   * Opt-in because it changes what the model reads.
+   * Env override: none (config file only)
+   * @default false
+   */
+  compact_system_prompt: z.boolean().default(false),
+
+  /**
+   * Maximum characters of the truncated instruction block when
+   * compact_system_prompt is enabled, cut at the last newline with an
+   * explicit truncation marker.
+   * Env override: none (config file only)
+   * @default 8000
+   */
+  compact_system_prompt_chars: z.number().min(1000).max(100000).default(8000),
   
   /**
    * Control which sessions show toast notifications.
@@ -542,6 +562,8 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   quiet_mode: false,
   rotate_on_risk_signal: false,
   sanitize_payload_scope: "all",
+  compact_system_prompt: false,
+  compact_system_prompt_chars: 8000,
   toast_scope: 'root_only',
   debug: false,
   debug_tui: false,

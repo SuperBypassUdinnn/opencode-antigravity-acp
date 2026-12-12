@@ -23,6 +23,10 @@ const optionDescriptions: Record<string, string> = {
     "When true, restores the legacy behavior of rotating to other accounts after a Terms of Service or account-verification 403. Default false stops the turn immediately and surfaces the rejection to the caller.",
   sanitize_payload_scope:
     "Scope of competing-client fingerprint sanitization. 'system' sanitizes the system instruction only (the function-level default); 'all' also sanitizes tool descriptions and contents text, never tool names or thinking parts. Schema default is 'all'.",
+  compact_system_prompt:
+    "Rebuild the upstream system prompt as the preserved Antigravity identity plus a truncated instruction block, so a large manual is not re-sent on every request while the Antigravity identity stays intact. Opt-in because it changes what the model reads.",
+  compact_system_prompt_chars:
+    "Maximum characters of the truncated instruction block when compact_system_prompt is enabled, cut at the last newline with an explicit truncation marker (1000-100000, default 8000).",
   debug:
     "Enable debug logging to file.",
   log_dir:

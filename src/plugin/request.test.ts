@@ -4,6 +4,7 @@ import {
   transformAntigravityResponse,
   getPluginSessionId,
   isGenerativeLanguageRequest,
+  compactSystemInstruction,
   __testExports,
 } from "./request";
 import { registerCatalogThinkingModelIds } from "./transform";
@@ -15,7 +16,7 @@ vi.mock("./debug", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./debug")>()),
   debugLogToFile: vi.fn(),
 }));
-import { SKIP_THOUGHT_SIGNATURE, getAntigravityUserAgent } from "../constants";
+import { SKIP_THOUGHT_SIGNATURE, getAntigravityUserAgent, ANTIGRAVITY_SYSTEM_INSTRUCTION } from "../constants";
 import * as config from "./config";
 import { getCachedSignature } from "./cache";
 import { probeStreamingResponseForEmpty } from "./core/streaming";
@@ -1583,5 +1584,47 @@ it("removes x-api-key header", () => {
       );
       expect((await probeStreamingResponseForEmpty(safetyRes)).empty).toBe(false);
     });
+  });
+});
+
+describe("compactSystemInstruction", () => {
+  const identity = ANTIGRAVITY_SYSTEM_INSTRUCTION;
+  const marker = "\n\n[... truncated ...]";
+
+  function partsOf(sys: unknown): Array<{ text: unknown }> {
+    return (sys as Record<string, unknown>).parts as Array<{ text: unknown }>;
+  }
+
+  it("keeps the identity and marks the truncation", () => {
+    const payload: Record<string, unknown> = {
+      systemInstruction: {
+        role: "user",
+        parts: [{ text: identity + "\n\n" + "A".repeat(20000) }],
+      },
+    };
+    compactSystemInstruction(payload, 8000);
+    const sys = payload.systemInstruction as Record<string, unknown>;
+    const parts = partsOf(sys);
+    expect(parts.length).toBe(2);
+    const first = parts[0];
+    expect(first).toBeDefined();
+    expect(first?.text).toBe(identity);
+    const rest = parts[1]?.text;
+    expect(typeof rest).toBe("string");
+    const restText = rest as string;
+    expect(restText.length).toBeLessThanOrEqual(8000 + marker.length);
+    expect(restText.endsWith("[... truncated ...]")).toBe(true);
+  });
+
+  it("is a no-op when the prompt already fits", () => {
+    const payload: Record<string, unknown> = {
+      systemInstruction: {
+        role: "user",
+        parts: [{ text: identity + "\n\nHello world" }],
+      },
+    };
+    const before = JSON.stringify(payload);
+    compactSystemInstruction(payload, 8000);
+    expect(JSON.stringify(payload)).toBe(before);
   });
 });

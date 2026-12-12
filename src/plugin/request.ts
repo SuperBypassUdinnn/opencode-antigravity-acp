@@ -835,6 +835,82 @@ function prependAntigravitySystemInstruction(requestPayload: Record<string, unkn
   }
 }
 
+const TRUNCATION_MARKER = "\n\n[... truncated ...]";
+
+/**
+ * Rebuilds requestPayload.systemInstruction.parts as exactly two parts:
+ * [identity, truncatedRest], keeping the Antigravity identity intact while
+ * truncating everything else to maxChars at the last newline. The identity
+ * prefix (ANTIGRAVITY_SYSTEM_INSTRUCTION) is stripped from the former first
+ * part before joining; parts whose text is not a plain string are skipped.
+ * When the joined instruction text already fits within maxChars, parts are
+ * left unchanged (no-op).
+ */
+export function compactSystemInstruction(requestPayload: Record<string, unknown>, maxChars: number): void {
+  const identity: Record<string, string> = { text: ANTIGRAVITY_SYSTEM_INSTRUCTION };
+  const systemInstruction = requestPayload.systemInstruction;
+
+  let candidateParts: Array<{ text: unknown }> | undefined;
+  let role = "user";
+
+  if (systemInstruction && typeof systemInstruction === "object" && !Array.isArray(systemInstruction)) {
+    const sys = systemInstruction as Record<string, unknown>;
+    role = typeof sys.role === "string" ? sys.role : "user";
+    if (Array.isArray(sys.parts) && sys.parts.length > 0) {
+      candidateParts = sys.parts as Array<{ text: unknown }>;
+    } else if (typeof sys.text === "string") {
+      // Object without parts: wrap its text as a single part.
+      candidateParts = [{ text: sys.text }];
+    } else {
+      // Missing or no parts: the identity alone.
+      requestPayload.systemInstruction = { role: "user", parts: [identity] };
+      return;
+    }
+  } else if (typeof systemInstruction === "string") {
+    // Plain string: treat as one part.
+    candidateParts = [{ text: systemInstruction }];
+  } else {
+    // Missing: the identity alone.
+    requestPayload.systemInstruction = { role: "user", parts: [identity] };
+    return;
+  }
+
+  // Collect plain-text parts; strip the identity prefix from the first one.
+  const texts: string[] = [];
+  let first = true;
+  for (const part of candidateParts) {
+    if (!part || typeof part.text !== "string") {
+      continue;
+    }
+    let text = part.text;
+    if (first) {
+      first = false;
+      if (text.startsWith(ANTIGRAVITY_SYSTEM_INSTRUCTION)) {
+        text = text.slice(ANTIGRAVITY_SYSTEM_INSTRUCTION.length);
+        if (text.startsWith("\n\n")) {
+          text = text.slice(2);
+        }
+      }
+    }
+    texts.push(text);
+  }
+
+  const joined = texts.join("\n\n");
+  if (joined.length <= maxChars) {
+    // No-op: leave parts unchanged.
+    return;
+  }
+
+  // Truncate at the last newline within maxChars, then append the marker.
+  let cut = joined.lastIndexOf("\n", maxChars);
+  if (cut < 0) {
+    cut = maxChars;
+  }
+  const truncated = joined.slice(0, cut) + TRUNCATION_MARKER;
+
+  requestPayload.systemInstruction = { role, parts: [identity, { text: truncated }] };
+}
+
 const STREAM_ACTION = "streamGenerateContent";
 
 /**
@@ -858,6 +934,10 @@ export interface PrepareRequestOptions {
   accountKey?: string;
   /** Competing-client fingerprint sanitization scope: "system" (systemInstruction only, the function-level default) or "all" (also tool descriptions and contents text). */
   sanitizePayloadScope?: "system" | "all";
+  /** Rebuild the upstream system prompt as the preserved Antigravity identity plus a truncated instruction block. Opt-in because it changes what the model reads. Default: false */
+  compactSystemPrompt?: boolean;
+  /** Maximum characters of the truncated instruction block when compact_system_prompt is enabled (1000-100000). Default: 8000 */
+  compactSystemPromptChars?: number;
 }
 
 /**
@@ -1779,6 +1859,9 @@ export function prepareAntigravityRequest(
         // agentic coding assistant instructions.
         if (headerStyle === "antigravity" && !isImageModel) {
           prependAntigravitySystemInstruction(requestPayload);
+          if (options?.compactSystemPrompt === true) {
+            compactSystemInstruction(requestPayload, options?.compactSystemPromptChars ?? 8000);
+          }
         }
 
         const wrappedBody: Record<string, unknown> = {

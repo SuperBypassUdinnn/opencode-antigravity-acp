@@ -120,6 +120,8 @@ describe("traffic defaults documented in the JSON schema", () => {
     ["switch_on_first_rate_limit", false],
     ["rotate_on_risk_signal", false],
     ["thinking_warmup", false],
+    ["compact_system_prompt", false],
+    ["compact_system_prompt_chars", 8000],
   ] as [string, unknown][])("documents %s with the new default", (key, expected) => {
     const prop = schema.properties?.[key];
     expect(prop).toBeDefined();
@@ -170,6 +172,48 @@ describe("rotate_on_risk_signal config", () => {
     });
     expect(typeof rotateOnRisk?.description).toBe("string");
     expect(rotateOnRisk?.description?.length ?? 0).toBeGreaterThan(0);
+  });
+});
+
+describe("compact_system_prompt config", () => {
+  it("defaults compact_system_prompt to false (opt-in; changes what the model reads)", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("compact_system_prompt", false);
+  });
+
+  it("defaults compact_system_prompt_chars to 8000", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("compact_system_prompt_chars", 8000);
+  });
+
+  it("documents compact_system_prompt in the JSON schema", () => {
+    const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+    const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+      properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
+    };
+
+    const compactSystemPrompt = schema.properties?.compact_system_prompt;
+    expect(compactSystemPrompt).toBeDefined();
+    expect(compactSystemPrompt).toMatchObject({
+      type: "boolean",
+      default: false,
+    });
+    expect(typeof compactSystemPrompt?.description).toBe("string");
+    expect(compactSystemPrompt?.description?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("documents compact_system_prompt_chars in the JSON schema", () => {
+    const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+    const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+      properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
+    };
+
+    const compactSystemPromptChars = schema.properties?.compact_system_prompt_chars;
+    expect(compactSystemPromptChars).toBeDefined();
+    expect(compactSystemPromptChars).toMatchObject({
+      type: "number",
+      default: 8000,
+    });
+    expect(typeof compactSystemPromptChars?.description).toBe("string");
+    expect(compactSystemPromptChars?.description?.length ?? 0).toBeGreaterThan(0);
   });
 });
 
