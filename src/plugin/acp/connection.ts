@@ -15,6 +15,7 @@ export interface AcpProcess {
   stderr: NodeJS.ReadableStream
   kill(): void
   exited(): Promise<void>
+  errored(): Promise<Error>
 }
 
 export type SpawnAcpProcess = (opts: {
@@ -84,14 +85,33 @@ export class AcpConnection {
 
     const connection = new AcpConnection(opts, proc)
 
-    const init = await connection.request("initialize", {
+    const initPromise = connection.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
       },
     })
-    connection.initializeValue = init as AcpInitializeInfo
+
+    // Race the initialize handshake against an early child error (e.g. ENOENT)
+    // so a real spawn failure rejects spawn instead of crashing the process.
+    const settled = await Promise.race([
+      initPromise.then((init) => ({ kind: "init" as const, init })),
+      proc.errored().then((err) => ({ kind: "error" as const, err })),
+    ])
+
+    if (settled.kind === "error") {
+      // The child died before the handshake; swallow the initialize rejection
+      // now that the pending request will be rejected on exit.
+      initPromise.catch(() => {})
+      proc.kill()
+      await proc.exited().catch(() => {})
+      throw new Error(
+        `Failed to spawn agy at "${opts.command}" (agy_path): ${settled.err.message}. Install agy: https://antigravity.google/docs/getting-started`,
+      )
+    }
+
+    connection.initializeValue = settled.init as AcpInitializeInfo
 
     const observed = String(
       connection.initialize.agentInfo?.version ?? "unknown",
@@ -282,8 +302,15 @@ function defaultSpawnProcess(opts: {
   const exited = new Promise<void>((resolve) => {
     exitedResolve = resolve
   })
+  let erroredResolve!: (err: Error) => void
+  const errored = new Promise<Error>((resolve) => {
+    erroredResolve = resolve
+  })
   child.on("exit", () => {
     exitedResolve()
+  })
+  child.on("error", (err: Error) => {
+    erroredResolve(err)
   })
   child.stdin!.setDefaultEncoding("utf8")
   child.stdout!.setEncoding("utf8")
@@ -297,6 +324,9 @@ function defaultSpawnProcess(opts: {
     },
     exited() {
       return exited
+    },
+    errored() {
+      return errored
     },
   }
 }

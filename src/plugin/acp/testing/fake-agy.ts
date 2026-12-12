@@ -330,5 +330,8 @@ export function createFakeAgy(
     exited() {
       return exited
     },
+    errored() {
+      return new Promise<Error>(() => {})
+    },
   }
 }
