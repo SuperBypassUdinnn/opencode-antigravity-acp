@@ -2514,6 +2514,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     sanitizePayloadScope: config.sanitize_payload_scope,
                     compactSystemPrompt: config.compact_system_prompt,
                     compactSystemPromptChars: config.compact_system_prompt_chars,
+                    nativeEnvelope: config.native_envelope,
                   },
                 );
 

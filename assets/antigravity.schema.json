@@ -36,6 +36,11 @@
       "maximum": 100000,
       "description": "Maximum characters of the truncated instruction block when compact_system_prompt is enabled, cut at the last newline with an explicit truncation marker (1000-100000, default 8000)."
     },
+    "native_envelope": {
+      "default": false,
+      "type": "boolean",
+      "description": "Experimental: aligns requestId/sessionId/tool shape with the native Antigravity client (negative int64 sessionId, agent/<id>/<ts>/<trajectory>/<step> requestId, one functionDeclaration per tool object). Opt-in because it changes the wire envelope. Default false."
+    },
     "toast_scope": {
       "default": "root_only",
       "type": "string",

@@ -1054,6 +1054,38 @@ it("removes x-api-key header", () => {
       expect(resA1.sessionId).toBe(resA2.sessionId);
     });
 
+    it("native envelope: emits a negative int64 sessionId and an agent/<id>/<ts>/<trajectory>/<step> requestId", () => {
+      const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent";
+      const init = { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hello" }] }] }) };
+
+      const resA1 = prepareAntigravityRequest(url, init, mockAccessToken, mockProjectId, undefined, undefined, false, { accountKey: "acc-a", nativeEnvelope: true });
+      const resA2 = prepareAntigravityRequest(url, init, mockAccessToken, mockProjectId, undefined, undefined, false, { accountKey: "acc-a", nativeEnvelope: true });
+
+      const bodyA1 = JSON.parse(resA1.init.body as string);
+      const bodyA2 = JSON.parse(resA2.init.body as string);
+
+      expect(bodyA1.request.sessionId).toMatch(/^-\d+$/);
+      expect(bodyA2.request.sessionId).toMatch(/^-\d+$/);
+      expect(bodyA1.request.sessionId).toBe(bodyA2.request.sessionId);
+      expect(bodyA1.requestId).toMatch(/^agent\/[0-9a-f-]{36}\/\d+\/[0-9a-f-]{36}\/\d+$/);
+      expect(bodyA2.requestId).toMatch(/^agent\/[0-9a-f-]{36}\/\d+\/[0-9a-f-]{36}\/\d+$/);
+
+      const step1 = Number(bodyA1.requestId.split("/").pop());
+      const step2 = Number(bodyA2.requestId.split("/").pop());
+      expect(step2).toBe(step1 + 1);
+    });
+
+    it("native envelope: default off keeps agent-<uuid> requestId and UUID sessionId", () => {
+      const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen-high:generateContent";
+      const init = { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hello" }] }] }) };
+
+      const res = prepareAntigravityRequest(url, init, mockAccessToken, mockProjectId, undefined, undefined, false, { accountKey: "acc-a" });
+      const body = JSON.parse(res.init.body as string);
+
+      expect(body.requestId).toMatch(/^agent-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(body.request.sessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    });
+
     it("does not prepend ANTIGRAVITY_SYSTEM_INSTRUCTION on image generation models", () => {
       const result = prepareAntigravityRequest(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent",

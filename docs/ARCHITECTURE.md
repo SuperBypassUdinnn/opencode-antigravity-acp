@@ -421,13 +421,16 @@ Location: `~/.config/opencode/antigravity.json`
   "keep_thinking": false,
   "sanitize_payload_scope": "all",
   "compact_system_prompt": false,
-  "compact_system_prompt_chars": 8000
+  "compact_system_prompt_chars": 8000,
+  "native_envelope": false
 }
 ```
 
 `sanitize_payload_scope` (`"system"` | `"all"`, default `"all"`): scope of competing-client fingerprint sanitization. `"system"` covers `systemInstruction` only; `"all"` also covers tool descriptions and contents text, never tool names or thinking parts. Config file only, no environment variable override.
 
 `compact_system_prompt` (boolean, default `false`): rebuilds the upstream system prompt as the preserved Antigravity identity plus a truncated instruction block, so a large upstream manual is not re-sent on every request while the Antigravity identity stays intact. Opt-in because it changes what the model reads. When enabled, the non-identity text is truncated to `compact_system_prompt_chars` (default 8000, range 1000-100000) at the last newline with an explicit `[... truncated ...]` marker. Config file only, no environment variable override.
+
+`native_envelope` (boolean, default `false`): aligns the outbound envelope with the native Antigravity client when enabled. `request.sessionId` becomes a deterministic negative int64 derived from `sha256(signatureSessionKey)` (`toNativeWireSessionId`) so the same conversation plus account keeps a stable wire session id across accounts, `requestId` becomes `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>` (`buildNativeRequestId`) with a per-conversation step counter, and Gemini tools are emitted one `functionDeclaration` per tool object instead of one aggregated object. Opt-in because it changes the wire envelope. `labels` is intentionally unset (native `model_enum` values are internal placeholders). Config file only, no environment variable override.
 
 ---
 
@@ -437,8 +440,10 @@ Location: `~/.config/opencode/antigravity.json`
 
 | Function | Purpose |
 |----------|---------|
-| `prepareAntigravityRequest()` | Main request transformation |
+| `prepareAntigravityRequest()` | Main request transformation; applies `native_envelope` request shaping when opted in |
 | `sanitizeCompetingClientFingerprints()` | Strips competing-client fingerprints from system instruction, tool descriptions, and contents text |
+| `toNativeWireSessionId()` | Deterministic negative int64 wire session id from sha256(signatureSessionKey), used when native_envelope is on |
+| `buildNativeRequestId()` | `agent/<clientInstanceId>/<ts>/<trajectoryId>/<step>` native request id, used when native_envelope is on |
 | `compactSystemInstruction()` | Rebuilds systemInstruction.parts as [identity, truncatedRest] when compact_system_prompt is on, preserving the Antigravity identity and truncating the rest at the last newline with an explicit marker |
 | `transformAntigravityResponse()` | SSE streaming, format conversion |
 | `ensureThinkingBeforeToolUseInContents()` | Inject cached thinking |

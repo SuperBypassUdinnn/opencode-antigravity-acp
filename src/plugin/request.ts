@@ -738,6 +738,79 @@ export function toWireSessionId(signatureSessionKey: string): string {
 }
 
 /**
+ * Formats a 16-byte digest as a UUID-shaped (8-4-4-4-12 hex) string without
+ * RFC variant/version bit munging: shape only, never a real device identity.
+ */
+function toUuidShape(digest: Buffer): string {
+  const hex = digest.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Derives a deterministic negative int64 wire session ID from the signature
+ * session key: 15 bytes of sha256(key) read into a BigInt, the sign bit forced
+ * (OR with 1n << 95n), returned as a negative decimal string. Stable for the
+ * same key so a conversation plus account keeps a stable native sessionId.
+ */
+export function toNativeWireSessionId(signatureSessionKey: string): string {
+  const digest = crypto.createHash("sha256").update(signatureSessionKey, "utf8").digest();
+  let value = 0n;
+  for (let i = 0; i < 15; i++) {
+    value = (value << 8n) + BigInt(digest[i]!);
+  }
+  value |= 1n << 95n;
+  return String(-value);
+}
+
+/**
+ * Builds a native Antigravity requestId:
+ * `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>`.
+ */
+export function buildNativeRequestId(
+  requestType: string,
+  clientInstanceId: string,
+  trajectoryId: string,
+  step: number,
+): string {
+  return `${requestType}/${clientInstanceId}/${Date.now()}/${trajectoryId}/${step}`;
+}
+
+/**
+ * Per-process client instance id, derived once from the plugin session id.
+ * Stable for the life of the process, never sent as a per-account identity.
+ */
+const clientInstanceId: string = toUuidShape(crypto.createHash("sha256").update(PLUGIN_SESSION_ID, "utf8").digest());
+
+/**
+ * Per-conversation step counter for native-envelope requestIds, keyed by
+ * signatureSessionKey. Capped at 5000 entries with FIFO eviction so a long
+ * lived process cannot grow the map unboundedly.
+ */
+const NATIVE_ENVELOPE_STEP_MAP_LIMIT = 5000;
+const nativeEnvelopeStepCounter = new Map<string, number>();
+
+function nativeEnvelopeNextStep(signatureSessionKey: string): number {
+  if (nativeEnvelopeStepCounter.size >= NATIVE_ENVELOPE_STEP_MAP_LIMIT && !nativeEnvelopeStepCounter.has(signatureSessionKey)) {
+    const oldest = nativeEnvelopeStepCounter.keys().next().value;
+    if (oldest !== undefined) {
+      nativeEnvelopeStepCounter.delete(oldest);
+    }
+  }
+  const next = (nativeEnvelopeStepCounter.get(signatureSessionKey) ?? 0) + 1;
+  nativeEnvelopeStepCounter.set(signatureSessionKey, next);
+  return next;
+}
+
+/**
+ * Builds the native trajectory id from the signature session key: sha256(key)
+ * formatted as a UUID-shaped string. Same conversation + same account -> same
+ * signatureSessionKey -> same trajectoryId; different account -> different id.
+ */
+function nativeEnvelopeTrajectoryId(signatureSessionKey: string): string {
+  return toUuidShape(crypto.createHash("sha256").update(signatureSessionKey, "utf8").digest());
+}
+
+/**
  * Builds a strict allowlisted Headers instance for outbound Google / Antigravity
  * model requests, preventing OpenCode client, session, API key, or experimental
  * headers from leaking upstream.
@@ -938,6 +1011,8 @@ export interface PrepareRequestOptions {
   compactSystemPrompt?: boolean;
   /** Maximum characters of the truncated instruction block when compact_system_prompt is enabled (1000-100000). Default: 8000 */
   compactSystemPromptChars?: number;
+  /** Align requestId/sessionId/tool shape with the native Antigravity client. Experimental. Default: false */
+  nativeEnvelope?: boolean;
 }
 
 /**
@@ -1873,13 +1948,28 @@ export function prepareAntigravityRequest(
         if (headerStyle === "antigravity") {
           wrappedBody.requestType = "agent";
           wrappedBody.userAgent = "antigravity";
-          wrappedBody.requestId = "agent-" + crypto.randomUUID();
+          if (options?.nativeEnvelope === true) {
+            // Native envelope shape: agent/<clientInstanceId>/<ts>/<trajectoryId>/<step>
+            // with an account-scoped negative int64 sessionId. Same conversation +
+            // same account -> stable trajectory and stepping requestId.
+            wrappedBody.requestId = buildNativeRequestId(
+              "agent",
+              clientInstanceId,
+              nativeEnvelopeTrajectoryId(signatureSessionKey),
+              nativeEnvelopeNextStep(signatureSessionKey),
+            );
+          } else {
+            wrappedBody.requestId = "agent-" + crypto.randomUUID();
+          }
         }
         if (wrappedBody.request && typeof wrappedBody.request === 'object') {
           // Keep internal signatureSessionKey for local signature caching, while
-          // sending an opaque UUID on the wire.
+          // sending an opaque id on the wire.
           sessionId = signatureSessionKey;
-          (wrappedBody.request as Record<string, unknown>).sessionId = toWireSessionId(signatureSessionKey);
+          const nativeEnvelope = options?.nativeEnvelope === true && headerStyle === "antigravity";
+          (wrappedBody.request as Record<string, unknown>).sessionId = nativeEnvelope
+            ? toNativeWireSessionId(signatureSessionKey)
+            : toWireSessionId(signatureSessionKey);
         }
 
         body = JSON.stringify(wrappedBody);

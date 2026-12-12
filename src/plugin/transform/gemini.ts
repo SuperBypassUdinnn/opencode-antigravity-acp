@@ -356,6 +356,8 @@ export interface GeminiTransformOptions {
   normalizedThinking?: { includeThoughts?: boolean; thinkingBudget?: number };
   /** Google Search configuration */
   googleSearch?: GoogleSearchConfig;
+  /** Emit one tool object per functionDeclaration instead of one aggregated object (native envelope shape). Default: false */
+  oneDeclarationPerObject?: boolean;
 }
 
 export interface GeminiTransformResult {
@@ -374,7 +376,7 @@ export function applyGeminiTransforms(
   payload: RequestPayload,
   options: GeminiTransformOptions,
 ): GeminiTransformResult {
-  const { model, tierThinkingBudget, tierThinkingLevel, normalizedThinking, googleSearch } = options;
+  const { model, tierThinkingBudget, tierThinkingLevel, normalizedThinking, googleSearch, oneDeclarationPerObject } = options;
 
   // 1. Apply thinking config if needed
   if (normalizedThinking) {
@@ -423,7 +425,7 @@ export function applyGeminiTransforms(
   // 4. Wrap tools in functionDeclarations format (fixes #203, #206)
   // Antigravity strict protobuf validation rejects wrapper-level 'parameters' field
   // Must be: [{ functionDeclarations: [{ name, description, parameters }] }]
-  const wrapResult = wrapToolsAsFunctionDeclarations(payload);
+  const wrapResult = wrapToolsAsFunctionDeclarations(payload, { oneDeclarationPerObject });
 
   return {
     ...result,
@@ -474,7 +476,10 @@ function isWebSearchTool(tool: Record<string, unknown>): boolean {
   return false;
 }
 
-export function wrapToolsAsFunctionDeclarations(payload: RequestPayload): WrapToolsResult {
+export function wrapToolsAsFunctionDeclarations(
+  payload: RequestPayload,
+  options?: { oneDeclarationPerObject?: boolean },
+): WrapToolsResult {
   if (!Array.isArray(payload.tools) || payload.tools.length === 0) {
     return { wrappedFunctionCount: 0, passthroughToolCount: 0 };
   }
@@ -551,9 +556,16 @@ export function wrapToolsAsFunctionDeclarations(payload: RequestPayload): WrapTo
   }
 
   const finalTools: unknown[] = [];
+  const oneDeclarationPerObject = options?.oneDeclarationPerObject === true;
 
   if (functionDeclarations.length > 0) {
-    finalTools.push({ functionDeclarations });
+    if (oneDeclarationPerObject) {
+      for (const decl of functionDeclarations) {
+        finalTools.push({ functionDeclarations: [decl] });
+      }
+    } else {
+      finalTools.push({ functionDeclarations });
+    }
   }
 
   finalTools.push(...passthroughTools);

@@ -129,6 +129,16 @@ export const AntigravityConfigSchema = z.object({
    * @default 8000
    */
   compact_system_prompt_chars: z.number().min(1000).max(100000).default(8000),
+
+  /**
+   * Align requestId/sessionId/tool shape with the native Antigravity client:
+   * negative int64 sessionId, agent/<id>/<ts>/<trajectory>/<step> requestId,
+   * and one functionDeclaration per tool object.
+   * Experimental: opt-in because it changes the wire envelope.
+   * Env override: none (config file only)
+   * @default false
+   */
+  native_envelope: z.boolean().default(false),
   
   /**
    * Control which sessions show toast notifications.
@@ -564,6 +574,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   sanitize_payload_scope: "all",
   compact_system_prompt: false,
   compact_system_prompt_chars: 8000,
+  native_envelope: false,
   toast_scope: 'root_only',
   debug: false,
   debug_tui: false,

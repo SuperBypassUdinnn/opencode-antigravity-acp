@@ -122,6 +122,7 @@ describe("traffic defaults documented in the JSON schema", () => {
     ["thinking_warmup", false],
     ["compact_system_prompt", false],
     ["compact_system_prompt_chars", 8000],
+    ["native_envelope", false],
   ] as [string, unknown][])("documents %s with the new default", (key, expected) => {
     const prop = schema.properties?.[key];
     expect(prop).toBeDefined();
@@ -214,6 +215,28 @@ describe("compact_system_prompt config", () => {
     });
     expect(typeof compactSystemPromptChars?.description).toBe("string");
     expect(compactSystemPromptChars?.description?.length ?? 0).toBeGreaterThan(0);
+  });
+});
+
+describe("native_envelope config", () => {
+  it("defaults native_envelope to false (opt-in experimental envelope shaping)", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("native_envelope", false);
+  });
+
+  it("documents native_envelope in the JSON schema", () => {
+    const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+    const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+      properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
+    };
+
+    const nativeEnvelope = schema.properties?.native_envelope;
+    expect(nativeEnvelope).toBeDefined();
+    expect(nativeEnvelope).toMatchObject({
+      type: "boolean",
+      default: false,
+    });
+    expect(typeof nativeEnvelope?.description).toBe("string");
+    expect(nativeEnvelope?.description?.length ?? 0).toBeGreaterThan(0);
   });
 });
 

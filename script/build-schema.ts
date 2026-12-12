@@ -27,6 +27,8 @@ const optionDescriptions: Record<string, string> = {
     "Rebuild the upstream system prompt as the preserved Antigravity identity plus a truncated instruction block, so a large manual is not re-sent on every request while the Antigravity identity stays intact. Opt-in because it changes what the model reads.",
   compact_system_prompt_chars:
     "Maximum characters of the truncated instruction block when compact_system_prompt is enabled, cut at the last newline with an explicit truncation marker (1000-100000, default 8000).",
+  native_envelope:
+    "Experimental: aligns requestId/sessionId/tool shape with the native Antigravity client (negative int64 sessionId, agent/<id>/<ts>/<trajectory>/<step> requestId, one functionDeclaration per tool object). Opt-in because it changes the wire envelope. Default false.",
   debug:
     "Enable debug logging to file.",
   log_dir:

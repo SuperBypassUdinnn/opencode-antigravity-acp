@@ -1204,6 +1204,47 @@ describe("transform/gemini", () => {
       expect(decls.map(d => d.name)).toEqual(["tool1", "tool2", "tool3"]);
     });
 
+    it("emits one functionDeclaration per object when oneDeclarationPerObject is set", () => {
+      const payload: RequestPayload = {
+        contents: [],
+        tools: [
+          { name: "tool1", description: "First", parameters: { type: "OBJECT" } },
+          { name: "tool2", description: "Second", parameters: { type: "OBJECT" } },
+          { name: "tool3", description: "Third", parameters: { type: "OBJECT" } },
+        ],
+      };
+      wrapToolsAsFunctionDeclarations(payload, { oneDeclarationPerObject: true });
+
+      const tools = payload.tools as Array<Record<string, unknown>>;
+      expect(tools).toHaveLength(3);
+      for (const tool of tools) {
+        expect(Object.keys(tool).sort()).toEqual(["functionDeclarations"]);
+        const decls = tool.functionDeclarations as Array<Record<string, unknown>>;
+        expect(decls).toHaveLength(1);
+      }
+      expect((tools[0]!.functionDeclarations as Array<Record<string, unknown>>)[0]!.name).toBe("tool1");
+      expect((tools[1]!.functionDeclarations as Array<Record<string, unknown>>)[0]!.name).toBe("tool2");
+      expect((tools[2]!.functionDeclarations as Array<Record<string, unknown>>)[0]!.name).toBe("tool3");
+    });
+
+    it("keeps a single aggregated object by default", () => {
+      const payload: RequestPayload = {
+        contents: [],
+        tools: [
+          { name: "tool1", description: "First", parameters: { type: "OBJECT" } },
+          { name: "tool2", description: "Second", parameters: { type: "OBJECT" } },
+          { name: "tool3", description: "Third", parameters: { type: "OBJECT" } },
+        ],
+      };
+      wrapToolsAsFunctionDeclarations(payload);
+
+      const tools = payload.tools as Array<Record<string, unknown>>;
+      expect(tools).toHaveLength(1);
+      const decls = tools[0]!.functionDeclarations as Array<Record<string, unknown>>;
+      expect(decls).toHaveLength(3);
+      expect(decls.map(d => d.name)).toEqual(["tool1", "tool2", "tool3"]);
+    });
+
     it("provides default schema when no schema found", () => {
       const payload: RequestPayload = {
         contents: [],
