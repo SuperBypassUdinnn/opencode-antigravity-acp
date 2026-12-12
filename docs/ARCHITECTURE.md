@@ -228,7 +228,7 @@ plugin treats each deterministically:
 | --- | --- | --- |
 | 403 `TOS_VIOLATION` ("This service has been disabled in this account for violation of Terms of Service") | `tosBlockedAt` + `tosBlockReason`, account set `enabled=false` | Hard-stop: the turn fails immediately with no rotation unless `rotate_on_risk_signal` is true. Permanently excluded; no auto-recovery; the response points at the appeal flow (`https://antigravity.google.com/appeal`). |
 | 403 `SUBSCRIPTION_REQUIRED` / Code Assist eligibility | `licenseBlockedUntil` per family (12 h bench) | Benched for the family until the bench expires or limits are cleared. Benches cap at 3 accounts per turn (`MAX_LICENSE_BENCH_ACCOUNTS`); once the cap is hit the turn fails with a synthetic quota-exhausted error and no eligible account remains. |
-| 403 verification challenge ("Verify your account to continue") | `verificationRequired` + 10 min cooldown | Excluded from selection while the flag is set. The `verify` probe is diagnostic only: it reports whether the browser challenge is complete but does NOT clear the flag or re-enable the account. Re-enabling requires `confirm: true` after completing the browser challenge. |
+| 403 `VALIDATION_REQUIRED` ("Verify your account to continue") | `verificationRequired` + 10 min cooldown | Excluded from selection while the flag is set. The `verify` probe is diagnostic only: it reports whether the browser challenge is complete but does NOT clear the flag or re-enable the account. Re-enabling requires `confirm: true` after completing the browser challenge. |
 | 429 / 403 quota exhaustion | `rateLimitResetTimes` per quota key | Rotated with backoff; returns automatically at reset. |
 
 Bench lifetimes are manual-only: `clearLimits` (accounts RPC) releases the
@@ -238,7 +238,7 @@ TOS-disabled the no-candidate path fails with the appeal remediation instead of
 cycling the pool.
 
 **Risk signals stop the turn.** With `rotate_on_risk_signal` false (default),
-the first TOS_VIOLATION or verification-required 403 ends the turn: the
+the first TOS_VIOLATION or VALIDATION_REQUIRED 403 ends the turn: the
 rejection reaches the SDK caller instead of rotating to another account. Set
 `rotate_on_risk_signal` to true to restore the legacy rotation behavior.
 

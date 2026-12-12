@@ -946,21 +946,27 @@ export function compactSystemInstruction(requestPayload: Record<string, unknown>
     return;
   }
 
-  // Collect plain-text parts; strip the identity prefix from the first one.
+  // Never rebuild around thinking parts: they carry thoughtSignature and must
+  // not be mutated, dropped, or folded into the truncated instruction block.
+  const hasThoughtPart = candidateParts.some(
+    (part) => !!(part as { thought?: unknown } | null)?.thought,
+  );
+  if (hasThoughtPart) {
+    return;
+  }
+
+  // Collect plain-text parts; strip the identity prefix from parts[0] only
+  // (the part prependAntigravitySystemInstruction guarantees holds it).
   const texts: string[] = [];
-  let first = true;
-  for (const part of candidateParts) {
+  for (const [index, part] of candidateParts.entries()) {
     if (!part || typeof part.text !== "string") {
       continue;
     }
     let text = part.text;
-    if (first) {
-      first = false;
-      if (text.startsWith(ANTIGRAVITY_SYSTEM_INSTRUCTION)) {
-        text = text.slice(ANTIGRAVITY_SYSTEM_INSTRUCTION.length);
-        if (text.startsWith("\n\n")) {
-          text = text.slice(2);
-        }
+    if (index === 0 && text.startsWith(ANTIGRAVITY_SYSTEM_INSTRUCTION)) {
+      text = text.slice(ANTIGRAVITY_SYSTEM_INSTRUCTION.length);
+      if (text.startsWith("\n\n")) {
+        text = text.slice(2);
       }
     }
     texts.push(text);

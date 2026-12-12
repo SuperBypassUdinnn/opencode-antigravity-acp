@@ -1674,4 +1674,77 @@ describe("compactSystemInstruction", () => {
     compactSystemInstruction(payload, 8000);
     expect(JSON.stringify(payload)).toBe(before);
   });
+
+  it("handles a plain-string systemInstruction", () => {
+    const payload: Record<string, unknown> = {
+      systemInstruction: identity + "\n\n" + "B".repeat(20000),
+    };
+    compactSystemInstruction(payload, 8000);
+    const sys = payload.systemInstruction as Record<string, unknown>;
+    const parts = partsOf(sys);
+    expect(parts.length).toBe(2);
+    expect(parts[0]?.text).toBe(identity);
+    expect((parts[1]?.text as string).endsWith("[... truncated ...]")).toBe(true);
+  });
+
+  it("handles a missing systemInstruction by installing the identity alone", () => {
+    const payload: Record<string, unknown> = {};
+    compactSystemInstruction(payload, 8000);
+    const sys = payload.systemInstruction as Record<string, unknown>;
+    const parts = partsOf(sys);
+    expect(parts.length).toBe(1);
+    expect(parts[0]?.text).toBe(identity);
+  });
+
+  it("is a no-op when a thinking part is present (never rebuild around thought parts)", () => {
+    const payload: Record<string, unknown> = {
+      systemInstruction: {
+        role: "user",
+        parts: [
+          { text: identity + "\n\n" + "C".repeat(20000) },
+          { thought: true, text: "thinking text", thoughtSignature: "sig" },
+        ],
+      },
+    };
+    const before = JSON.stringify(payload);
+    compactSystemInstruction(payload, 8000);
+    expect(JSON.stringify(payload)).toBe(before);
+  });
+
+  it("strips the identity prefix from parts[0] only (non-string first part keeps later prefixes)", () => {
+    const firstLine = identity.split("\n")[0]!;
+    const payload: Record<string, unknown> = {
+      systemInstruction: {
+        role: "user",
+        parts: [
+          { type: "non-text" },
+          { text: identity + "\n\n" + "E".repeat(120) },
+        ],
+      },
+    };
+    compactSystemInstruction(payload, 200);
+    const sys = payload.systemInstruction as Record<string, unknown>;
+    const parts = partsOf(sys);
+    const rest = parts[1]?.text as string;
+    expect(rest.startsWith(firstLine)).toBe(true);
+    expect(rest.endsWith("[... truncated ...]")).toBe(true);
+  });
+
+  it("keeps the identity prefix on a later part when parts[0] is identity-prefixed", () => {
+    const firstLine = identity.split("\n")[0]!;
+    const payload: Record<string, unknown> = {
+      systemInstruction: {
+        role: "user",
+        parts: [
+          { text: identity + "\n\n" + "D".repeat(100) },
+          { text: identity + "\n\nsecond part keeps its prefix" },
+        ],
+      },
+    };
+    compactSystemInstruction(payload, 240);
+    const sys = payload.systemInstruction as Record<string, unknown>;
+    const parts = partsOf(sys);
+    const rest = parts[1]?.text as string;
+    expect(rest).toContain(firstLine);
+  });
 });

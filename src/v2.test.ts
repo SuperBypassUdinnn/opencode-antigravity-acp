@@ -2361,8 +2361,17 @@ describe("risk circuit breaker", () => {
     })
   }
 
-  it("fails the turn on the first TOS_VIOLATION instead of rotating", async () => {
-    secondAccount()
+  function sseOk() {
+    return new Response(
+      `data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] } })}\n\n`,
+      { headers: { "content-type": "text/event-stream" } },
+    )
+  }
+
+  // Shared fetch mock for the breaker tests: token endpoint succeeds,
+  // GenerateContent delegates to the per-call responder, everything else is a
+  // bare models payload. Returns a calls() reader for attempt assertions.
+  function mockRiskFetch(respond: (streamCalls: number) => Response) {
     let streamCalls = 0
     vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
       const url = input instanceof Request ? input.url : String(input)
@@ -2371,31 +2380,26 @@ describe("risk circuit breaker", () => {
       }
       if (url.includes("GenerateContent")) {
         streamCalls += 1
-        return tosBody()
+        return respond(streamCalls)
       }
       return Response.json({ models: {} })
     })
+    return { calls: () => streamCalls }
+  }
+
+  it("fails the turn on the first TOS_VIOLATION instead of rotating", async () => {
+    secondAccount()
+    const risk = mockRiskFetch(() => tosBody())
     const adapter = await host({ connection: false })
     const { sdk } = await adapter.sdk()
     await expect(stream(sdk)).rejects.toThrow(/Terms of Service|appeal/i)
-    expect(streamCalls).toBe(1)
+    expect(risk.calls()).toBe(1)
     await vi.waitFor(() => expect(state.storage!.accounts[0]!.tosBlockedAt).toBeDefined(), { timeout: 5000, interval: 100 })
   })
 
   it("persists the TOS bench before failing the turn", async () => {
     secondAccount()
-    let streamCalls = 0
-    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
-      const url = input instanceof Request ? input.url : String(input)
-      if (url.includes("oauth2.googleapis.com/token")) {
-        return Response.json({ access_token: "fresh", expires_in: 3600 })
-      }
-      if (url.includes("GenerateContent")) {
-        streamCalls += 1
-        return tosBody()
-      }
-      return Response.json({ models: {} })
-    })
+    const risk = mockRiskFetch(() => tosBody())
     const adapter = await host({ connection: false })
     const { sdk } = await adapter.sdk()
     await expect(stream(sdk)).rejects.toThrow(/Terms of Service|appeal/i)
@@ -2408,47 +2412,21 @@ describe("risk circuit breaker", () => {
   it("still rotates on TOS when rotate_on_risk_signal is true", async () => {
     state.configOverrides = { rotate_on_risk_signal: true }
     secondAccount()
-    let streamCalls = 0
-    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
-      const url = input instanceof Request ? input.url : String(input)
-      if (url.includes("oauth2.googleapis.com/token")) {
-        return Response.json({ access_token: "fresh", expires_in: 3600 })
-      }
-      if (url.includes("GenerateContent")) {
-        streamCalls += 1
-        if (streamCalls === 1) return tosBody()
-        return new Response(
-          `data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] } })}\n\n`,
-          { headers: { "content-type": "text/event-stream" } },
-        )
-      }
-      return Response.json({ models: {} })
-    })
+    const risk = mockRiskFetch(streamCalls => (streamCalls === 1 ? tosBody() : sseOk()))
     const adapter = await host({ connection: false })
     const { sdk } = await adapter.sdk()
     const parts = await stream(sdk)
-    expect(streamCalls).toBe(2)
+    expect(risk.calls()).toBe(2)
     expect(parts).toContainEqual(expect.objectContaining({ type: "text-delta" }))
   })
 
   it("fails the turn on VALIDATION_REQUIRED instead of rotating", async () => {
     secondAccount()
-    let streamCalls = 0
-    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
-      const url = input instanceof Request ? input.url : String(input)
-      if (url.includes("oauth2.googleapis.com/token")) {
-        return Response.json({ access_token: "fresh", expires_in: 3600 })
-      }
-      if (url.includes("GenerateContent")) {
-        streamCalls += 1
-        return verificationBody()
-      }
-      return Response.json({ models: {} })
-    })
+    const risk = mockRiskFetch(() => verificationBody())
     const adapter = await host({ connection: false })
     const { sdk } = await adapter.sdk()
     await expect(stream(sdk)).rejects.toThrow(/verify your account/i)
-    expect(streamCalls).toBe(1)
+    expect(risk.calls()).toBe(1)
     await vi.waitFor(() => expect(state.storage!.accounts[0]!.verificationRequired).toBe(true), { timeout: 5000, interval: 100 })
   })
 })
