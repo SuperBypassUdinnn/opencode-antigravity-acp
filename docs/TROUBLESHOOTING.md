@@ -276,6 +276,8 @@ If adding new accounts:
 
 </details>
 
+A 403 that says "Verify your account to continue" sets the account's verification flag. Running the account Verify action probes whether the browser challenge is complete, but a probe is diagnostic only: it does not clear the flag or re-enable the account. Re-enabling requires the explicit confirm action after completing the browser challenge - the TUI "Confirm verified (lift flag)" item, or the CLI y/N prompt.
+
 **What to report:**
 
 If you're seeing unusual rate limit behavior, please share in a [GitHub issue](https://github.com/NoeFabris/opencode-antigravity-auth/issues):

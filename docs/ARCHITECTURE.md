@@ -205,16 +205,28 @@ plugin treats each deterministically:
 
 | Signal | Marker | Selection behavior |
 | --- | --- | --- |
-| 403 `TOS_VIOLATION` ("This service has been disabled in this account for violation of Terms of Service") | `tosBlockedAt` + `tosBlockReason`, account set `enabled=false` | Permanently excluded; no auto-recovery. First occurrence benches immediately, so a disabled account is never re-selected within a turn. |
-| 403 `SUBSCRIPTION_REQUIRED` / Code Assist eligibility | `licenseBlockedUntil` per family (12 h bench) | Excluded for the family until the bench expires or limits are cleared. |
-| 403 verification challenge ("Verify your account to continue") | `verificationRequired` + 10 min cooldown | Excluded from selection while the flag is set; returns only after manual browser verification. |
+| 403 `TOS_VIOLATION` ("This service has been disabled in this account for violation of Terms of Service") | `tosBlockedAt` + `tosBlockReason`, account set `enabled=false` | Hard-stop: the turn fails immediately with no rotation unless `rotate_on_risk_signal` is true. Permanently excluded; no auto-recovery; the response points at the appeal flow (`https://antigravity.google.com/appeal`). |
+| 403 `SUBSCRIPTION_REQUIRED` / Code Assist eligibility | `licenseBlockedUntil` per family (12 h bench) | Benched for the family until the bench expires or limits are cleared. Benches cap at 3 accounts per turn (`MAX_LICENSE_BENCH_ACCOUNTS`); once the cap is hit the turn fails with a synthetic quota-exhausted error and no eligible account remains. |
+| 403 verification challenge ("Verify your account to continue") | `verificationRequired` + 10 min cooldown | Excluded from selection while the flag is set. The `verify` probe is diagnostic only: it reports whether the browser challenge is complete but does NOT clear the flag or re-enable the account. Re-enabling requires `confirm: true` after completing the browser challenge. |
 | 429 / 403 quota exhaustion | `rateLimitResetTimes` per quota key | Rotated with backoff; returns automatically at reset. |
 
 Bench lifetimes are manual-only: `clearLimits` (accounts RPC) releases the
-markers, and for TOS disables the response message points at the appeal flow
+markers, and for TOS the response message points at the appeal flow
 (`https://antigravity.google.com/appeal`). When every eligible account is
 TOS-disabled the no-candidate path fails with the appeal remediation instead of
 cycling the pool.
+
+**Risk signals stop the turn.** With `rotate_on_risk_signal` false (default),
+the first TOS_VIOLATION or verification-required 403 ends the turn: the
+rejection reaches the SDK caller instead of rotating to another account. Set
+`rotate_on_risk_signal` to true to restore the legacy rotation behavior.
+
+**Conservative traffic defaults (2.2.0).** `request_jitter_max_ms` 0 -> 750,
+`max_requests_per_account_per_hour` 0 -> 30, `switch_on_first_rate_limit`
+true -> false, `free_tier_first` true -> false, `thinking_warmup` new/false,
+per-request attempt budget 120 -> 6, bare-429 cap 24 -> 3. The attempt budget
+and bare-429 cap are tunable via `OPENCODE_ANTIGRAVITY_MAX_ATTEMPTS` and
+`OPENCODE_ANTIGRAVITY_MAX_BARE_429S`.
 
 Enforcement events (`tos_block`, `verification_required`, `license_bench`) are
 appended to `~/.config/opencode/antigravity-logs/incidents-YYYY-MM.jsonl` by
@@ -351,7 +363,7 @@ In `plugin.ts` the account key is computed once per attempt, next to the
 `prepareAntigravityRequest` call:
 
 ```
-account.id?.trim() || sha256(account.refreshToken).slice(0, 16)
+account.id?.trim() || sha256(account.parts.refreshToken).slice(0, 16)
 ```
 
 The account id is preferred; the email is never used. When an account has no
