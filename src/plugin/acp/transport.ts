@@ -1,7 +1,9 @@
 import type {
+  AcpInitializeInfo,
   AcpPermissionOption,
   AcpServerRequest,
   AcpTurnResult,
+  AcpUpdate,
 } from "./types"
 import { AcpConnection, type AcpConnectionOptions } from "./connection"
 import type { SpawnAcpProcess } from "./connection"
@@ -13,6 +15,28 @@ import {
   mapPermissionOptions,
 } from "./dialect"
 import type { GeminiContent } from "./session-map"
+
+/**
+ * Extract the notice-relevant text from a session/update notification:
+ * agent_message_chunk content text, or a string `notice` field. Undefined
+ * when the update carries neither. Shared by live turns and prefix replay so
+ * both paths classify account notices identically (spec 6.3).
+ */
+function noticeTextFromUpdate(update: AcpUpdate): string | undefined {
+  const kind = String(update.update["sessionUpdate"] ?? "")
+  if (kind === "agent_message_chunk") {
+    const content = update.update["content"]
+    if (content && typeof content === "object") {
+      const text = (content as { text?: unknown }).text
+      if (typeof text === "string") return text
+    }
+    return undefined
+  }
+  if (typeof update.update["notice"] === "string") {
+    return update.update["notice"] as string
+  }
+  return undefined
+}
 
 /**
  * Configuration for the ACP transport lazy singleton lifecycle.
@@ -31,8 +55,9 @@ export interface AcpTransportConfig {
  * Spawns the agy child process on first `ensureConnection`, memoizes the
  * connection across calls, arms an idle timer that closes the connection
  * when there is no activity, respawns on unexpected process exit, and
- * persists account flags across respawns. Turn execution (prompt/turn
- * methods) is implemented in a later task; this task owns the lifecycle only.
+ * persists account flags across respawns. Turn execution (`fetch`) runs the
+ * session plan through the connection and synthesizes Gemini SSE responses;
+ * account notices are classified by the dialect on every text chunk.
  *
  * Idle accounting: after `ensureConnection` resolves a timer of `idleMs`
  * arms. Any connection activity (a pending request, an active prompt, an
@@ -171,15 +196,11 @@ export class AcpTransport {
     const wasRespawned = this.connectionJustRespawned
     this.connectionJustRespawned = false
 
-    let systemPromptShape: "session-new-param" | "prompt-param" | "unsupported" | undefined
     if (systemInstruction !== undefined) {
       const cached = this.systemPromptAppendCache.get(conn)
-      if (cached !== null && cached !== undefined) {
-        systemPromptShape = cached.shape
-      } else {
+      if (cached === null || cached === undefined) {
         const validation = await validateSystemPromptAppend(conn)
         this.systemPromptAppendCache.set(conn, validation)
-        systemPromptShape = validation.shape
         if (!validation.supported) {
           console.warn(
             "ACP: systemPrompt.append not supported by agy; degrading to no-append for this turn",
@@ -193,43 +214,62 @@ export class AcpTransport {
 
     let sessionId: string
     let newDeltaModelId = ""
-    if (plan.kind === "forkAndContinue") {
-      const forked = await conn.forkSession(plan.forkFrom, this.cwd)
-      sessionId = forked.sessionId
-      this.sessionMap.commitFresh(
-        key,
-        forked.sessionId,
-        forked.models.currentModelId,
-        contents,
-      )
-    } else if (plan.kind === "replayFresh") {
-      const info = await conn.newSession(this.cwd)
-      sessionId = info.sessionId
-      if (plan.prefixBlocks.length > 0) {
-        await conn.prompt(info.sessionId, plan.prefixBlocks, () => {
-          // replay prefix: consume updates without emitting to the client
-        })
-      }
-      this.sessionMap.commitFresh(
-        key,
-        info.sessionId,
-        info.models.currentModelId,
-        contents,
-      )
-    } else {
-      const mapped = this.sessionMap.get(key)
-      if (mapped) {
-        if (wasRespawned) {
-          const info = await conn.loadSession(mapped.agySessionId, this.cwd)
-          sessionId = info.sessionId
-        } else {
-          sessionId = mapped.agySessionId
-        }
-      } else {
+    try {
+      if (plan.kind === "forkAndContinue") {
+        const forked = await conn.forkSession(plan.forkFrom, this.cwd)
+        sessionId = forked.sessionId
+        this.sessionMap.commitFresh(
+          key,
+          forked.sessionId,
+          forked.models.currentModelId,
+          contents,
+        )
+      } else if (plan.kind === "replayFresh") {
         const info = await conn.newSession(this.cwd)
         sessionId = info.sessionId
-        newDeltaModelId = info.models.currentModelId
+        if (plan.prefixBlocks.length > 0) {
+          let replayNotice: string | null = null
+          await conn.prompt(info.sessionId, plan.prefixBlocks, (update) => {
+            // replay prefix: consume updates without emitting to the client,
+            // but still classify account notices (spec 6.3)
+            if (replayNotice !== null) return
+            const noticeText = noticeTextFromUpdate(update)
+            if (noticeText === undefined) return
+            const notice = classifyNoticeText(noticeText)
+            if (notice.kind !== "none" && notice.kind !== "security_warning") {
+              replayNotice =
+                notice.kind === "tos_disabled" && notice.appealUrl
+                  ? `${notice.message} ${notice.appealUrl}`
+                  : notice.message
+            }
+          })
+          if (replayNotice !== null) {
+            throw new Error(replayNotice)
+          }
+        }
+        this.sessionMap.commitFresh(
+          key,
+          info.sessionId,
+          info.models.currentModelId,
+          contents,
+        )
+      } else {
+        const mapped = this.sessionMap.get(key)
+        if (mapped) {
+          if (wasRespawned) {
+            const info = await conn.loadSession(mapped.agySessionId, this.cwd)
+            sessionId = info.sessionId
+          } else {
+            sessionId = mapped.agySessionId
+          }
+        } else {
+          const info = await conn.newSession(this.cwd)
+          sessionId = info.sessionId
+          newDeltaModelId = info.models.currentModelId
+        }
       }
+    } catch (err) {
+      throw this.enrichTurnFailure(err)
     }
 
     const synthesizer = new SseSynthesizer({ modelId })
@@ -241,20 +281,7 @@ export class AcpTransport {
     try {
       result = await conn.prompt(sessionId, plan.promptBlocks, (update) => {
         if (failure !== null) return
-        const kind = String(update.update["sessionUpdate"] ?? "")
-        const noticeText =
-          kind === "agent_message_chunk"
-            ? (() => {
-                const content = update.update["content"]
-                if (content && typeof content === "object") {
-                  const text = (content as { text?: unknown }).text
-                  if (typeof text === "string") return text
-                }
-                return undefined
-              })()
-            : typeof update.update["notice"] === "string"
-              ? (update.update["notice"] as string)
-              : undefined
+        const noticeText = noticeTextFromUpdate(update)
         if (noticeText !== undefined) {
           const notice = classifyNoticeText(noticeText)
           if (notice.kind !== "none" && notice.kind !== "security_warning") {
@@ -275,6 +302,8 @@ export class AcpTransport {
         }
         synthesizer.onUpdate(update)
       })
+    } catch (err) {
+      throw this.enrichTurnFailure(err)
     } finally {
       this.endActivity()
     }
@@ -325,6 +354,28 @@ export class AcpTransport {
 
   forgetSession(key: string): void {
     this.sessionMap.delete(key)
+  }
+
+  /**
+   * Classify a turn-step failure (session establishment or prompt rejection)
+   * through the dialect, apply the account-state contract (spec 6.3), and
+   * return the error to rethrow. Identity signals invalidate the session map
+   * so no stale agy session survives an account boundary; tos/verification
+   * kinds persist their flags. No retry.
+   */
+  private enrichTurnFailure(err: unknown): Error {
+    const message = err instanceof Error ? err.message : String(err)
+    const notice = classifyNoticeText(message)
+    if (notice.kind === "tos_disabled") {
+      this.markFlagged("tosDisabled")
+      this.sessionMap.invalidateAll()
+    } else if (notice.kind === "verification_required") {
+      this.markFlagged("verificationRequired")
+    } else if (notice.kind === "auth_failure") {
+      this.sessionMap.invalidateAll()
+    }
+    const appeal = notice.kind === "tos_disabled" && notice.appealUrl ? ` ${notice.appealUrl}` : ""
+    return new Error(`${message}${appeal}`)
   }
 
   /**
@@ -412,10 +463,16 @@ export class AcpTransport {
 }
 
 export async function validateSystemPromptAppend(
-  conn: AcpConnection,
+  conn: { initialize: AcpInitializeInfo },
 ): Promise<{ supported: boolean; shape: "session-new-param" | "prompt-param" | "unsupported" }> {
-  // Probe the running agy for the systemPrompt.append capability. Try the
-  // documented candidates against the connection and return which it accepts.
-  // Unit tests fake both outcomes by mocking this function or the connection.
-  return { supported: false, shape: "unsupported" }
+  // The initialize capability `_meta.antigravity.systemPrompt.append` is the
+  // only non-polluting signal agy gives for append support (probe-verified on
+  // 1.5.29: initialize advertises it under agentCapabilities._meta). The exact
+  // attachment point stays a live-probe open item; "session-new-param" is the
+  // assumed shape. A billed prompt-based probe is deliberately avoided.
+  const caps = conn.initialize.agentCapabilities as {
+    _meta?: { antigravity?: { systemPrompt?: { append?: unknown } } }
+  }
+  const supported = caps._meta?.antigravity?.systemPrompt?.append === true
+  return { supported, shape: supported ? "session-new-param" : "unsupported" }
 }

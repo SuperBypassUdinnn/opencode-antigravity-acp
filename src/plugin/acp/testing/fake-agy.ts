@@ -13,6 +13,10 @@ interface FakeOpts {
   version?: string
   sessionCount?: number
   sendFsRequest?: boolean
+  /** When set, session/prompt rejects with this error message (after session/new succeeded). */
+  failPromptWith?: string
+  /** Emit the probe-exact TOS notice on the Nth session/prompt call (1-based). */
+  noticeOnPrompt?: number
 }
 
 type Json = Record<string, unknown>
@@ -36,6 +40,7 @@ export function createFakeAgy(
   let buffer = ""
   let closed = false
   let sessionsAccepted = 0
+  let promptCalls = 0
   let exitedResolve!: () => void
   const exited = new Promise<void>((resolve) => {
     exitedResolve = resolve
@@ -169,7 +174,7 @@ export function createFakeAgy(
           send({
             jsonrpc: "2.0",
             id,
-            error: { code: -32603, message: "authentication required: run agy login" },
+            error: { code: -32603, message: "not logged in: run agy login" },
           })
           break
         }
@@ -217,6 +222,28 @@ export function createFakeAgy(
         }
         if (scenario === "crash-mid-turn") {
           end()
+          break
+        }
+        if (opts.failPromptWith !== undefined) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: opts.failPromptWith },
+          })
+          break
+        }
+        promptCalls += 1
+        if (opts.noticeOnPrompt === promptCalls) {
+          notify(sessionId, "agent_message_chunk", {
+            content: {
+              type: "text",
+              text:
+                "This service has been disabled in this account for violation of Terms of Service. " +
+                "Please submit an appeal to continue using this product.\n\n" +
+                "Submit Appeal: https://antigravity.google.com/appeal",
+            },
+          })
+          reply(id as number | string, { stopReason: "end_turn" })
           break
         }
         if (scenario === "tos-notice") {

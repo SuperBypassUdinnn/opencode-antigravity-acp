@@ -3,7 +3,7 @@ import { AcpConnection } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport } from "./transport"
+import { AcpTransport, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 
 async function post(
@@ -380,8 +380,36 @@ describe("AcpTransport", () => {
       spawnProcess: () => createFakeAgy("auth-failure"),
     })
     await expect(post(transport, "gemini-4-neon-high", { contents: contents("hi") })).rejects.toThrow(
-      /authentication required/,
+      /not logged in/,
     )
+    await transport.dispose()
+  })
+
+  it("invalidates the mapped session when a prompt fails with an identity-signal error", async () => {
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const fakeOpts: { failPromptWith?: string; sessionCount?: number } = {
+      sessionCount: 2,
+    }
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("pong", fakeOpts),
+    })
+    // Turn 1 succeeds and commits the mapping.
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    expect(newSessionSpy.mock.calls.length).toBe(1)
+    // Turn 2's prompt fails with an auth failure (identity signal).
+    fakeOpts.failPromptWith = "not logged in: run agy login"
+    await expect(
+      post(transport, "gemini-4-neon-high", { contents: contents("u2") }),
+    ).rejects.toThrow(/not logged in/)
+    // The stale mapping must be invalidated: turn 3 establishes a fresh
+    // session instead of reusing or forking from the failed one.
+    fakeOpts.failPromptWith = undefined
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("u3") })
+    expect(res.status).toBe(200)
+    expect(newSessionSpy.mock.calls.length).toBe(2)
+    newSessionSpy.mockRestore()
     await transport.dispose()
   })
 
@@ -459,5 +487,56 @@ describe("AcpTransport", () => {
     )
     expect(transport.getFlags().tosDisabled).toBe(true)
     await transport.dispose()
+  })
+
+  it("classifies a TOS notice arriving during prefix replay (replayFresh)", async () => {
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      // Prompt call 3 is the replay-prefix prompt of turn 3: turns 1-2 build
+      // stored history [u1, u2]; turn 3 resends it identically, which plans
+      // replayFresh with prefix [u1] and prompt [u2].
+      spawnProcess: () => createFakeAgy("pong", { noticeOnPrompt: 3, sessionCount: 2 }),
+    })
+    const history = [
+      { role: "user", parts: [{ text: "u1" }] },
+      { role: "user", parts: [{ text: "u2" }] },
+    ]
+    await post(transport, "gemini-4-neon-high", { contents: [history[0]] })
+    await post(transport, "gemini-4-neon-high", { contents: history })
+    // Identical history -> replayFresh with a non-empty prefix.
+    await expect(post(transport, "gemini-4-neon-high", { contents: history })).rejects.toThrow(
+      /Terms of Service/,
+    )
+    expect(transport.getFlags().tosDisabled).toBe(true)
+    await transport.dispose()
+  })
+})
+
+describe("validateSystemPromptAppend", () => {
+  it("reports supported when the initialize capability advertises append", async () => {
+    const conn = {
+      initialize: {
+        protocolVersion: 1,
+        agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+        authMethods: [],
+      },
+    }
+    const result = await validateSystemPromptAppend(conn)
+    expect(result.supported).toBe(true)
+    expect(result.shape).toBe("session-new-param")
+  })
+
+  it("reports unsupported without the capability", async () => {
+    const conn = {
+      initialize: {
+        protocolVersion: 1,
+        agentCapabilities: {},
+        authMethods: [],
+      },
+    }
+    const result = await validateSystemPromptAppend(conn)
+    expect(result.supported).toBe(false)
+    expect(result.shape).toBe("unsupported")
   })
 })

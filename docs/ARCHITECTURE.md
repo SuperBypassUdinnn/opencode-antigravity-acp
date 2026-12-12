@@ -444,6 +444,8 @@ Location: `~/.config/opencode/antigravity.json`
 
 ### ACP Transport
 
+Turn failures are classified through the dialect on every path that can carry account notices: text chunks, prefix-replay updates, and rejections from session establishment or the prompt itself. Identity-signal notices (TOS disable, auth failure) invalidate the session map so no stale agy session survives an account boundary; TOS and verification notices persist their flags. The `systemPrompt.append` support probe reads the initialize capability `_meta.antigravity.systemPrompt.append` (the attachment point stays a live-probe open item).
+
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
 | `agy_path` | string | `"agy"` | The agy binary to spawn, resolved via PATH. Config file only, no environment variable override. |
