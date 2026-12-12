@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process"
 import type {
+  AcpContentBlock,
   AcpInitializeInfo,
+  AcpSessionInfo,
   AcpServerRequest,
+  AcpTurnResult,
   AcpUpdate,
 } from "./types"
 
@@ -50,6 +53,7 @@ export class AcpConnection {
   private closed = false
   private dead = false
   private nextId = 0
+  private readonly sessionSubscribers = new Map<string, Set<(update: AcpUpdate) => void>>()
 
   private constructor(opts: AcpConnectionOptions, proc: AcpProcess) {
     this.options = opts
@@ -184,6 +188,55 @@ export class AcpConnection {
     return this.process.exited()
   }
 
+  async newSession(cwd: string): Promise<AcpSessionInfo> {
+    const result = await this.request("session/new", { cwd, mcpServers: [] })
+    return result as AcpSessionInfo
+  }
+
+  async loadSession(
+    sessionId: string,
+    cwd: string,
+    onUpdate?: (update: AcpUpdate) => void,
+  ): Promise<AcpSessionInfo> {
+    const unsub = onUpdate ? this.subscribeUpdate(sessionId, onUpdate) : undefined
+    try {
+      const result = await this.request("session/load", {
+        sessionId,
+        cwd,
+        mcpServers: [],
+      })
+      return result as AcpSessionInfo
+    } finally {
+      unsub?.()
+    }
+  }
+
+  async forkSession(sessionId: string, cwd: string): Promise<AcpSessionInfo> {
+    const result = await this.request("session/fork", { sessionId, cwd })
+    return result as AcpSessionInfo
+  }
+
+  async prompt(
+    sessionId: string,
+    blocks: AcpContentBlock[],
+    onUpdate: (update: AcpUpdate) => void,
+  ): Promise<AcpTurnResult> {
+    // Subscribe before sending the request so notifications that arrive ahead
+    // of the response are routed to this call's onUpdate. Subscriptions are
+    // keyed by sessionId, so concurrent prompts for different sessions on the
+    // same connection never cross routes.
+    const unsub = this.subscribeUpdate(sessionId, onUpdate)
+    try {
+      const result = await this.request("session/prompt", {
+        sessionId,
+        prompt: blocks,
+      })
+      return result as AcpTurnResult
+    } finally {
+      unsub()
+    }
+  }
+
   private initializeStream(stdout: NodeJS.ReadableStream): void {
     let buffer = this.lineBuf
     stdout.on("data", (chunk: unknown) => {
@@ -282,8 +335,31 @@ export class AcpConnection {
     pending.resolve(message["result"])
   }
 
-  private emitUpdate(_update: AcpUpdate): void {
-    // session-keyed router; prompt subscribes in a later task.
+  private emitUpdate(update: AcpUpdate): void {
+    const cbs = this.sessionSubscribers.get(update.sessionId)
+    if (!cbs) {
+      return
+    }
+    // Snapshot so a subscriber that unsubscribes mid-turn cannot mutate the
+    // set we are iterating.
+    for (const cb of [...cbs]) {
+      cb(update)
+    }
+  }
+
+  subscribeUpdate(sessionId: string, cb: (update: AcpUpdate) => void): () => void {
+    let set = this.sessionSubscribers.get(sessionId)
+    if (!set) {
+      set = new Set()
+      this.sessionSubscribers.set(sessionId, set)
+    }
+    set.add(cb)
+    return () => {
+      set.delete(cb)
+      if (set.size === 0) {
+        this.sessionSubscribers.delete(sessionId)
+      }
+    }
   }
 }
 
