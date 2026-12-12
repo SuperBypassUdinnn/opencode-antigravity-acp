@@ -340,7 +340,11 @@ requests shows the per-account traffic distribution.
 ### Client Identity on the Wire
 
 The only identity sent to Google is the Hub User-Agent, resolved at call time
-from the live Hub update manifest (`plugin/version.ts`). The darwin/arm64
+from the live Hub update manifest (`plugin/version.ts`). The Hub version disk
+cache lives under the user config directory (`getConfigDir()`, override via
+`OPENCODE_CONFIG_DIR`); tests for it must isolate that override to a temp
+directory rather than relying on the developer machine's existing config
+directory. The darwin/arm64
 platform claim mirrors the only build channel the updater publishes
 (`latest-arm64-mac.yml`; linux/mac/generic channels return 404 as of
 2026-12-07). The earlier per-account device-fingerprint bookkeeping

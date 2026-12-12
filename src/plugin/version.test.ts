@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 /**
  * Regression tests for the version fallback mechanism.
@@ -13,26 +16,36 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
  * network-failure path correctly uses it.
  */
 
-// Reset module state between tests so versionLocked starts fresh
+// Reset module state between tests so versionLocked starts fresh, and
+// isolate the version cache from the real user config: getConfigDir()
+// resolves to ~/.config/opencode unless OPENCODE_CONFIG_DIR is set, and a
+// fresh CI runner does not have that directory (the cache write fails
+// silently, so disk-cache assertions would read null). Point the override
+// at a per-test temp directory that the cache write can actually create
+// files in.
+let configDirOverride: string | undefined
+const originalConfigDir = process.env.OPENCODE_CONFIG_DIR
+
 beforeEach(() => {
   vi.resetModules()
-  const { existsSync, unlinkSync } = require("node:fs")
-  const { join } = require("node:path")
-  const { homedir } = require("node:os")
-  const cachePath = join(homedir(), ".config/opencode/antigravity-version-cache.json")
-  if (existsSync(cachePath)) {
-    try { unlinkSync(cachePath) } catch {}
-  }
+  configDirOverride = mkdtempSync(join(tmpdir(), "agy-version-cache-test-"))
+  process.env.OPENCODE_CONFIG_DIR = configDirOverride
 })
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  const { existsSync, unlinkSync } = require("node:fs")
-  const { join } = require("node:path")
-  const { homedir } = require("node:os")
-  const cachePath = join(homedir(), ".config/opencode/antigravity-version-cache.json")
-  if (existsSync(cachePath)) {
-    try { unlinkSync(cachePath) } catch {}
+  if (originalConfigDir === undefined) {
+    delete process.env.OPENCODE_CONFIG_DIR
+  } else {
+    process.env.OPENCODE_CONFIG_DIR = originalConfigDir
+  }
+  if (configDirOverride !== undefined) {
+    try {
+      rmSync(configDirOverride, { recursive: true, force: true })
+    } catch {
+      // Non-critical cleanup
+    }
+    configDirOverride = undefined
   }
 })
 
