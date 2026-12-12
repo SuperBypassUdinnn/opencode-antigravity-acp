@@ -7,6 +7,17 @@ import { fileURLToPath } from "node:url"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const binary = process.env.OPENCODE_BIN ?? "opencode"
 const packagePath = resolve(process.argv[2] ?? root)
+// OpenCode's loader resolves a directory plugin path to the root index.ts
+// shim, which imports ./src/v2.ts — and src/ is not shipped in the package.
+// Loading the installed package by name instead requires node_modules
+// resolution from the project, which this fixture's layout cannot provide.
+// Bridge both: a tiny loader module re-exports the installed built entry by
+// absolute path, exactly what the exports map points real users at.
+const loaderPackage = join(tmpdir(), `antigravity-plugin-loader-${Date.now()}`)
+const distEntry = join(packagePath, "dist", "index.js")
+mkdirSync(loaderPackage, { recursive: true })
+writeFileSync(join(loaderPackage, "index.js"), `export * from ${JSON.stringify(distEntry)}\nexport { default } from ${JSON.stringify(distEntry)}\n`)
+writeFileSync(join(loaderPackage, "package.json"), JSON.stringify({ name: "antigravity-runtime-plugin-loader", type: "module", main: "index.js" }))
 const authMode = process.env.OPENCODE_V2_TEST_AUTH ?? "legacy"
 if (!["legacy", "pool", "v2"].includes(authMode)) throw new Error(`Unknown fixture auth mode: ${authMode}`)
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-v2-runtime-")))
@@ -45,7 +56,7 @@ writeFileSync(join(config, "antigravity.json"), JSON.stringify({ proactive_token
 // The fixture seeds V2's actual credential table inside the Bun CLI. Merely
 // writing V1 auth.json does not prove that the runtime imported a credential.
 writeFileSync(join(config, "opencode.json"), JSON.stringify({
-  plugins: [fixturePackage, packagePath],
+  plugins: [fixturePackage, loaderPackage],
   update: "disable",
   snapshots: false,
 }))
