@@ -5,6 +5,7 @@ import {
   getPluginSessionId,
   isGenerativeLanguageRequest,
   compactSystemInstruction,
+  toNativeWireSessionId,
   __testExports,
 } from "./request";
 import { registerCatalogThinkingModelIds } from "./transform";
@@ -1073,6 +1074,20 @@ it("removes x-api-key header", () => {
       const step1 = Number(bodyA1.requestId.split("/").pop());
       const step2 = Number(bodyA2.requestId.split("/").pop());
       expect(step2).toBe(step1 + 1);
+    });
+
+    it("native envelope: sessionId stays in signed int64 range [-2^63, -1] for any key", () => {
+      const resultA = toNativeWireSessionId("native-key-a");
+      const resultB = toNativeWireSessionId("native-key-b");
+
+      for (const result of [resultA, resultB]) {
+        expect(result.startsWith("-")).toBe(true);
+        const value = BigInt(result);
+        expect(value).toBeGreaterThanOrEqual(-(2n ** 63n));
+        expect(value).toBeLessThanOrEqual(-1n);
+      }
+
+      expect(resultA).not.toBe(resultB);
     });
 
     it("native envelope: default off keeps agent-<uuid> requestId and UUID sessionId", () => {

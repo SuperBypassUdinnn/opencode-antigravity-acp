@@ -748,18 +748,16 @@ function toUuidShape(digest: Buffer): string {
 
 /**
  * Derives a deterministic negative int64 wire session ID from the signature
- * session key: 15 bytes of sha256(key) read into a BigInt, the sign bit forced
- * (OR with 1n << 95n), returned as a negative decimal string. Stable for the
- * same key so a conversation plus account keeps a stable native sessionId.
+ * session key: the first 8 bytes of sha256(key) read as an unsigned 64-bit
+ * BigInt with bit 63 forced as the sign bit, then reinterpreted as signed
+ * two's complement, returned as a negative decimal string. Always in
+ * [-2^63, -1] and stable for the same key so a conversation plus account keeps
+ * a stable native sessionId.
  */
 export function toNativeWireSessionId(signatureSessionKey: string): string {
-  const digest = crypto.createHash("sha256").update(signatureSessionKey, "utf8").digest();
-  let value = 0n;
-  for (let i = 0; i < 15; i++) {
-    value = (value << 8n) + BigInt(digest[i]!);
-  }
-  value |= 1n << 95n;
-  return String(-value);
+  const hash = crypto.createHash("sha256").update(signatureSessionKey, "utf8").digest();
+  const value = BigInt("0x" + hash.subarray(0, 8).toString("hex")) | (1n << 63n);
+  return String(value - (1n << 64n));
 }
 
 /**
@@ -767,7 +765,7 @@ export function toNativeWireSessionId(signatureSessionKey: string): string {
  * `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>`.
  */
 export function buildNativeRequestId(
-  requestType: string,
+  requestType: "agent",
   clientInstanceId: string,
   trajectoryId: string,
   step: number,

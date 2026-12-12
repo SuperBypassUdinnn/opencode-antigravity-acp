@@ -198,7 +198,7 @@ Default `false`. When enabled, `compactSystemInstruction()` rebuilds `systemInst
 
 Default `false` (experimental). When enabled, the outbound envelope aligns with the native Antigravity client: `request.sessionId` becomes a deterministic negative int64 derived from `sha256(signatureSessionKey)` (`toNativeWireSessionId`), `requestId` becomes `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>` (`buildNativeRequestId`) with a per-conversation step counter, and Gemini tools are emitted one `functionDeclaration` per tool object instead of one aggregated object. `labels` is intentionally unset: native `model_enum` values are unknown internal placeholders, so emitting them would be guessing.
 
-**Limits common to all three surfaces:** tool `name`s are never rewritten, thought parts (`thought: true`, carrying `thoughtSignature`) are never mutated, and none of these surfaces changes auth, rotation, or enforcement behavior - including an existing `TOS_VIOLATION` account disable, which none of them fixes.
+**Limits common to all three surfaces:** tool `name`s are never rewritten, thought parts (`thought: true`, carrying `thoughtSignature`) are never mutated, and none of these surfaces changes auth, rotation, or enforcement behavior, including an existing `TOS_VIOLATION` account disable, which none of them fixes.
 
 The sanitizer walks the top-level payload and the nested `request` envelope, matching where Google's filter reads. It never logs or asserts real emails or tokens. Full config detail for all three surfaces is in Configuration.
 
