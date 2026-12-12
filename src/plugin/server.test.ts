@@ -46,13 +46,20 @@ describe("OAuth listener lifecycle", () => {
     expect((await done).searchParams.get("code")).toBe("LATE");
   });
 
-  it("a state mismatch keeps the listener waiting for the matching callback", async () => {
+  it("a state mismatch serves a recovery page with the callback URL and keeps waiting", async () => {
     const listener = await startOAuthListener({ expectedState: "s1" });
     listeners.push(listener);
     const done = listener.waitForCallback();
 
+    // The browser callback belongs to a different attempt: instead of a
+    // dead-end plain-text error, the page must carry the callback URL so the
+    // user can copy-paste it into the prompt waiting in the terminal.
     const mismatch = await fetchCallback(listener, "code=X&state=s2");
-    expect(await mismatch.text()).toMatch(/Invalid state/);
+    expect(mismatch.status).toBe(400);
+    const page = await mismatch.text();
+    expect(page).toContain("code=X");
+    expect(page).toContain("state=s2");
+    expect(page).toMatch(/paste/i);
 
     const matching = await fetchCallback(listener, "code=Y&state=s1");
     expect(matching.status).toBe(200);

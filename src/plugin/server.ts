@@ -35,6 +35,76 @@ export interface OAuthListener {
 const redirectUri = new URL(ANTIGRAVITY_REDIRECT_URI);
 const callbackPath = redirectUri.pathname || "/";
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) =>
+    ch === "&" ? "&amp;"
+    : ch === "<" ? "&lt;"
+    : ch === ">" ? "&gt;"
+    : ch === "\"" ? "&quot;"
+    : "&#39;"
+  );
+}
+
+/**
+ * Recovery page for a callback whose state does not match the attempt this
+ * listener is waiting for (e.g. a parallel connect in another window). Instead
+ * of a dead-end plain-text error, the page carries the callback URL so the
+ * user can copy-paste it into the prompt waiting in the terminal.
+ */
+function mismatchResponse(callbackUrl: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sign-in mismatch</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        background: #FAFAFA;
+        color: #1F2937;
+        padding: 1rem;
+      }
+      .card {
+        background: #FFFFFF;
+        border-radius: 16px;
+        padding: 2rem;
+        width: 100%;
+        max-width: 560px;
+        border: 1px solid #374151;
+        box-sizing: border-box;
+      }
+      h1 { font-size: 1.25rem; margin: 0 0 0.75rem; }
+      p { font-size: 0.95rem; line-height: 1.5; margin: 0.5rem 0; }
+      code {
+        display: block;
+        background: #F4F4F5;
+        border: 1px solid #D4D4D8;
+        border-radius: 8px;
+        padding: 0.75rem;
+        font-size: 0.8rem;
+        word-break: break-all;
+        white-space: pre-wrap;
+        user-select: all;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Sign-in mismatch</h1>
+      <p>This browser sign-in belongs to a different connect attempt than the one being waited for.</p>
+      <p>Copy the full address below and paste it into the prompt waiting in your terminal to finish this sign-in.</p>
+      <code>${escapeHtml(callbackUrl)}</code>
+    </div>
+  </body>
+</html>`;
+}
+
 /**
  * Detect if running in OrbStack Docker with --network host mode.
  * OrbStack's host networking only forwards ports bound to 127.0.0.1 to macOS.
@@ -322,8 +392,8 @@ const successResponse = `<!DOCTYPE html>
     }
 
     if (expectedState && url.searchParams.get("state") !== expectedState) {
-      response.writeHead(400, { "Content-Type": "text/plain" });
-      response.end("Invalid state parameter");
+      response.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+      response.end(mismatchResponse(url.toString()));
       return;
     }
 

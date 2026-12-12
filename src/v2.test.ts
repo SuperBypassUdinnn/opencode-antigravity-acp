@@ -37,6 +37,7 @@ const state = vi.hoisted(() => ({
   recovery: vi.fn(),
   updater: vi.fn(),
   closeListener: vi.fn(async () => undefined),
+  listenerError: undefined as Error | undefined,
   callback: undefined as URL | undefined,
   exchange: vi.fn(),
   connectionStatus: vi.fn(async (_input: Parameters<Plugin.Context["integration"]["connection"]["status"]>[0]) => undefined),
@@ -95,10 +96,13 @@ vi.mock("./antigravity/oauth.ts", () => ({
   exchangeAntigravity: state.exchange,
 }))
 vi.mock("./plugin/server.ts", () => ({
-  startOAuthListener: async () => ({
-    close: state.closeListener,
-    waitForCallback: async () => state.callback ?? new URL(`${ANTIGRAVITY_REDIRECT_URI}?state=expected-state&code=callback-code`),
-  }),
+  startOAuthListener: async () => {
+    if (state.listenerError) throw state.listenerError
+    return {
+      close: state.closeListener,
+      waitForCallback: async () => state.callback ?? new URL(`${ANTIGRAVITY_REDIRECT_URI}?state=expected-state&code=callback-code`),
+    }
+  },
 }))
 
 type OAuthMethod = Extract<IntegrationMethodRegistration, { refresh?: unknown }>
@@ -285,6 +289,7 @@ beforeEach(() => {
   resetSweepCacheForTests()
   state.storage = pool()
   state.callback = undefined
+  state.listenerError = undefined
   state.exchange.mockResolvedValue({ type: "success", refresh: "new-refresh|project", access: "new-access", expires: 12345, projectId: "project", email: "second@example.test" })
 })
 
@@ -579,6 +584,21 @@ describe("OpenCode V2 adapter", () => {
     if (automatic.mode !== "auto") throw new Error("Expected automatic OAuth")
     await expect(automatic.callback).resolves.toMatchObject({ type: "oauth", methodID: "antigravity" })
     expect(state.closeListener).toHaveBeenCalledOnce()
+  })
+
+  it("falls back to manual code mode when the callback port is already taken", async () => {
+    // Another OpenCode surface (a TUI window, or a stale listener) holds the
+    // redirect port: the connect must degrade to the paste-a-code prompt, not
+    // fail the whole account addition (2026-12-12 add-account report).
+    state.listenerError = new Error("Port 51121 is already in use.")
+    const adapter = await host()
+    const auth = await adapter.method.authorize({ manual: false })
+    if (auth.mode !== "code") throw new Error("Expected manual fallback OAuth")
+    expect(auth.url).toContain("state=expected-state")
+    expect(auth.instructions).toMatch(/full address|full callback URL/)
+    const result = await auth.callback("manual-code")
+    expect(result).toMatchObject({ type: "oauth", methodID: "antigravity" })
+    expect(state.exchange).toHaveBeenCalledWith("manual-code", "expected-state")
   })
 
   it("drains automatic OAuth listener startup and closes a listener acquired after disposal", async () => {

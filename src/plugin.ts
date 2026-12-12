@@ -4052,7 +4052,10 @@ export const createAntigravityPlugin = (providerId: string) => async (
                 "Complete sign-in in your browser. We'll automatically detect the redirect back to localhost.",
               method: "auto",
               callback: async (): Promise<AntigravityTokenExchangeResult> => {
-                const CALLBACK_TIMEOUT_MS = 30000;
+                // A real Google sign-in (profile pick, password, 2FA) routinely
+                // exceeds 30 seconds; align with the listener's own 5-minute
+                // timeout so the flow fails together with the port release.
+                const CALLBACK_TIMEOUT_MS = 5 * 60_000;
                 try {
                   const callbackPromise = listener.waitForCallback();
                   const timeoutPromise = new Promise<never>((_, reject) =>
@@ -4066,7 +4069,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     if (err instanceof Error && err.message === "CALLBACK_TIMEOUT") {
                       return {
                         type: "failed",
-                        error: "Callback timeout - please use CLI with --no-browser flag for manual input",
+                        error: "Callback timeout - no redirect arrived within 5 minutes; run the connect flow again",
                       };
                     }
                     throw err;

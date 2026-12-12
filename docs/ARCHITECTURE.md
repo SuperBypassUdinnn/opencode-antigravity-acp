@@ -325,6 +325,17 @@ tracked sockets so the port releases deterministically - together these
 prevent an abandoned login from turning into a zombie that answers later
 callbacks with "Invalid state parameter".
 
+The same degradation covers every OAuth surface. The V2 credential
+authorize() (src/v2.ts, native connect) falls back to the manual code prompt
+when the redirect port is already held by another OpenCode surface instead of
+failing the account addition, and its instructions tell the user to paste a
+full error-page address. A state-mismatched callback is served a recovery
+page (src/plugin/server.ts mismatchResponse) that displays the callback URL
+for copy-paste rather than a plain-text dead end. The /connect auto flow
+(src/plugin.ts) waits up to 5 minutes for the redirect - aligned with the
+listener's own timeout - so a real sign-in (profile pick, password, 2FA) does
+not race a 30-second cutoff.
+
 ---
 
 ## Configuration

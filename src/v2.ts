@@ -593,7 +593,21 @@ export const AntigravityV2Plugin = Plugin.define({
               if (answer.manual !== false) {
                 return { url: auth.url, instructions: "Open this URL, then paste the authorization code or full callback URL.", mode: "code", callback: complete }
               }
-              const listener = await startOAuthListener({ expectedState: state })
+              // Auto mode: capture the callback on the redirect port. When the
+              // port is already taken (a listener in another OpenCode window,
+              // or one left waiting), degrade to the manual code prompt instead
+              // of failing the whole account addition (2026-12-12 report).
+              let listener: OAuthListener
+              try {
+                listener = await startOAuthListener({ expectedState: state })
+              } catch {
+                return {
+                  url: auth.url,
+                  instructions: "Open this URL, then paste the authorization code or full callback URL. If the browser lands on an error page after sign-in, copy its full address and paste that.",
+                  mode: "code",
+                  callback: complete,
+                }
+              }
               listeners.add(listener)
               const callback = listener.waitForCallback()
                 .then((url) => complete(url.toString()))

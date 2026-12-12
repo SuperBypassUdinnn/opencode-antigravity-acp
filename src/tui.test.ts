@@ -124,7 +124,11 @@ describe("Antigravity native menu", () => {
 
     expect(startOAuthListenerMock).toHaveBeenCalled()
     expect(openBrowserMock).not.toHaveBeenCalled()
-    expect(promptMock).toHaveBeenCalled()
+    expect(promptMock).toHaveBeenCalledWith(expect.objectContaining({
+      // The port is held by another surface: the prompt must tell the user the
+      // browser may land on an error page whose full address can be pasted.
+      description: expect.stringContaining("full address"),
+    }))
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({ attemptID: "attempt", code: "PASTED_CODE" }))
   })
 

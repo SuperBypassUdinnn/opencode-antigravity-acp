@@ -62,7 +62,10 @@ export const AntigravityTuiPlugin = {
           }
         }
         if (!code) {
-          const manual = await ctx.ui.dialog.prompt({ title: "Connect Google (Antigravity)", description: `${attempt.instructions}\n\n${attempt.url}` })
+          const manual = await ctx.ui.dialog.prompt({
+            title: "Connect Google (Antigravity)",
+            description: `${attempt.instructions}\n\n${attempt.url}\n\nIf the browser lands on an error page after sign-in (port busy or state mismatch), copy its full address and paste it here.`,
+          })
           code = manual?.trim() || undefined
         }
         if (!code) return
