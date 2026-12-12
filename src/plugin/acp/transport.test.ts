@@ -77,6 +77,28 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
+  it("memoizes in-flight spawn: concurrent ensureConnection calls spawn one process", async () => {
+    let spawnCount = 0
+    const opts = spawnOpts({
+      spawnProcess: () => {
+        spawnCount += 1
+        return createFakeAgy("catalog")
+      },
+    })
+    const transport = new AcpTransport({
+      config: { ...opts, idleMs: 5000, permissionFallback: "deny" },
+      cwd: opts.cwd,
+      spawnProcess: opts.spawnProcess,
+    })
+    const p1 = transport.ensureConnection()
+    const p2 = transport.ensureConnection()
+    const [c1, c2] = await Promise.all([p1, p2])
+    expect(c1).toBe(c2)
+    expect(spawnCount).toBe(1)
+    expect(transport.isAlive()).toBe(true)
+    await transport.dispose()
+  })
+
   it("shuts down idle after idleMs with no activity", async () => {
     let spawnCount = 0
     const opts = spawnOpts({
@@ -168,14 +190,18 @@ describe("AcpTransport", () => {
       },
     })
     const transport = new AcpTransport({
-      config: { ...opts, idleMs: 5000, permissionFallback: "deny" },
+      config: { ...opts, idleMs: 50, permissionFallback: "deny" },
       cwd: opts.cwd,
       spawnProcess: opts.spawnProcess,
     })
-    await transport.ensureConnection()
+    const connection = await transport.ensureConnection()
     transport.markFlagged("tosDisabled")
     expect(transport.getFlags().tosDisabled).toBe(true)
-    await transport.dispose()
+    vi.advanceTimersByTime(50)
+    expect(transport.isAlive()).toBe(false)
+    const c2 = await transport.ensureConnection()
+    expect(c2).not.toBe(connection)
+    expect(spawnCount).toBe(2)
     expect(transport.getFlags().tosDisabled).toBe(true)
     await transport.dispose()
   })

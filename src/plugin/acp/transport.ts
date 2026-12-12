@@ -40,6 +40,7 @@ export class AcpTransport {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
   private activityCount = 0
+  private spawnPromise: Promise<AcpConnection> | null = null
   private approvalHandler: ((
     title: string,
     options: AcpPermissionOption[],
@@ -66,7 +67,11 @@ export class AcpTransport {
     if (this.connection !== null && this.connection.isAlive()) {
       return Promise.resolve(this.connection)
     }
-    return this.spawnConnection()
+    if (this.spawnPromise !== null) {
+      return this.spawnPromise
+    }
+    this.spawnPromise = this.spawnConnection()
+    return this.spawnPromise
   }
 
   isAlive(): boolean {
@@ -113,6 +118,7 @@ export class AcpTransport {
   async dispose(): Promise<void> {
     this.disposed = true
     this.clearIdleTimer()
+    this.spawnPromise = null
     if (this.connection !== null) {
       await this.connection.close().catch(() => {})
       this.connection = null
@@ -156,10 +162,19 @@ export class AcpTransport {
       onServerRequest: undefined,
     }
     return AcpConnection.spawn(opts).then((connection) => {
+      this.spawnPromise = null
+      if (this.disposed) {
+        void connection.close()
+        this.connection = null
+        throw new Error("transport disposed")
+      }
       this.connection = connection
       this.activityCount = 0
       this.armIdleTimer()
       return connection
+    }).catch((err) => {
+      this.spawnPromise = null
+      throw err
     })
   }
 }
