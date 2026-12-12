@@ -18,6 +18,7 @@ import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 
 import { AntigravityV2Plugin } from "./v2.ts"
+import { AcpTransport } from "./plugin/acp/transport.ts"
 import { AntigravityAccountsRpc } from "./plugin/account-rpc.ts"
 import { accountID, accountPoolIdentity } from "./plugin/account-management.ts"
 import { AccountManager } from "./plugin/accounts.ts"
@@ -104,6 +105,27 @@ vi.mock("./plugin/server.ts", () => ({
     }
   },
 }))
+vi.mock("./plugin/acp/transport.ts", () => ({
+  AcpTransport: vi.fn().mockImplementation(function (_opts: {
+    config: { agyPath: string; minVersion: string; sandbox: boolean; idleMs: number; permissionFallback: "deny" | "allow" }
+    cwd: string
+    spawnProcess?: unknown
+  }) {
+    return {
+      fetch: vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+        return new Response(
+          `data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ACP synthetic" }] }, finishReason: "STOP" }] } })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }),
+      ensureConnection: vi.fn(async () => ({})),
+      getFlags: vi.fn(() => ({ tosDisabled: false, verificationRequired: false })),
+      setApprovalHandler: vi.fn(),
+      forgetSession: vi.fn(),
+      dispose: vi.fn(async () => undefined),
+    }
+  }),
+}))
 
 type OAuthMethod = Extract<IntegrationMethodRegistration, { refresh?: unknown }>
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
@@ -145,7 +167,7 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
   const events = new EventEmitter<{ event: [V2Event] }>()
   if (options.catalog) storage.set("model-catalog", { version: 4, identity: accountPoolIdentity(state.storage?.accounts ?? []), updatedAt: Date.now(), models: options.catalog, accounts: options.catalogAccounts ?? {} })
   let method: OAuthMethod | undefined
-  let sdkHook: ((event: AISDKHooks["sdk"]) => Promise<void> | void) | undefined
+  const sdkHooks = new Map<string, (event: AISDKHooks["sdk"]) => Promise<void> | void>()
   let modelTransform: ((editor: ModelEditor) => void) | undefined
   let tool: ToolInfo | undefined
   let accountHandlers: RpcHandlers<typeof AntigravityAccountsRpc> | undefined
@@ -172,7 +194,9 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
     models: { update: updateModel, remove: (_provider: string, id: string) => { models.delete(id) } },
   } as unknown as ProviderEditor
   const modelEditor = {
-    list: () => [...models.values()],
+    list: (providerID?: string) => providerID
+      ? [...models.values()].filter(m => String(m.providerID) === providerID)
+      : [...models.values()],
     update: updateModel,
   } as unknown as ModelEditor
   const ctx = {
@@ -217,9 +241,9 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
       },
     },
     aisdk: {
-      hook: async (_name: string, callback: typeof sdkHook, scope: { providerID: string }) => {
-        expect(scope).toEqual({ providerID: "google" })
-        sdkHook = callback
+      hook: async (_name: string, callback: (event: AISDKHooks["sdk"]) => Promise<void> | void, scope: { providerID: string }) => {
+        expect(scope.providerID).toMatch(/^(google|antigravity-acp)$/)
+        sdkHooks.set(scope.providerID, callback)
         return registration()
       },
     },
@@ -232,11 +256,13 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
   } as unknown as Plugin.Context
   const cleanup = await AntigravityV2Plugin.setup(ctx)
   if (cleanup) cleanups.push(cleanup)
-  if (!method || !sdkHook || !tool || !cleanup) throw new Error("Missing V2 registrations")
-  const hook = sdkHook
+  if (!method || !sdkHooks.has("google") || !tool || !cleanup) throw new Error("Missing V2 registrations")
+  const hook = sdkHooks.get("google")!
+  const acpHook = sdkHooks.get("antigravity-acp")
   return {
     models, provider, method, tool, cleanup, disposals, accountHandlers, storage, ctx,
     emit: (event: V2Event) => events.emit("event", event),
+    acpHook,
     setCredential: (next: Credential.Value, id?: string) => { value = next; connectionID = id },
     disconnect: () => { connected = false },
     async sdk(id = "antigravity-gemini-3-flash", settings: Record<string, unknown> = {}) {
@@ -662,7 +688,7 @@ describe("OpenCode V2 adapter", () => {
     expect(state.storage!.accounts[state.storage!.activeIndex]?.refreshToken).toBe("second")
     await adapter.cleanup()
     expect(state.queueStop).toHaveBeenCalledTimes(2)
-    expect(adapter.disposals).toHaveLength(6)
+    expect(adapter.disposals).toHaveLength(9)
     for (const dispose of adapter.disposals) expect(dispose).toHaveBeenCalledOnce()
     await expect(stream(sdk)).rejects.toThrow("disposed")
     expect(state.recovery).not.toHaveBeenCalled()
@@ -2463,5 +2489,55 @@ describe("cloudcode-pa quota polling closure", () => {
     await vi.waitFor(() => expect(cacheUpdate).toHaveBeenCalled())
     await adapter.cleanup()
     expect(network.mock.calls.some(([input]) => String(input).endsWith(":retrieveUserQuota"))).toBe(false)
+  })
+})
+
+describe("ACP transport registration", () => {
+  it("registers antigravity-acp provider with static catalog models", async () => {
+    const adapter = await host()
+    const neon = adapter.models.get("gemini-4-neon-high")
+    expect(neon?.name).toBe("Gemini 4 Neon (High)")
+    expect(neon?.enabled).toBe(true)
+    const sonnet = adapter.models.get("claude-sonnet-5-5-high")
+    expect(sonnet?.name).toBe("Claude Sonnet 5.5 (High)")
+    expect(sonnet?.enabled).toBe(true)
+    // Carbon has no xhigh tier
+    expect(adapter.models.has("gemini-4-carbon-xhigh")).toBe(false)
+  })
+
+  it("routes ACP SDK requests through the transport fetch", async () => {
+    const { AcpTransport } = await import("./plugin/acp/transport.ts")
+    const adapter = await host()
+    const transportInstance = vi.mocked(AcpTransport).mock.results[0]?.value
+    expect(transportInstance).toBeDefined()
+    const { acpHook } = adapter
+    expect(acpHook).toBeDefined()
+
+    const model = adapter.models.get("gemini-4-neon-high")!
+    const event = {
+      model,
+      package: "antigravity-acp",
+      options: {},
+      sdk: undefined,
+    } as unknown as { sdk?: { fetch?: Fetch }; model: Model.Info; package: string; options: Record<string, unknown> }
+
+    await (acpHook as (event: unknown) => Promise<void>)(event as unknown)
+    expect(event.sdk).toBeDefined()
+  })
+
+  it("consults transport flags during model registration", async () => {
+    const { AcpTransport } = await import("./plugin/acp/transport.ts")
+    await host()
+    const transportInstance = vi.mocked(AcpTransport).mock.results[0]?.value
+    expect(transportInstance).toBeDefined()
+    expect(vi.mocked(transportInstance.getFlags)).toHaveBeenCalled()
+  })
+
+  it("does not wire a permission handler; relies on acp_permission_fallback", async () => {
+    const { AcpTransport } = await import("./plugin/acp/transport.ts")
+    await host()
+    const transportInstance = vi.mocked(AcpTransport).mock.results[0]?.value
+    expect(transportInstance).toBeDefined()
+    expect(vi.mocked(transportInstance.setApprovalHandler)).not.toHaveBeenCalled()
   })
 })

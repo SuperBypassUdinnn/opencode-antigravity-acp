@@ -1,10 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
+import { z } from "zod"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plugin"
 
 import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.ts"
+import { AcpTransport } from "./plugin/acp/transport.ts"
+import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
 import { ANTIGRAVITY_REDIRECT_URI } from "./constants.ts"
 import { createAntigravityPlugin } from "./plugin.ts"
 import { accessTokenExpired, formatRefreshParts, parseRefreshParts } from "./plugin/auth.ts"
@@ -37,6 +40,14 @@ const API_KEY_SENTINEL = "antigravity-oauth"
 const ownsModel = (id: string) => id.startsWith("antigravity-")
 type Registration = { dispose(): Promise<void> }
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+
+const ACP_PROVIDER_ID = "antigravity-acp"
+const ACP_API_KEY = "antigravity-acp-oauth"
+const ACP_DUMMY_BASE_URL = "https://antigravity-acp.invalid/v1beta"
+const ACP_MODEL_CATALOG_KEY = "acp-model-catalog"
+const ownsAcpModel = (id: string) => id.startsWith("gemini-4-") || id.startsWith("gemini-pro-orchestrator") || id.startsWith("claude-opus-5-5") || id.startsWith("claude-sonnet-5-5")
+const AcpModelInfoSchema = z.object({ modelId: z.string(), name: z.string() })
+const AcpCatalogCacheSchema = z.object({ version: z.number(), updatedAt: z.number(), models: z.array(AcpModelInfoSchema) })
 
 function mergeBody(base: Record<string, unknown>, overlay: Record<string, unknown>): Record<string, unknown> {
   const result = { ...base }
@@ -162,6 +173,20 @@ export const AntigravityV2Plugin = Plugin.define({
     const saved = await loadManagedAccounts()
     let hasSavedAccounts = saved?.accounts.some((account) => account.enabled !== false && !!account.refreshToken)
     const log = createLogger("v2")
+    const acpConfig = loadConfig(ctx.location.directory)
+    const acpTransport = new AcpTransport({
+      config: {
+        agyPath: acpConfig.agy_path,
+        minVersion: acpConfig.acp_min_version,
+        sandbox: acpConfig.acp_sandbox,
+        idleMs: acpConfig.acp_idle_ms,
+        permissionFallback: acpConfig.acp_permission_fallback,
+      },
+      cwd: ctx.location.directory,
+    })
+    const acpCachedResult = AcpCatalogCacheSchema.safeParse(await ctx.storage.get(ACP_MODEL_CATALOG_KEY))
+    const acpCached = acpCachedResult.success ? acpCachedResult.data?.models : undefined
+    const acpModels = mergeCatalog(acpCached, undefined)
     const cachedResult = ModelCatalogCacheSchema.safeParse(await ctx.storage.get("model-catalog"))
     const cached = cachedResult.success ? cachedResult.data : undefined
     const validCache = cached?.identity === accountPoolIdentity(saved?.accounts ?? []) && cached.models
@@ -545,6 +570,7 @@ export const AntigravityV2Plugin = Plugin.define({
         await Promise.allSettled([...catalogWrites])
         await Promise.allSettled(registrations.reverse().map((registration) => registration.dispose()))
         await transport.dispose?.()
+        await acpTransport.dispose?.()
         loader = undefined
       })
       return cleaning
@@ -710,6 +736,38 @@ export const AntigravityV2Plugin = Plugin.define({
         }
       }))
 
+      registrations.push(await ctx.provider.transform((editor) => {
+        if (!editor.get(ACP_PROVIDER_ID)) {
+          editor.add({
+            info: { ...Provider.Info.empty(Provider.ID.make(ACP_PROVIDER_ID)), name: "Antigravity ACP" },
+            models: [],
+          })
+        }
+        const acpProviderID = Provider.ID.make(ACP_PROVIDER_ID)
+        const acpFlags = acpTransport.getFlags()
+        const acpDisabled = acpFlags.tosDisabled || acpFlags.verificationRequired
+        for (const modelInfo of acpModels) {
+          const id = String(Model.ID.make(modelInfo.modelId))
+          editor.models.update(ACP_PROVIDER_ID, id, (model) => {
+            Object.assign(model, structuredClone(Model.Info.default(acpProviderID, Model.ID.make(modelInfo.modelId))), {
+              name: modelInfo.name,
+              enabled: !acpDisabled,
+            })
+          })
+        }
+      }))
+
+      registrations.push(await ctx.model.transform((editor) => {
+        for (const model of editor.list(ACP_PROVIDER_ID)) {
+          const id = String(model.id)
+          const acpFlags = acpTransport.getFlags()
+          const acpDisabled = acpFlags.tosDisabled || acpFlags.verificationRequired
+          editor.update(ACP_PROVIDER_ID, id, (target) => {
+            target.enabled = !acpDisabled
+          })
+        }
+      }))
+
       registrations.push(await ctx.model.transform((editor) => {
         for (const model of editor.list(PROVIDER_ID)) {
           const id = String(model.id)
@@ -750,6 +808,15 @@ export const AntigravityV2Plugin = Plugin.define({
           baseURL: event.options.baseURL ?? "https://generativelanguage.googleapis.com/v1beta",
         })
       }, { providerID: PROVIDER_ID }))
+
+      registrations.push(await ctx.aisdk.hook("sdk", async (event) => {
+        event.sdk = createGoogleGenerativeAI({
+          ...event.options,
+          fetch: (input, init) => acpTransport.fetch(input, init),
+          apiKey: ACP_API_KEY,
+          baseURL: ACP_DUMMY_BASE_URL,
+        })
+      }, { providerID: ACP_PROVIDER_ID }))
 
       registrations.push(await ctx.tool.transform((editor) => {
         editor.add({
@@ -806,6 +873,25 @@ export const AntigravityV2Plugin = Plugin.define({
         void refreshModels({ force: !validCache }).catch(error => log.warn("Model discovery unavailable; using cached or fallback models", { error: String(error) }))
       }
       void refreshAntigravityVersion().catch(error => log.warn("Version refresh unavailable; using fallback version", { error: String(error) }))
+      // Session disposal: forget agy-side state when an OpenCode session is deleted.
+      void (async () => {
+        for await (const event of ctx.event.subscribe({ signal: lifetime.signal })) {
+          if (event.type === "session.archived" && typeof event.data?.sessionID === "string") {
+            acpTransport.forgetSession(event.data.sessionID)
+          }
+        }
+      })().catch(() => undefined)
+      // Refresh the ACP catalog after a successful transport spawn so the next
+      // registration picks up discovered models instead of the static fallback.
+      void (async () => {
+        try {
+          const conn = await acpTransport.ensureConnection()
+          const info = await conn.newSession(ctx.location.directory)
+          await ctx.storage.set(ACP_MODEL_CATALOG_KEY, JSON.parse(JSON.stringify({ version: 1, updatedAt: Date.now(), models: info.models.availableModels })))
+        } catch {
+          // Static catalog is the fallback when agy is unavailable.
+        }
+      })()
       return cleanup
     } catch (error) {
       await cleanup()
