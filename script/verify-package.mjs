@@ -50,7 +50,9 @@ try {
   symlinkSync(realpathSync(join(root, "node_modules")), join(stage, "node_modules"), "dir")
   console.log(run("npm", ["run", "build"], stage).trim())
 
-  const [packed] = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", temporary], stage))
+  // npm >= 11 returns an object keyed by package name; npm 10 returns an array.
+  const packOutput = JSON.parse(run("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", temporary], stage))
+  const packed = Array.isArray(packOutput) ? packOutput[0] : Object.values(packOutput)[0]
   const files = new Set(packed.files.map((file) => file.path))
   for (const entry of ["index.js", "tui.js", "dist/src/tui.js", "dist/index.js", "dist/index.d.ts"]) {
     assert(files.has(entry), `npm archive is missing ${entry}`)
@@ -60,7 +62,10 @@ try {
 
   writeFileSync(join(consumer, "package.json"), JSON.stringify({ name: "antigravity-package-consumer", private: true, type: "module" }))
   const nodeTypesVersion = require("@types/node/package.json").version
-  console.log(run("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", join(temporary, packed.filename), `@types/node@${nodeTypesVersion}`], consumer).trim())
+  // @ai-sdk/provider's declarations import JSONSchema7 from the untyped
+  // "json-schema" package; the consumer check compiles with skipLibCheck
+  // disabled, so the sandbox needs its type stubs.
+  console.log(run("npm", ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", join(temporary, packed.filename), `@types/node@${nodeTypesVersion}`, "@types/json-schema"], consumer).trim())
   const installed = join(consumer, "node_modules", packed.name)
   const manifest = JSON.parse(readFileSync(join(installed, "package.json"), "utf8"))
   assert(!manifest.peerDependencies?.typescript, "Published plugin must not require consumers to install TypeScript")
