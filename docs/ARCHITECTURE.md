@@ -446,9 +446,9 @@ Location: `~/.config/opencode/antigravity.json`
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
-| `agy_path` | string | `"agy"` | Path segment under the Antigravity hub where the ACP transport is mounted. Config file only, no environment variable override. |
-| `acp_min_version` | string | `"1.5.22"` | Minimum Antigravity protocol version the ACP transport client may speak. Config file only, no environment variable override. |
-| `acp_sandbox` | boolean | `false` | Run the ACP transport in sandbox mode (no real model calls). Config file only, no environment variable override. |
+| `agy_path` | string | `"agy"` | The agy binary to spawn, resolved via PATH. Config file only, no environment variable override. |
+| `acp_min_version` | string | `"1.5.22"` | Minimum agy CLI version; the transport refuses to spawn below it (version gate at spawn). Config file only, no environment variable override. |
+| `acp_sandbox` | boolean | `false` | When true, the transport runs the agy child process with the `--sandbox` flag (terminal restrictions). It does not disable model calls. Config file only, no environment variable override. |
 | `acp_idle_ms` | positive integer | `600000` | Idle timeout in milliseconds before the ACP transport session is closed. Config file only, no environment variable override. |
 | `acp_permission_fallback` | `"deny" \| "allow"` | `"deny"` | Default permission decision when the ACP transport cannot determine the user's intent. Config file only, no environment variable override. |
 
