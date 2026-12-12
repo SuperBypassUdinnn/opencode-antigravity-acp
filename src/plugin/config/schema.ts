@@ -76,6 +76,19 @@ export const AntigravityConfigSchema = z.object({
    * @default false
    */
   quiet_mode: z.boolean().default(false),
+
+  /**
+   * When a Google 403 carries a Terms of Service disable or an account
+   * verification requirement, rotation to the next account is what turned
+   * rejections into repeated enforcement signals against real accounts
+   * (2026-12-07 incident). When false (default) the turn stops immediately:
+   * the rejection reaches the SDK caller and no further account is attempted.
+   * When true, the legacy behavior is restored and the loop rotates to another
+   * account on these signals.
+   * Env override: none (config file only)
+   * @default false
+   */
+  rotate_on_risk_signal: z.boolean().default(false),
   
   /**
    * Control which sessions show toast notifications.
@@ -490,6 +503,7 @@ export type SignatureCacheConfig = z.infer<typeof SignatureCacheConfigSchema>;
  */
 export const DEFAULT_CONFIG: AntigravityConfig = {
   quiet_mode: false,
+  rotate_on_risk_signal: false,
   toast_scope: 'root_only',
   debug: false,
   debug_tui: false,

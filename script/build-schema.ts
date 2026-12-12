@@ -19,6 +19,8 @@ delete rawSchema.required;
 const optionDescriptions: Record<string, string> = {
   quiet_mode:
     "Suppress most toast notifications (rate limit, account switching). Recovery toasts always shown.",
+  rotate_on_risk_signal:
+    "When true, restores the legacy behavior of rotating to other accounts after a Terms of Service or account-verification 403. Default false stops the turn immediately and surfaces the rejection to the caller.",
   debug:
     "Enable debug logging to file.",
   log_dir:

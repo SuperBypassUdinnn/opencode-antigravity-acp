@@ -216,7 +216,7 @@ export async function registerAccountManagement(
       if (action === "unpark") return { message: wasParked ? "Account unparked; it returns to rotation." : "Account was not parked." }
       return { message: action === "select" ? "Account selected" : action === "delete" ? "Account deleted" : action === "enable" ? "Account enabled" : "Account disabled" }
     },
-    async verify({ id }) {
+    async verify({ id, confirm }) {
       await beforeWrite()
       const storage = await readAccounts()
       const targets = (storage?.accounts ?? []).filter(account =>
@@ -232,11 +232,11 @@ export async function registerAccountManagement(
         const poolIndex = (storage?.accounts ?? []).findIndex(item => accountID(item) === accountID(account))
         const probe = await verifyAccountAccess(account, client, "google")
         const ok = probe.status === "ok"
-        if (ok) {
+        if (ok && confirm === true) {
           await updateAccounts(latest => {
             const current = latest.accounts.find(item => accountID(item) === accountID(account))
             if (!current) return
-            // Probe passed: the browser challenge worked. Clear the flag,
+            // Probe passed and the user confirmed: clear the flag,
             // re-enable, and lift the park flag set for the same reason.
             const wasVerificationRequired = current.verificationRequired === true
             current.verificationRequired = false
@@ -249,7 +249,8 @@ export async function registerAccountManagement(
               delete current.parkedReason
             }
           })
-        } else if (probe.verifyUrl) {
+        }
+        if (!ok && probe.verifyUrl) {
           // Keep the store's verification URL fresh: each blocked probe
           // carries Google's CURRENT challenge link, and the one captured at
           // flag time may already be expired.
@@ -271,7 +272,9 @@ export async function registerAccountManagement(
           email: account.email ?? "unknown",
           ok,
           message: ok
-            ? "Probe passed; flag cleared and account re-enabled."
+            ? confirm === true
+              ? "Probe passed; flag cleared and account re-enabled."
+              : "Probe passed; awaiting confirm."
             : `${probe.message}${probe.verifyUrl ? ` — verification URL: ${probe.verifyUrl}` : ""}`,
           ...(probe.verifyUrl ? { verifyUrl: probe.verifyUrl } : {}),
         })
@@ -282,6 +285,7 @@ export async function registerAccountManagement(
         `Verification probe: ${okCount}/${targets.length} passed.`,
         ...accounts.map(a => `- ${a.email}: ${a.ok ? "OK" : "BLOCKED"} - ${a.message}`),
         okCount < targets.length ? "Blocked accounts still need the browser challenge (see the verification queue) before re-running." : "",
+        okCount > 0 && confirm !== true ? `Probe passed for ${okCount} account(s). Complete the browser challenge, then run Verify with confirm to re-enable.` : "",
       ].filter(Boolean).join("\n")
       await afterWrite()
       return { report, accounts }

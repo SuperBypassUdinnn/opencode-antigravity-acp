@@ -237,16 +237,19 @@ park state: the two are separate decisions. The accounts `list` payload omits
 undefined values. The TUI account menu (src/tui.ts) exposes the same workflow:
 a Park/Unpark toggle with an optional reason prompt (empty = server-derived),
 "Use this account" disabled while parked, and a `[parked]` marker in the pool
-list. The TUI menu also carries **Verify (probe + lift flag)** (menu value
+list. The TUI menu also carries **Verify (probe only)** (menu value
 `verify-flag`, distinct from the quotas item's `verify` - sharing the value
 once routed the probe selection into the quotas dialog): it runs the
 `verify` RPC, whose probe (refresh token + 1-token generate) reports whether
-the browser challenge is complete; a passing probe clears the verification
-flag, re-enables the account, and lifts a verification-related park in one
-step, while a blocked probe returns Google's message and verification URL.
+the browser challenge is complete. A passing probe is diagnostic only - it
+does NOT clear the flag or re-enable the account. A second menu item,
+**Confirm verified (lift flag)** (menu value `confirm-verified`), re-runs the
+`verify` RPC with `confirm: true` to clear the verification flag, re-enable the
+account, and lift a verification-related park. A blocked probe returns Google's
+message and verification URL without mutating state.
 A blocked probe also refreshes the account's stored `verificationUrl` with
 Google's current challenge link (the one captured at flag time expires), so
-the verification queue stays actionable. The pool list menu adds **Verify all
+the verification queue stays actionable. The pool list menu adds **Probe all
 flagged accounts** (the same RPC without
 an id), showing the per-account probe report in a dialog. Incident entries
 for verification probes log the real pool index, not the target-list

@@ -107,3 +107,25 @@ describe("weekly_soft_quota_threshold_percent config", () => {
     expect(weeklySoft?.description?.length ?? 0).toBeGreaterThan(0);
   });
 });
+
+describe("rotate_on_risk_signal config", () => {
+  it("defaults rotate_on_risk_signal to false so TOS/verification 403s stop the turn", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("rotate_on_risk_signal", false);
+  });
+
+  it("documents rotate_on_risk_signal in the JSON schema", () => {
+    const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+    const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+      properties?: Record<string, { type?: string; default?: unknown; description?: string }>;
+    };
+
+    const rotateOnRisk = schema.properties?.rotate_on_risk_signal;
+    expect(rotateOnRisk).toBeDefined();
+    expect(rotateOnRisk).toMatchObject({
+      type: "boolean",
+      default: false,
+    });
+    expect(typeof rotateOnRisk?.description).toBe("string");
+    expect(rotateOnRisk?.description?.length ?? 0).toBeGreaterThan(0);
+  });
+});

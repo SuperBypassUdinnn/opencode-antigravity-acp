@@ -2250,6 +2250,148 @@ describe("code assist eligibility bench", () => {
   })
 })
 
+describe("risk circuit breaker", () => {
+  function tosBody() {
+    return Response.json(
+      {
+        error: {
+          code: 403,
+          message:
+            "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.",
+          status: "PERMISSION_DENIED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "TOS_VIOLATION",
+              metadata: {},
+            },
+          ],
+        },
+        appeal_url: "https://antigravity.google.com/appeal",
+      },
+      { status: 403 },
+    )
+  }
+
+  function verificationBody() {
+    return Response.json(
+      {
+        error: {
+          code: 403,
+          message: "To continue, verify your account at https://accounts.google.com/verify",
+          status: "PERMISSION_DENIED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "VALIDATION_REQUIRED",
+            },
+          ],
+        },
+      },
+      { status: 403 },
+    )
+  }
+
+  function secondAccount() {
+    state.storage!.accounts.push({
+      ...pool().accounts[0]!,
+      email: "second@example.test",
+      refreshToken: "second",
+    })
+  }
+
+  it("fails the turn on the first TOS_VIOLATION instead of rotating", async () => {
+    secondAccount()
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        return tosBody()
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    await expect(stream(sdk)).rejects.toThrow(/Terms of Service|appeal/i)
+    expect(streamCalls).toBe(1)
+    await vi.waitFor(() => expect(state.storage!.accounts[0]!.tosBlockedAt).toBeDefined(), { timeout: 5000, interval: 100 })
+  })
+
+  it("persists the TOS bench before failing the turn", async () => {
+    secondAccount()
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        return tosBody()
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    await expect(stream(sdk)).rejects.toThrow(/Terms of Service|appeal/i)
+    await vi.waitFor(() => {
+      expect(state.storage!.accounts[0]!.enabled).toBe(false)
+      expect(state.storage!.accounts[0]!.tosBlockReason).toBe("TOS_VIOLATION")
+    }, { timeout: 5000, interval: 100 })
+  })
+
+  it("still rotates on TOS when rotate_on_risk_signal is true", async () => {
+    state.configOverrides = { rotate_on_risk_signal: true }
+    secondAccount()
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        if (streamCalls === 1) return tosBody()
+        return new Response(
+          `data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] } })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    const parts = await stream(sdk)
+    expect(streamCalls).toBe(2)
+    expect(parts).toContainEqual(expect.objectContaining({ type: "text-delta" }))
+  })
+
+  it("fails the turn on VALIDATION_REQUIRED instead of rotating", async () => {
+    secondAccount()
+    let streamCalls = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({ access_token: "fresh", expires_in: 3600 })
+      }
+      if (url.includes("GenerateContent")) {
+        streamCalls += 1
+        return verificationBody()
+      }
+      return Response.json({ models: {} })
+    })
+    const adapter = await host({ connection: false })
+    const { sdk } = await adapter.sdk()
+    await expect(stream(sdk)).rejects.toThrow(/verify your account/i)
+    expect(streamCalls).toBe(1)
+    await vi.waitFor(() => expect(state.storage!.accounts[0]!.verificationRequired).toBe(true), { timeout: 5000, interval: 100 })
+  })
+})
+
 describe("cloudcode-pa quota polling closure", () => {
   it("never queries cloudcode-pa retrieveUserQuota during discovery", async () => {
     const network = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {

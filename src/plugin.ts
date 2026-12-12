@@ -613,6 +613,19 @@ async function promptOpenVerificationUrl(): Promise<boolean> {
   return answer === "" || answer === "y" || answer === "yes";
 }
 
+async function promptConfirmYN(message: string): Promise<boolean> {
+  if (!process.stdout.isTTY) return false;
+  const { createInterface } = await import("node:readline/promises");
+  const { stdin, stdout } = await import("node:process");
+  const rl = createInterface({ input: stdin, output: stdout });
+  try {
+    const answer = (await rl.question(message)).trim().toLowerCase();
+    return answer === "y" || answer === "yes";
+  } finally {
+    rl.close();
+  }
+}
+
 type VerificationStoredAccount = {
   enabled?: boolean;
   verificationRequired?: boolean;
@@ -1377,6 +1390,24 @@ function requestBare429Limit(): number {
  */
 class TerminalRequestError extends Error {}
 
+/**
+ * A risk signal (Terms of Service disable or account verification required)
+ * that must stop the turn: rotating to another account after these 403s is
+ * what turned rejections into repeated enforcement signals against real
+ * accounts. The attempt catch re-throws it so the SDK caller sees the
+ * rejection instead of a silent rotation burst. Gated by
+ * `config.rotate_on_risk_signal` (default false).
+ */
+class TerminalRiskError extends Error {
+  constructor(
+    readonly kind: "tos" | "verification-required",
+    message: string,
+  ) {
+    super(message);
+    this.name = "TerminalRiskError";
+  }
+}
+
 function requestAttemptLimit(): number {
   const raw = process.env.OPENCODE_ANTIGRAVITY_MAX_ATTEMPTS;
   if (!raw) {
@@ -1883,7 +1914,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
           // selection time instead of paying for another attempt.
           const licenseBenchedAccounts = new Set<number>();
           const LICENSE_BENCH_MS = 12 * 60 * 60 * 1000;
-          const MAX_LICENSE_BENCH_ACCOUNTS = 8;
+          const MAX_LICENSE_BENCH_ACCOUNTS = 3;
           const abortSignal = init?.signal ?? undefined;
 
           const forbiddenError = (accountCount: number): Error | undefined => {
@@ -2769,9 +2800,15 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     pushDebug(`verification-required: disabled account ${account.index}`);
                     getHealthTracker().recordFailure(account.index);
 
-                    lastFailure = createFailureContext(response);
-                    shouldSwitchAccount = true;
-                    break;
+                    if (config.rotate_on_risk_signal) {
+                      lastFailure = createFailureContext(response);
+                      shouldSwitchAccount = true;
+                      break;
+                    }
+                    throw new TerminalRiskError(
+                      "verification-required",
+                      `${label}: ${verificationReason}${extracted.verifyUrl ? ` Verify at ${extracted.verifyUrl}` : ""}. Complete the browser challenge, then run the account Verify action with confirm.`,
+                    );
                   }
 
                   // Google reports exhausted quota as 403 RESOURCE_EXHAUSTED, so
@@ -2909,9 +2946,15 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     pushDebug(`tos-bench: idx=${account.index} reason=${tosReason} appeal=${appealUrl}`);
                     getHealthTracker().recordFailure(account.index);
 
-                    lastFailure = createFailureContext(response);
-                    shouldSwitchAccount = true;
-                    break;
+                    if (config.rotate_on_risk_signal) {
+                      lastFailure = createFailureContext(response);
+                      shouldSwitchAccount = true;
+                      break;
+                    }
+                    throw new TerminalRiskError(
+                      "tos",
+                      `${label}: disabled by Google for a Terms of Service violation. Appeal: ${appealUrl}`,
+                    );
                   }
 
                   // Any other 403 keeps its provider wording so the session does
@@ -3107,7 +3150,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                 // below: 2026-11-15 showed the bare-429 cap throwing at 25 and
                 // the catch rotating on anyway, so the request ran to attempt
                 // 121 before the attempt budget stopped it.
-                if (error instanceof TerminalRequestError || error instanceof EmptyResponseError) {
+                if (error instanceof TerminalRiskError || error instanceof TerminalRequestError || error instanceof EmptyResponseError) {
                   throw error;
                 }
 
@@ -3563,6 +3606,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
                     let blockedCount = 0;
                     let errorCount = 0;
                     let storageUpdated = false;
+                    const verifiedAccounts: Array<{ account: typeof existingStorage.accounts[number]; index: number; label: string }> = [];
 
                     const blockedResults: Array<{ label: string; message: string; verifyUrl?: string }> = [];
 
@@ -3575,12 +3619,10 @@ export const createAntigravityPlugin = (providerId: string) => async (
 
                       const verification = await verifyAccountAccess(account, client, providerId);
                       if (verification.status === "ok") {
-                        const { changed, wasVerificationRequired } = clearStoredAccountVerificationRequired(account, true);
-                        if (changed) {
-                          storageUpdated = true;
-                        }
-                        activeAccountManager?.clearAccountVerificationRequired(i, wasVerificationRequired);
+                        // Probe is diagnostic only: never re-enable here.
+                        // Re-enabling requires explicit human confirmation below.
                         okCount += 1;
+                        verifiedAccounts.push({ account, index: i, label });
                         console.log("ok");
                         continue;
                       }
@@ -3609,6 +3651,23 @@ export const createAntigravityPlugin = (providerId: string) => async (
 
                       errorCount += 1;
                       console.log(`error (${verification.message})`);
+                    }
+
+                    if (verifiedAccounts.length > 0) {
+                      let reenable = false;
+                      if (process.stdout.isTTY) {
+                        reenable = await promptConfirmYN(`Re-enable ${verifiedAccounts.length} verified account(s) now? [y/N]: `);
+                      }
+                      if (reenable) {
+                        for (const { account, index, label } of verifiedAccounts) {
+                          const { changed, wasVerificationRequired } = clearStoredAccountVerificationRequired(account, true);
+                          if (changed) storageUpdated = true;
+                          activeAccountManager?.clearAccountVerificationRequired(index, wasVerificationRequired);
+                          console.log(`✓ ${label} is ready for requests and has been re-enabled.\n`);
+                        }
+                      } else {
+                        console.log(`\n${verifiedAccounts.length} verified account(s) await confirmation. Run verify again with confirm to re-enable.\n`);
+                      }
                     }
 
                     if (storageUpdated) {
@@ -3658,16 +3717,25 @@ export const createAntigravityPlugin = (providerId: string) => async (
                   const verification = await verifyAccountAccess(account, client, providerId);
 
                   if (verification.status === "ok") {
-                    const { changed, wasVerificationRequired } = clearStoredAccountVerificationRequired(account, true);
-                    if (changed) {
-                      await saveAccounts(existingStorage);
+                    // Probe is diagnostic only: never re-enable here.
+                    // Re-enabling requires explicit human confirmation below.
+                    let reenabled = false;
+                    if (process.stdout.isTTY) {
+                      reenabled = await promptConfirmYN(`Re-enable ${label} now? [y/N]: `);
                     }
-                    activeAccountManager?.clearAccountVerificationRequired(verifyAccountIndex, wasVerificationRequired);
-
-                    if (wasVerificationRequired) {
-                      console.log(`✓ ${label} is ready for requests and has been re-enabled.\n`);
+                    if (reenabled) {
+                      const { changed, wasVerificationRequired } = clearStoredAccountVerificationRequired(account, true);
+                      if (changed) {
+                        await saveAccounts(existingStorage);
+                      }
+                      activeAccountManager?.clearAccountVerificationRequired(verifyAccountIndex, wasVerificationRequired);
+                      if (wasVerificationRequired) {
+                        console.log(`✓ ${label} is ready for requests and has been re-enabled.\n`);
+                      } else {
+                        console.log(`✓ ${label} is ready for requests.\n`);
+                      }
                     } else {
-                      console.log(`✓ ${label} is ready for requests.\n`);
+                      console.log(`\n${label} passed the probe. Confirm to re-enable it.\n`);
                     }
                     continue;
                   }

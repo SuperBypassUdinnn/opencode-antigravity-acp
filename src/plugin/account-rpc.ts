@@ -30,7 +30,7 @@ export const AntigravityAccountsRpc = Rpc.define({
       output: z.object({ message: z.string(), cleared: z.number() }),
     },
     verify: {
-      input: z.object({ id: z.string().optional() }),
+      input: z.object({ id: z.string().optional(), confirm: z.boolean().optional() }),
       output: z.object({
         report: z.string(),
         accounts: z.array(z.object({
