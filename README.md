@@ -45,6 +45,30 @@ opencode run --model=google/antigravity-claude-sonnet-5-5#high "Hello"
 
 Models are discovered from your enabled accounts and cached for an hour. Availability depends on your Google plan. Select an `antigravity-*` model for Google OAuth. Native Google API-key models are hidden while Antigravity OAuth is selected and return when you switch to an API-key connection.
 
+### Antigravity via official CLI (ACP)
+
+A second, opt-in transport runs model requests through Google's official Antigravity CLI (`agy`) over the Agent Client Protocol (ACP). The plugin performs zero requests to Google endpoints on this path; the only client Google observes is `agy` with its own OAuth login.
+
+Install `agy` (https://antigravity.google/docs/getting-started), then sign in:
+
+```sh
+agy login
+```
+
+Select `antigravity-acp/*` models in the model picker, for example `antigravity-acp/gemini-4-neon-high`. Catalog ids match agy's model ids, so thinking level is already encoded in the id and no variant mapping is needed.
+
+Five config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
+
+| Key | Type | Default | Purpose |
+|-----|------|---------|---------|
+| `agy_path` | string | `"agy"` | The agy binary to spawn, resolved via PATH. |
+| `acp_min_version` | string | `"1.5.22"` | Minimum agy CLI version; below it the transport refuses to spawn with an upgrade message. |
+| `acp_sandbox` | boolean | `false` | Runs the child with `--sandbox` when true (terminal restrictions; model calls are not disabled). |
+| `acp_idle_ms` | positive integer | `600000` | Idle timeout in milliseconds before the singleton `agy acp` child is shut down. |
+| `acp_permission_fallback` | `"deny" | "allow"` | `"deny"` | Default permission decision when the transport cannot determine user intent; `allow` is an opt-in escape hatch. |
+
+Manual account switching: switching is performed by the user at the agy level (`agy login` / `agy logout`, or per-account `--gemini-dir` homes). Keep N small (2-5 accounts). Keep the paid account outside the free-account cycle, in a separate home. Do not automate switching: the plugin never switches accounts, and after a manual switch the transport rebuilds session state so nothing stale crosses the account boundary.
+
 Inside OpenCode, open **`/antigravity`** (or **`/ag`**) to:
 
 - See logged-in accounts and the current selection.

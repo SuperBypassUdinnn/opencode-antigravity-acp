@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.4.0] - 2026-12-12
+
+### Added
+
+- New ACP transport `antigravity-acp` that delegates the entire Google client identity to the official `agy` CLI over the Agent Client Protocol: the plugin performs zero requests to Google endpoints, and agy's own login (`agy login`) is the credential. Account risk on the agy side (TOS disable, verification challenge, quota exhaustion) is still possible and is surfaced as failed turns with persisted flags; this is a design property of the transport boundary, not a safety guarantee.
+- Five config keys: `agy_path` (default `"agy"`), `acp_min_version` (default `"1.5.22"`), `acp_sandbox` (default `false`), `acp_idle_ms` (default `600000`), `acp_permission_fallback` (default `"deny"`).
+
+### Non-goals (v1)
+
+- No multi-account rotation or automated account switching; switching is manual at the agy level.
+- No managed runtime download of `agy`; the user installs it on PATH.
+- No in-plugin login relay (`agy acp --login` orchestration); the user signs in with `agy login` in a terminal.
+
+### Permission fallback
+
+- `acp_permission_fallback` defaults to `deny`: tool permission requests from agy are denied by default until the user sets `allow`. No approval handler is wired in v1.
+
 ## [2.3.0] - 2026-12-12
 
 ### Added
