@@ -41,6 +41,19 @@ Settings that affect how the model thinks and responds.
 
 > **Note:** The `web_search` config options are deprecated. Google Search is now implemented as a dedicated `google_search` tool that the model can call explicitly.
 
+## Payload Shaping
+
+Settings that change the shape of the request payload sent to Antigravity.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `sanitize_payload_scope` | `"all"` | Scope of competing-client fingerprint sanitization: `"system"` covers `systemInstruction` text only; `"all"` also covers tool descriptions and contents text. Tool names and thinking parts are never mutated. |
+| `compact_system_prompt` | `false` | Rebuilds `systemInstruction` as the preserved Antigravity identity plus a truncated instruction block ending with a `[... truncated ...]` marker. Opt-in because it changes what the model reads. |
+| `compact_system_prompt_chars` | `8000` | Maximum characters of the truncated instruction block, cut at the last newline (range 1000-100000). Only applies when `compact_system_prompt` is true. |
+| `native_envelope` | `false` | Aligns `requestId`/`sessionId`/tool shape with the native Antigravity client (`agent/<id>/<ts>/<trajectory>/<step>` request id, negative int64 session id, one `functionDeclaration` per tool). Experimental; opt-in because it changes the wire envelope. `labels` is omitted because native `model_enum` values are unknown internal placeholders. |
+
+All three are config-file only, with no environment variable override.
+
 ### About `keep_thinking`
 
 When `true`, Claude's thinking blocks are preserved in conversation history:

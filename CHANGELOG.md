@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.0] - 2026-12-12
+
+### Added
+
+- `sanitize_payload_scope` scope extension (default `all`): competing-client fingerprint sanitization now also runs over tool descriptions and contents text; tool names and thinking parts are never rewritten.
+- Optional compact system prompt (`compact_system_prompt`, default `false`): rebuilds `systemInstruction` as the preserved Antigravity identity plus a truncated instruction block ending with a `[... truncated ...]` marker; size controlled by `compact_system_prompt_chars` (default 8000).
+- Optional native-shaped envelope (`native_envelope`, default `false`, experimental): native `requestId` (`agent/<id>/<ts>/<trajectory>/<step>`), negative int64 `sessionId`, and one `functionDeclaration` per tool object; `labels` omitted because native `model_enum` values are unknown internal placeholders.
+
+### Known limitations
+
+- None of these surfaces fix an existing `TOS_VIOLATION` account disable.
+
 ## [2.2.0] - 2026-12-12
 
 ### Added

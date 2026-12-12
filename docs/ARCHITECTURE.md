@@ -190,7 +190,17 @@ Google's Antigravity filter rejects requests whose prose carries fingerprints of
 - **Scope `system`** (function-level default): Sanitize `systemInstruction` text only. This is the legacy, narrow behavior; callers that do not pass a scope keep it.
 - **Scope `all`** (config default `sanitize_payload_scope: "all"`): Also sanitize `systemInstruction[].parts[].text`, `tools[].functionDeclarations[].description`, and `contents[].parts[].text`. Tool `name`s are never touched, and thinking parts (`thought: true`, which carry `thoughtSignature`) are never mutated anywhere, including `systemInstruction` parts.
 
-The sanitizer walks the top-level payload and the nested `request` envelope, matching where Google's filter reads. It never logs or asserts real emails or tokens.
+### Compact System Prompt (`compact_system_prompt`)
+
+Default `false`. When enabled, `compactSystemInstruction()` rebuilds `systemInstruction.parts` as `[identity, truncatedRest]`: the Antigravity identity block is preserved verbatim, and the remaining instruction text is truncated at the last newline to `compact_system_prompt_chars` (default 8000, range 1000-100000) with an explicit `[... truncated ...]` marker. Opt-in because it changes what the model reads; the identity is never truncated.
+
+### Native-Shaped Envelope (`native_envelope`)
+
+Default `false` (experimental). When enabled, the outbound envelope aligns with the native Antigravity client: `request.sessionId` becomes a deterministic negative int64 derived from `sha256(signatureSessionKey)` (`toNativeWireSessionId`), `requestId` becomes `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>` (`buildNativeRequestId`) with a per-conversation step counter, and Gemini tools are emitted one `functionDeclaration` per tool object instead of one aggregated object. `labels` is intentionally unset: native `model_enum` values are unknown internal placeholders, so emitting them would be guessing.
+
+**Limits common to all three surfaces:** tool `name`s are never rewritten, thought parts (`thought: true`, carrying `thoughtSignature`) are never mutated, and none of these surfaces changes auth, rotation, or enforcement behavior - including an existing `TOS_VIOLATION` account disable, which none of them fixes.
+
+The sanitizer walks the top-level payload and the nested `request` envelope, matching where Google's filter reads. It never logs or asserts real emails or tokens. Full config detail for all three surfaces is in Configuration.
 
 ---
 

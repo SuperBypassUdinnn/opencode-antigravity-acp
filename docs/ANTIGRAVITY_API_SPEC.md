@@ -122,6 +122,12 @@ Suffixes in advertised backend IDs are preserved.
 }
 ```
 
+### Envelope Notes
+
+Default envelope: `requestId` is `agent-{unique_id}`, `sessionId` is the platform-generated session id, and tools are aggregated into one `functionDeclarations` object per tool. `labels` is not set.
+
+Optional native shape (`native_envelope: true`, experimental): `requestId` becomes `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>` with a per-conversation step counter, `sessionId` becomes a deterministic negative int64 derived from `sha256(signatureSessionKey)`, and each Gemini tool is emitted as one `functionDeclaration` per tool object instead of one aggregated object. `labels` remains unset because native `model_enum` values are unknown internal placeholders.
+
 ### Contents Array (REQUIRED)
 
 **⚠️ IMPORTANT: Must use Gemini-style format. Anthropic-style `messages` array is NOT supported.**
