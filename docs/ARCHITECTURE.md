@@ -496,6 +496,21 @@ The ACP transport core lives under `src/plugin/acp/`. `types.ts` defines the wir
 
 The `acp-model-catalog` storage key is distinct from the existing `model-catalog` key used by the Google OAuth provider.
 
+#### Measuring the ACP process footprint
+
+`scripts/measure-acp-processes.mjs` captures the ACP process baseline by walking `/proc`: it reports the number of `agy acp` processes, the number of descendants of those processes, and the PSS (proportional set size) plus process count of the `opencode serve` tree. It is Node built-ins only, reads nothing from the plugin, and always exits 0 (a measurement, not a gate).
+
+```bash
+node scripts/measure-acp-processes.mjs
+node scripts/measure-acp-processes.mjs --json
+```
+
+- `agy acp processes`: count of `agy acp` children (agy binary with an `acp` argument). At rest this is typically 0; during an ACP request it rises to one per active antigravity-acp location, each dragging in its MCP server tree.
+- `descendants of agy acp processes`: transitive descendant count of those `agy acp` roots (MCP servers and their children).
+- `opencode serve tree PSS` / `opencode serve tree process count`: summed PSS and total process count of the `opencode serve` root and all its descendants, in MB. At rest this measures OpenCode's baseline footprint; comparing against a loaded ACP turn quantifies the child-process cost the hardening targets.
+
+`--json` emits the same fields as a JSON object so two runs can be diffed.
+
 ---
 
 ## Key Functions Reference

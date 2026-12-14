@@ -141,7 +141,7 @@ The only identity on the wire is the Hub User-Agent (`antigravity/hub/<version> 
 
 ## Helper Scripts
 
-- `scripts/measure-acp-processes.mjs` — Measures the ACP process footprint: the number of `agy acp` processes, their descendants, and the PSS of the `opencode serve` process tree. Reads `/proc` only (Node built-ins, no new dependencies). Run `node scripts/measure-acp-processes.mjs [--json]`; exits 0 always (measurement, not a gate).
+- `scripts/measure-acp-processes.mjs` — Measures the ACP process footprint: the number of `agy acp` processes, their descendants, and the PSS of the `opencode serve` process tree. Reads `/proc` only (Node built-ins, no new dependencies). Run `node scripts/measure-acp-processes.mjs [--json]`; exits 0 always (measurement, not a gate). Field meanings and at-rest vs. loaded readings are documented in the "Measuring the ACP process footprint" recipe in `docs/ARCHITECTURE.md`.
 
 ## Documentation
 

@@ -1,6 +1,5 @@
-import { readdirSync } from "node:fs"
-import { readFileSync } from "node:fs"
 import { basename } from "node:path"
+import { readdirSync, readFileSync } from "node:fs"
 
 // Measure the ACP process footprint on this host.
 //
