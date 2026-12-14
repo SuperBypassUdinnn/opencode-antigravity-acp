@@ -2493,6 +2493,33 @@ describe("cloudcode-pa quota polling closure", () => {
 })
 
 describe("ACP transport registration", () => {
+  it("does not spawn agy during plugin setup", async () => {
+    const { AcpTransport } = await import("./plugin/acp/transport.ts")
+    const adapter = await host()
+    const transportInstance = vi.mocked(AcpTransport).mock.results.at(-1)?.value
+    expect(transportInstance).toBeDefined()
+    expect(vi.mocked(transportInstance.ensureConnection)).not.toHaveBeenCalled()
+    expect(adapter.models.has("gemini-4-neon-high")).toBe(true)
+  })
+
+  it("refreshes the ACP catalog on the first ACP model request, coalesced", async () => {
+    const { AcpTransport } = await import("./plugin/acp/transport.ts")
+    const adapter = await host()
+    const transportInstance = vi.mocked(AcpTransport).mock.results.at(-1)?.value
+    expect(vi.mocked(transportInstance.ensureConnection)).not.toHaveBeenCalled()
+    const model = adapter.models.get("gemini-4-neon-high")!
+    const event = {
+      model,
+      package: "antigravity-acp",
+      options: {},
+      sdk: undefined,
+    } as unknown as { sdk?: { fetch?: Fetch }; model: Model.Info; package: string; options: Record<string, unknown> }
+    const acpHook = adapter.acpHook as (input: unknown) => Promise<void>
+    await acpHook(event)
+    await acpHook(event)
+    expect(vi.mocked(transportInstance.ensureConnection)).toHaveBeenCalledTimes(1)
+  })
+
   it("registers antigravity-acp provider with static catalog models", async () => {
     const adapter = await host()
     const neon = adapter.models.get("gemini-4-neon-high")
