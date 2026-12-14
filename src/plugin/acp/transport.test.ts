@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { mkdtempSync, rmSync, accessSync, constants } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
 import { AcpConnection } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
@@ -32,6 +35,8 @@ function spawnOpts(overrides: {
   sandbox: boolean
   idleMs: number
   permissionFallback: "deny" | "allow"
+  mcpScope: "isolated" | "inherit" | "custom"
+  geminiDir: string
   spawnProcess: SpawnAcpProcess
 } {
   const scenario = overrides.scenario ?? "catalog"
@@ -42,6 +47,8 @@ function spawnOpts(overrides: {
     sandbox: false,
     idleMs: 50,
     permissionFallback: "deny",
+    mcpScope: "inherit",
+    geminiDir: "",
     spawnProcess: overrides.spawnProcess ?? (() => createFakeAgy(scenario)),
   }
 }
@@ -72,6 +79,76 @@ describe("AcpTransport", () => {
     expect(transport.isAlive()).toBe(false)
     await transport.dispose()
   })
+
+  describe("gemini scope", () => {
+    it("isolated passes --gemini-dir to an existing temp dir and removes it on dispose", async () => {
+      let capturedDir: string | undefined
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), mcpScope: "isolated", geminiDir: "" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: (opts) => {
+          capturedDir = opts.args[opts.args.indexOf("--gemini-dir") + 1]
+          return createFakeAgy("catalog")
+        },
+      })
+      await transport.ensureConnection()
+      expect(capturedDir !== undefined && fsExists(capturedDir)).toBe(true)
+      await transport.dispose()
+      expect(capturedDir !== undefined && !fsExists(capturedDir)).toBe(true)
+    })
+
+    it("inherit passes no --gemini-dir", async () => {
+      let capturedArgs: string[] | undefined
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), mcpScope: "inherit", geminiDir: "" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: (opts) => {
+          capturedArgs = opts.args
+          return createFakeAgy("catalog")
+        },
+      })
+      await transport.ensureConnection()
+      expect(capturedArgs).not.toContain("--gemini-dir")
+      await transport.dispose()
+    })
+
+    it("custom with an existing directory passes that exact path", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "agy-acp-custom-existing-XXXXXX"))
+      let capturedDir: string | undefined
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), mcpScope: "custom", geminiDir: dir },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: (opts) => {
+          capturedDir = opts.args[opts.args.indexOf("--gemini-dir") + 1]
+          return createFakeAgy("catalog")
+        },
+      })
+      await transport.ensureConnection()
+      expect(capturedDir).toBe(dir)
+      await transport.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    it("custom with a missing directory rejects ensureConnection naming the configured path", async () => {
+      const dir = join(tmpdir(), `agy-acp-custom-missing-${Date.now()}`)
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), mcpScope: "custom", geminiDir: dir },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("catalog"),
+      })
+      await expect(transport.ensureConnection()).rejects.toThrow(dir)
+      await transport.dispose()
+    })
+  })
+
+  function fsExists(path: string): boolean {
+    try {
+      accessSync(path, constants.F_OK)
+      return true
+    } catch {
+      return false
+    }
+  }
 
   it("spawns exactly one process for two ensureConnection calls", async () => {
     let spawnCount = 0

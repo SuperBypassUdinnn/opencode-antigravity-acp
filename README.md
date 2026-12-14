@@ -57,7 +57,7 @@ agy login
 
 Select `antigravity-acp/*` models in the model picker, for example `antigravity-acp/gemini-4-neon-high`. Catalog ids match agy's model ids, so thinking level is already encoded in the id and no variant mapping is needed.
 
-Five config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
+Seven config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
@@ -66,6 +66,8 @@ Five config keys in `~/.config/opencode/antigravity.json` (config file only, no 
 | `acp_sandbox` | boolean | `false` | Runs the child with `--sandbox` when true (terminal restrictions; model calls are not disabled). |
 | `acp_idle_ms` | positive integer | `600000` | Idle timeout in milliseconds before the singleton `agy acp` child is shut down. |
 | `acp_permission_fallback` | `"deny" | "allow"` | `"deny"` | Default permission decision when the transport cannot determine user intent; `allow` is an opt-in escape hatch. |
+| `acp_mcp_scope` | `"isolated" | "inherit" | "custom"` | `"isolated"` | Scopes the agy child to an isolated Gemini root so it loads no MCP servers; `inherit` restores the user's own root, `custom` points at a directory of the user's choice. |
+| `acp_gemini_dir` | string | `""` | Gemini root used when `acp_mcp_scope` is `custom`; the directory must exist. |
 
 Manual account switching: switching is performed by the user at the agy level (`agy login` / `agy logout`, or per-account `--gemini-dir` homes). Keep N small (2-5 accounts). Keep the paid account outside the free-account cycle, in a separate home. Do not automate switching: the plugin never switches accounts, and after a manual switch the transport rebuilds session state so nothing stale crosses the account boundary.
 

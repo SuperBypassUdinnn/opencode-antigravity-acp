@@ -194,6 +194,71 @@ describe("AcpConnection", () => {
     )
   })
 
+  it("spawn forwards --gemini-dir when geminiDir is set", async () => {
+    let capturedArgs: string[] | undefined
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      geminiDir: "/tmp/agy-isolated",
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return proc
+      },
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    expect(capturedArgs).toEqual(["acp", "--gemini-dir", "/tmp/agy-isolated"])
+    await connection.close()
+  })
+
+  it("spawn does not forward --gemini-dir when geminiDir is unset", async () => {
+    let capturedArgs: string[] | undefined
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return proc
+      },
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    expect(capturedArgs).toEqual(["acp"])
+    await connection.close()
+  })
+
   it("non-JSON stdout line rejects pending requests and marks dead", async () => {
     const fake = createFakeAgy("pong")
     const connection = await AcpConnection.spawn({

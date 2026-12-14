@@ -181,6 +181,8 @@ export const AntigravityV2Plugin = Plugin.define({
         sandbox: acpConfig.acp_sandbox,
         idleMs: acpConfig.acp_idle_ms,
         permissionFallback: acpConfig.acp_permission_fallback,
+        mcpScope: acpConfig.acp_mcp_scope,
+        geminiDir: acpConfig.acp_gemini_dir,
       },
       cwd: ctx.location.directory,
     })

@@ -33,6 +33,7 @@ export interface AcpConnectionOptions {
   minVersion: string
   cwd: string
   sandbox: boolean
+  geminiDir?: string
   spawnProcess?: SpawnAcpProcess
   onServerRequest?: (req: AcpServerRequest) => void
 }
@@ -77,7 +78,11 @@ export class AcpConnection {
     try {
       proc = spawnProcess({
         command: opts.command,
-        args: ["acp", opts.sandbox ? "--sandbox" : ""].filter(Boolean),
+        args: [
+          "acp",
+          ...(opts.sandbox ? ["--sandbox"] : []),
+          ...(opts.geminiDir ? ["--gemini-dir", opts.geminiDir] : []),
+        ],
         cwd: opts.cwd,
         env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
       })
