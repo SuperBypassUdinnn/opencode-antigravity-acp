@@ -438,7 +438,9 @@ export function createProcessTerminator(
     if (child.pid !== undefined) {
       groupKill(child.pid, "SIGTERM")
     }
-    child.exited().then(clearKillTimer)
+    // Clear the kill timer whether the child exits normally or abnormally, so
+    // a rejected `exited()` never escapes as an unhandled rejection.
+    child.exited().then(clearKillTimer, clearKillTimer)
     scheduleKill()
   }
   return terminator

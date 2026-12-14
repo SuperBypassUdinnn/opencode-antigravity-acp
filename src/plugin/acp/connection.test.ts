@@ -231,6 +231,45 @@ describe("AcpConnection", () => {
     await connection.close()
   })
 
+  it("spawn forwards --disable-telemetry when disableTelemetry is true", async () => {
+    let capturedArgs: string[] | undefined
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      disableTelemetry: true,
+      geminiDir: "/tmp/agy-isolated",
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return proc
+      },
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    expect(capturedArgs).toEqual([
+      "acp",
+      "--gemini-dir",
+      "/tmp/agy-isolated",
+      "--disable-telemetry",
+    ])
+    await connection.close()
+  })
+
   it("spawn does not forward --gemini-dir when geminiDir is unset", async () => {
     let capturedArgs: string[] | undefined
     const { proc, stdin, stdout } = makeProc()
