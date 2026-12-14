@@ -11,32 +11,19 @@ export type ModelThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh"
  */
 export const XHIGH_TIER_BUDGET = 65536;
 
-export interface ModelThinkingConfig {
-  thinkingBudget: number;
-}
-
-export interface ModelVariant {
-  thinkingLevel?: ModelThinkingLevel;
-  thinkingConfig?: ModelThinkingConfig;
-}
-
-export interface ModelLimit {
-  context: number;
-  output: number;
-}
-
-export type ModelModality = "text" | "image" | "pdf";
-
 export interface ModelModalities {
-  input: ModelModality[];
-  output: ModelModality[];
+  input: ("text" | "image" | "pdf")[];
+  output: ("text" | "image" | "pdf")[];
 }
 
 export interface OpencodeModelDefinition extends ProviderModel {
   name: string;
-  limit: ModelLimit;
+  limit: { context: number; output: number };
   modalities: ModelModalities;
-  variants?: Record<string, ModelVariant>;
+  variants?: Record<string, {
+    thinkingLevel?: ModelThinkingLevel;
+    thinkingConfig?: { thinkingBudget: number };
+  }>;
   proTier?: boolean;
   freeTier?: boolean;
 }
@@ -96,7 +83,7 @@ export const QUOTA_BUCKET_BY_ID: ReadonlyMap<QuotaGroupId, QuotaBucketDescriptor
  * to `RETIRED_MODEL_BASES`) to remove a model across static definitions, V2
  * fallback, dynamic catalog discovery, tier-suffix seeding, and legacy aliases.
  */
-export interface ModelSunsetMetadata {
+interface ModelSunsetMetadata {
   /** ISO date (YYYY-MM-DD) when Antigravity removes this model. */
   removalDate: string;
   /** Account tier(s) affected by the removal. */
@@ -157,7 +144,7 @@ const TIER_SUFFIX_REGEX = /-(minimal|low|medium|high|xhigh)$/i;
  * stripping a leading `antigravity-` prefix, a trailing thinking-tier suffix,
  * and an optional `-thinking` decoration.
  */
-export function normalizeModelBase(modelId: string): string {
+function normalizeModelBase(modelId: string): string {
   return modelId
     .replace(/^antigravity-/i, "")
     .replace(TIER_SUFFIX_REGEX, "")
@@ -422,7 +409,7 @@ export const SUNSET_DISCOVERED_MODELS: readonly DiscoveredOnlyModelEntry[] = [
  * `SUNSET_DISCOVERED_MODELS`, keep its base ID here so stale catalog caches or
  * lingering API entries stay filtered out.
  */
-export const RETIRED_MODEL_BASES: ReadonlySet<string> = new Set([
+const RETIRED_MODEL_BASES: ReadonlySet<string> = new Set([
   "gemini-3.8-flash",
 ]);
 
@@ -554,7 +541,7 @@ export const SEEDED_TIER_SUFFIX_FAMILIES: ReadonlyArray<readonly [string, readon
 export const SEEDED_ADVERTISED_TIER_SUFFIX_IDS: readonly string[] = REGISTRY.advertisedTierSuffixIds;
 export const SEEDED_MODEL_ALIASES: Readonly<Record<string, string>> = REGISTRY.aliases;
 export const NON_THINKING_CLAUDE_FALLBACK_IDS: ReadonlySet<string> = REGISTRY.nonThinkingClaudeFallbackIds;
-export const QUOTA_GROUPS_BY_BASE: ReadonlyMap<string, QuotaGroupId> = REGISTRY.quotaGroupsByBase;
+const QUOTA_GROUPS_BY_BASE: ReadonlyMap<string, QuotaGroupId> = REGISTRY.quotaGroupsByBase;
 
 /**
  * Resolves the quota bucket for a model ID (and optional display name).

@@ -602,6 +602,14 @@ export OPENCODE_ANTIGRAVITY_DEBUG_TUI=1  # TUI log panel output
 
 ---
 
+## Module Export Surface
+
+The published package surface is small and deliberate: `index.ts` exposes the V2 plugin, the legacy server plugin under both `AntigravityCLIOAuthPlugin` and its historical alias `GoogleOAuthPlugin`, the OAuth helpers, and their types; `tui.ts` exposes the TUI plugin as both a named export and the default export the host imports. Everything else is module-scoped.
+
+Internal modules export only what another module actually imports. Helpers that exist for one module stay private to it, barrel files re-export only what their consumers use, and types that appear in an exported declaration are either exported with that declaration or written structurally so declaration emit can name them. The dead-code gate (`npx knip`) enforces this: `python3 scripts/verify_pipeline.py` runs it in blocking mode, so an unused export fails full verification. The two narrow exceptions and their rationale live in `CODING_STANDARDS.md` under "Dead-Code Gate Rationale".
+
+---
+
 ## Troubleshooting
 
 | Error | Cause | Solution |

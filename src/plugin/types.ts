@@ -13,7 +13,7 @@ export interface ApiKeyAuthDetails {
   key: string;
 }
 
-export interface NonOAuthAuthDetails {
+interface NonOAuthAuthDetails {
   type: string;
   [key: string]: unknown;
 }
@@ -65,7 +65,7 @@ export interface PluginContext {
   canUseAccount?: (account: { id?: string; refreshToken: string }, model: string) => boolean;
 }
 
-export type AuthPrompt =
+type AuthPrompt =
   | {
       type: "text";
       key: string;
@@ -82,7 +82,7 @@ export type AuthPrompt =
       condition?: (inputs: Record<string, string>) => boolean;
     };
 
-export type OAuthAuthorizationResult = { url: string; instructions: string } & (
+type OAuthAuthorizationResult = { url: string; instructions: string } & (
   | {
       method: "auto";
       callback: () => Promise<AntigravityTokenExchangeResult>;
@@ -93,7 +93,7 @@ export type OAuthAuthorizationResult = { url: string; instructions: string } & (
     }
 );
 
-export interface AuthMethod {
+interface AuthMethod {
   provider?: string;
   label: string;
   type: "oauth" | "api";
@@ -101,7 +101,7 @@ export interface AuthMethod {
   authorize?: (inputs?: Record<string, string>) => Promise<OAuthAuthorizationResult>;
 }
 
-export interface PluginEventPayload {
+interface PluginEventPayload {
   event: {
     type: string;
     properties?: unknown;

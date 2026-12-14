@@ -63,7 +63,7 @@ export function loadCachedVersion(): VersionCacheEntry | null {
   }
 }
 
-export function saveCachedVersion(version: string, changelist?: string): void {
+function saveCachedVersion(version: string, changelist?: string): void {
   try {
     const cachePath = getVersionCachePath();
     const payload: VersionCacheEntry = {
@@ -89,14 +89,14 @@ const VERSION_KEY = "version:";
 /**
  * Returns true for plain `major.minor.patch` versions (no prefixes, suffixes, or pre-release tags).
  */
-export function isStrictVersion(value: string): boolean {
+function isStrictVersion(value: string): boolean {
   return STRICT_VERSION_REGEX.test(value);
 }
 
 /**
  * Compares two strict versions numerically. Returns a negative number, zero, or a positive number.
  */
-export function compareVersions(a: string, b: string): number {
+function compareVersions(a: string, b: string): number {
   const left = a.split(".").map(Number);
   const right = b.split(".").map(Number);
   for (let i = 0; i < 3; i += 1) {

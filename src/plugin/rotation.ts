@@ -30,7 +30,7 @@ export interface HealthScoreConfig {
   maxScore: number;
 }
 
-export const DEFAULT_HEALTH_SCORE_CONFIG: HealthScoreConfig = {
+const DEFAULT_HEALTH_SCORE_CONFIG: HealthScoreConfig = {
   initial: 70,
   successReward: 1,
   rateLimitPenalty: -10,
@@ -345,7 +345,7 @@ export interface TokenBucketConfig {
   initialTokens: number;
 }
 
-export const DEFAULT_TOKEN_BUCKET_CONFIG: TokenBucketConfig = {
+const DEFAULT_TOKEN_BUCKET_CONFIG: TokenBucketConfig = {
   maxTokens: 50,
   regenerationRatePerMinute: 6,
   initialTokens: 50,

@@ -85,7 +85,7 @@ export function invalidatePackage(packageName: string = PACKAGE_NAME): boolean {
   }
 }
 
-export function invalidateCache(): boolean {
+function invalidateCache(): boolean {
   console.warn("[auto-update-checker] WARNING: invalidateCache is deprecated, use invalidatePackage");
   return invalidatePackage();
 }

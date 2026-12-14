@@ -29,7 +29,7 @@ export const ANTIGRAVITY_REDIRECT_URI = "http://localhost:51121/oauth-callback";
  * stream, loadCodeAssist, onboardUser, and fetchAvailableModels requests to the
  * non-sandbox daily host only; mixing hosts can grant incompatible entitlements.
  */
-export const ANTIGRAVITY_ENDPOINT_DAILY = "https://daily-cloudcode-pa.googleapis.com";
+const ANTIGRAVITY_ENDPOINT_DAILY = "https://daily-cloudcode-pa.googleapis.com";
 
 /**
  * Primary endpoint for Antigravity-style requests.
@@ -83,7 +83,7 @@ export const ANTIGRAVITY_HUB_CHANGELISTS: Readonly<Record<string, string>> = {
  * only claim that mirrors a build the version/changelist tracking can see.
  * Keep it in sync with the manifest channel in plugin/version.ts.
  */
-export const ANTIGRAVITY_HUB_PLATFORM = "os_type=darwin; arch=arm64";
+const ANTIGRAVITY_HUB_PLATFORM = "os_type=darwin; arch=arm64";
 /** Suffix the Hub appends to its User-Agent on onboardUser control-plane calls. */
 export const ANTIGRAVITY_NODE_API_CLIENT = "google-api-nodejs-client/10.3.0";
 /** X-Goog-Api-Client the Hub sends on onboardUser control-plane calls. */
@@ -114,12 +114,7 @@ export function setAntigravityChangelist(changelist: string | undefined): void {
   antigravityChangelist = changelist;
 }
 
-export function getAntigravityChangelist(): string | undefined {
-  return antigravityChangelist;
-}
 
-/** @deprecated Use getAntigravityVersion() for runtime access. */
-export const ANTIGRAVITY_VERSION = ANTIGRAVITY_VERSION_FALLBACK;
 
 /**
  * Antigravity Hub User-Agent, e.g.
@@ -149,10 +144,6 @@ export function getAntigravityHeaders(): HeaderSet {
   };
 }
 
-/** @deprecated Use getAntigravityHeaders() for runtime access. */
-export const ANTIGRAVITY_HEADERS = {
-  "User-Agent": getAntigravityUserAgent(ANTIGRAVITY_VERSION_FALLBACK),
-} as const;
 
 export type HeaderSet = {
   "User-Agent": string;
@@ -246,15 +237,7 @@ export const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
  */
 export const SEARCH_MODEL = "gemini-2.5-flash";
 
-/**
- * Thinking budget for deep search (more thorough analysis).
- */
-export const SEARCH_THINKING_BUDGET_DEEP = 16384;
 
-/**
- * Thinking budget for fast search (quick results).
- */
-export const SEARCH_THINKING_BUDGET_FAST = 4096;
 
 /**
  * Timeout for search requests in milliseconds (60 seconds).

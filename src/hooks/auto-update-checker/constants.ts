@@ -27,6 +27,6 @@ function getUserConfigDir(): string {
   return process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config");
 }
 
-export const USER_CONFIG_DIR = getUserConfigDir();
+const USER_CONFIG_DIR = getUserConfigDir();
 export const USER_OPENCODE_CONFIG = path.join(USER_CONFIG_DIR, "opencode", "opencode.json");
 export const USER_OPENCODE_CONFIG_JSONC = path.join(USER_CONFIG_DIR, "opencode", "opencode.jsonc");

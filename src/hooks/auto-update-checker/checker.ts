@@ -231,7 +231,7 @@ export async function getLatestVersion(): Promise<string | null> {
   }
 }
 
-export async function checkForUpdate(directory: string): Promise<UpdateCheckResult> {
+async function checkForUpdate(directory: string): Promise<UpdateCheckResult> {
   if (isLocalDevMode(directory)) {
     logAutoUpdate("Local dev mode detected, skipping update check");
     return { needsUpdate: false, currentVersion: null, latestVersion: null, isLocalDev: true, isPinned: false };

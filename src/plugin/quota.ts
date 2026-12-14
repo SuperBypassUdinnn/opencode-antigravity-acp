@@ -73,7 +73,7 @@ export interface QuotaSummary {
   error?: string;
 }
 
-export type AccountQuotaStatus = "ok" | "disabled" | "error";
+type AccountQuotaStatus = "ok" | "disabled" | "error";
 
 export interface AccountQuotaResult {
   index: number;
@@ -85,7 +85,7 @@ export interface AccountQuotaResult {
   updatedAccount?: AccountMetadataV3;
 }
 
-export interface FetchAvailableModelsResponse {
+interface FetchAvailableModelsResponse {
   models?: Record<string, FetchAvailableModelEntry>;
   agentModelSorts?: Array<{ groups?: Array<{ modelIds?: string[] }> }>;
   tieredModelIds?: Record<string, string[]>;

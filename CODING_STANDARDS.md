@@ -63,7 +63,12 @@ Nothing below is caught by `scripts/verify_pipeline.py`; the convention lives he
 
 ### Dead-Code Gate Rationale (knip.json)
 
-This repository is consumed by the OpenCode plugin host, which loads entries dynamically; static analysis cannot see that consumption. The knip entry list (`index.ts`, `tui.ts`, `src/plugin.ts`, `src/v2.ts`) names those loader surfaces on purpose - it is a consumption declaration, not a suppression. `script/fixtures/**` is ignored because fixtures are copied by file path by `script/test-opencode-v2.mjs`. Remaining `unused export` findings are real cleanup targets: fix by removing the `export` keyword or wiring real usage; never widen the ignore list to silence them.
+This repository is consumed by the OpenCode plugin host, which loads entries dynamically; static analysis cannot see that consumption. The knip entry list (`index.ts`, `tui.ts`, `src/plugin.ts`, `src/v2.ts`) names those loader surfaces on purpose - it is a consumption declaration, not a suppression. The `script/fixtures/**` ignore was dropped because knip 6 reports it as unnecessary: the path-copied fixture (`script/test-opencode-v2.mjs` copies `script/fixtures/opencode-v2-plugin.mjs` by file path and never imports it) is not listed as an unused file today. Re-add the ignore with that rationale if a future knip version starts listing the path-copied fixture. Remaining `unused export` findings are real cleanup targets: fix by removing the `export` keyword or wiring real usage; never widen the ignore list to silence them.
+
+Two narrow `ignoreIssues` entries remain, each for a category the unused-export rule does not cover:
+
+- `src/plugin/acp/**` ignores `exports` and `types`: the ACP transport modules are a self-contained subsystem whose surface is consumed by the ACP tests and the plugin wiring, and its exports are intentionally module-scoped rather than package-scoped.
+- `src/tui.ts` ignores `duplicates`: the published `./tui` module exposes the same plugin definition under a named export and the default export, because the host consumes the default export (`import tui from "opencode-antigravity-auth/tui"`) while existing consumers use the named one. The alias is part of the public contract and must not be collapsed.
 
 ## Fowler Smell Baseline Overrides
 

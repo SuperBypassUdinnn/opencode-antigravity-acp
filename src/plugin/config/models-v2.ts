@@ -37,7 +37,7 @@ const fallbackModels: Record<string, OpencodeModelDefinition> = Object.fromEntri
  * can be used. Before discovery the account pool is unknown, so common fallback
  * models may use any account while pro-tier models wait for the catalog, and a
  * free account never receives them. Derived dynamically from models.ts. */
-export const PRE_DISCOVERY_GATED_MODEL_BASES: ReadonlySet<string> = PRO_TIER_MODEL_BASES
+const PRE_DISCOVERY_GATED_MODEL_BASES: ReadonlySet<string> = PRO_TIER_MODEL_BASES
 
 /**
  * Strips a leading `antigravity-` prefix (case-insensitive), a trailing

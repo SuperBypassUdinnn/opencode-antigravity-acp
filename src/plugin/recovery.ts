@@ -302,7 +302,7 @@ const TOAST_MESSAGES: Record<string, string> = {
   thinking_disabled_violation: "Stripping thinking blocks...",
 };
 
-export function getRecoveryToastContent(errorType: RecoveryErrorType): {
+function getRecoveryToastContent(errorType: RecoveryErrorType): {
   title: string;
   message: string;
 } {
@@ -328,15 +328,6 @@ export function getRecoverySuccessToast(): {
   };
 }
 
-export function getRecoveryFailureToast(): {
-  title: string;
-  message: string;
-} {
-  return {
-    title: "Recovery Failed",
-    message: "Please retry or start a new session.",
-  };
-}
 
 // =============================================================================
 // Session Recovery Hook

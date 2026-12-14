@@ -45,7 +45,7 @@ function isAntigravityEntry(entry: PluginEntry, configPath: string): boolean {
   return path.includes("opencode-antigravity-auth");
 }
 
-export interface OpencodeConfig {
+interface OpencodeConfig {
   $schema?: string;
   plugin?: LegacyPluginEntry[];
   plugins?: PluginEntry[];
@@ -88,7 +88,7 @@ function stripJsonCommentsAndTrailingCommas(json: string): string {
 /**
  * Get the opencode config directory path.
  */
-export function getOpencodeConfigDir(): string {
+function getOpencodeConfigDir(): string {
   if (process.env.OPENCODE_CONFIG_DIR) return process.env.OPENCODE_CONFIG_DIR;
   const xdgConfig = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
   return join(xdgConfig, "opencode");
@@ -100,7 +100,7 @@ export function getOpencodeConfigDir(): string {
  * Prefers opencode.jsonc when present so we update the active config file
  * instead of creating a new opencode.json.
  */
-export function getOpencodeConfigPath(): string {
+function getOpencodeConfigPath(): string {
   const configDir = getOpencodeConfigDir();
   const jsoncPath = join(configDir, OPENCODE_JSONC_FILENAME);
   const jsonPath = join(configDir, OPENCODE_JSON_FILENAME);

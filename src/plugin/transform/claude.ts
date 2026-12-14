@@ -290,7 +290,7 @@ export function normalizeClaudeTools(
 /**
  * Convert snake_case stop_sequences to camelCase stopSequences.
  */
-export function convertStopSequences(
+function convertStopSequences(
   generationConfig: Record<string, unknown>,
 ): void {
   if (Array.isArray(generationConfig.stop_sequences)) {
