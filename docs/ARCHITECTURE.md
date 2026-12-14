@@ -477,6 +477,7 @@ Turn failures are classified through the dialect on every path that can carry ac
 | `acp_permission_fallback` | `"deny" \| "allow"` | `"deny"` | Default permission decision when the ACP transport cannot determine the user's intent. Config file only, no environment variable override. |
 | `acp_mcp_scope` | `"isolated" | "inherit" | "custom"` | `"isolated"` | Scopes the agy child to an isolated Gemini root so it loads no MCP servers; `inherit` restores the user's own root, `custom` points at a directory of the user's choice. Config file only, no environment variable override. |
 | `acp_gemini_dir` | string | `""` | Gemini root used when `acp_mcp_scope` is `custom`; the directory must exist. Config file only, no environment variable override. |
+| `acp_max_concurrent_children` | integer >= 1 | `4` | Maximum concurrent `agy acp` child processes across all host locations in this OpenCode process. Requests beyond the cap wait FIFO and are never failed fast. The cap is process-global (module-global `ChildRegistry`), shared by every location that loads the plugin. Config file only, no environment variable override. |
 
 ### ACP child Gemini scope (`acp_mcp_scope`, `acp_gemini_dir`)
 
@@ -501,6 +502,8 @@ The child is always spawned with `--disable-telemetry` (`AcpConnectionOptions.di
 Close and dispose failures are no longer swallowed. `AcpTransport` accepts an `onDiagnostic(level, message, fields?)` callback (`"warn"` or `"debug"`). In `onIdle()` and `dispose()`/`close()`, the connection close is awaited: a successful close reports `debug "ACP child closed"`; a rejected close reports `warn "ACP child close failed"` with `{ error }`.
 
 After the first successful `session/new` on a connection, `countDescendants(childPid)` (in `src/plugin/acp/child-monitor.ts`) counts the processes whose `/proc` parent chain reaches the child. It returns 0 immediately on non-Linux platforms and never throws: a malformed or vanished `/proc` entry yields 0. When the count is above zero, `onDiagnostic("warn", "agy started child processes while the isolated scope is active", { descendants: count })` is reported once per connection. The isolated scope (`--gemini-dir` fresh dir) expects zero descendants; `scripts/measure-acp-processes.mjs` reports `agy acp` process and descendant counts for live verification.
+
+Concurrent `agy acp` children are capped process-global by `ChildRegistry` (`src/plugin/acp/child-registry.ts`). The registry holds a FIFO queue of pending acquirers and an `active` counter; `acquire()` grants a slot immediately when under the limit and otherwise queues the request (never failed fast), `release()` frees exactly one granted slot and is idempotent, and `setLimit()` lowers the limit for future acquisitions without revoking active slots. The module-global `childRegistry` defaults to limit 4 (`acp_max_concurrent_children`). `src/v2.ts` calls `childRegistry.setLimit(acpConfig.acp_max_concurrent_children)` during setup and passes the value into `AcpTransportConfig.maxConcurrentChildren`. Each `AcpTransport` acquires a slot before spawning its `agy acp` child and releases it on every exit path — spawn failure, dispose, idle close, and unexpected child exit — so the queue can never deadlock and no orphan children accumulate.
 
 ## V2 Provider Registration (`src/v2.ts`)
 
