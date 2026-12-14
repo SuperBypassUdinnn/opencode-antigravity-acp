@@ -19,8 +19,9 @@ export interface AgentPresence {
 }
 
 /** In-process cache, keyed by resolved binary path plus its mtime so an install
- *  or an upgrade invalidates it. Not-found results are keyed by the command
- *  string since there is no binary to stat. */
+ *  or an upgrade invalidates it. Not-found results are never cached: presence
+ *  must be re-checked on every setup so a newly installed `agy` appears on the
+ *  next reload. */
 const cache = new Map<string, AgentPresence>()
 
 export function resetAgentPresenceCache(): void {

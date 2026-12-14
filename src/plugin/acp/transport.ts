@@ -641,6 +641,7 @@ export class AcpTransport {
             )
           }
           geminiDir = this.config.geminiDir
+          this.onDiagnostic("debug", `ACP gemini dir: ${this.config.geminiDir}`)
           break
         case "isolated":
           geminiDir = mkdtempSync(join(tmpdir(), "agy-acp-gemini-"))
