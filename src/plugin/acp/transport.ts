@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto"
+import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
 import type {
   AcpInitializeInfo,
   AcpPermissionOption,
@@ -86,6 +89,8 @@ export interface AcpTransportConfig {
   sandbox: boolean
   idleMs: number
   permissionFallback: "deny" | "allow"
+  mcpScope: "isolated" | "inherit" | "custom"
+  geminiDir: string
 }
 
 /**
@@ -131,6 +136,7 @@ export class AcpTransport {
     { supported: boolean; shape: "session-new-param" | "prompt-param" | "unsupported" } | null
   >()
   private systemPromptDegraded = false
+  private isolatedDir: string | null = null
 
   constructor(opts: {
     config: AcpTransportConfig
@@ -518,6 +524,7 @@ export class AcpTransport {
     this.disposed = true
     this.clearIdleTimer()
     this.spawnPromise = null
+    this.removeIsolatedDir()
     if (this.connection !== null) {
       await this.connection.close().catch(() => {})
       this.connection = null
@@ -546,17 +553,62 @@ export class AcpTransport {
     }
     this.clearIdleTimer()
     if (this.connection !== null) {
-      void this.connection.close()
+      void this.close()
+    }
+  }
+
+  async close(): Promise<void> {
+    this.removeIsolatedDir()
+    if (this.connection !== null) {
+      await this.connection.close().catch(() => {})
       this.connection = null
     }
   }
 
-  private spawnConnection(): Promise<AcpConnection> {
+  private removeIsolatedDir(): void {
+    if (this.isolatedDir === null) return
+    const dir = this.isolatedDir
+    this.isolatedDir = null
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // ignore a missing directory
+    }
+  }
+
+  private fsExistsDir(path: string): boolean {
+    try {
+      return statSync(path).isDirectory()
+    } catch {
+      return false
+    }
+  }
+
+  private async spawnConnection(): Promise<AcpConnection> {
+    let geminiDir: string | undefined
+    switch (this.config.mcpScope) {
+      case "inherit":
+        geminiDir = undefined
+        break
+      case "custom":
+        if (!this.fsExistsDir(this.config.geminiDir)) {
+          throw new Error(
+            `acp_gemini_dir does not exist or is not a directory: "${this.config.geminiDir}"`,
+          )
+        }
+        geminiDir = this.config.geminiDir
+        break
+      case "isolated":
+        geminiDir = mkdtempSync(join(tmpdir(), "agy-acp-gemini-"))
+        this.isolatedDir = geminiDir
+        break
+    }
     const opts: AcpConnectionOptions = {
       command: this.config.agyPath,
       minVersion: this.config.minVersion,
       cwd: this.cwd,
       sandbox: this.config.sandbox,
+      geminiDir,
       spawnProcess: this.spawnProcess,
       onServerRequest: (req) => void this.handleServerRequest(req),
     }
@@ -564,6 +616,7 @@ export class AcpTransport {
       this.spawnPromise = null
       if (this.disposed) {
         void connection.close()
+        this.removeIsolatedDir()
         this.connection = null
         throw new Error("transport disposed")
       }
@@ -571,9 +624,13 @@ export class AcpTransport {
       this.connectionJustRespawned = true
       this.activityCount = 0
       this.armIdleTimer()
+      connection.process.exited().then(() => {
+        this.removeIsolatedDir()
+      })
       return connection
     }).catch((err) => {
       this.spawnPromise = null
+      this.removeIsolatedDir()
       throw err
     })
   }
