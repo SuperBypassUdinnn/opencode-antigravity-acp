@@ -7,6 +7,7 @@ import type {
   AcpTurnResult,
   AcpUpdate,
 } from "./types"
+import { countDescendants } from "./child-monitor"
 
 /**
  * A process speaking ACP over stdio, either a real spawned child or an
@@ -16,6 +17,7 @@ export interface AcpProcess {
   stdin: NodeJS.WritableStream
   stdout: NodeJS.ReadableStream
   stderr: NodeJS.ReadableStream
+  pid?: number
   kill(): void
   exited(): Promise<void>
   errored(): Promise<Error>
@@ -34,6 +36,8 @@ export interface AcpConnectionOptions {
   cwd: string
   sandbox: boolean
   geminiDir?: string
+  disableTelemetry: boolean
+  onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   spawnProcess?: SpawnAcpProcess
   onServerRequest?: (req: AcpServerRequest) => void
 }
@@ -55,10 +59,13 @@ export class AcpConnection {
   private dead = false
   private nextId = 0
   private readonly sessionSubscribers = new Map<string, Set<(update: AcpUpdate) => void>>()
+  private readonly onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  private descendantChecked = false
 
   private constructor(opts: AcpConnectionOptions, proc: AcpProcess) {
     this.options = opts
     this.process = proc
+    this.onDiagnostic = opts.onDiagnostic ?? (() => {})
     this.initializeStream(proc.stdout)
     proc.stderr.on("data", () => {
       // stderr is informational only; drain to avoid backpressure.
@@ -82,6 +89,7 @@ export class AcpConnection {
           "acp",
           ...(opts.sandbox ? ["--sandbox"] : []),
           ...(opts.geminiDir ? ["--gemini-dir", opts.geminiDir] : []),
+          ...(opts.disableTelemetry ? ["--disable-telemetry"] : []),
         ],
         cwd: opts.cwd,
         env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
@@ -199,7 +207,23 @@ export class AcpConnection {
       params._meta = meta
     }
     const result = await this.request("session/new", params)
+    this.maybeReportDescendants()
     return result as AcpSessionInfo
+  }
+
+  private maybeReportDescendants(): void {
+    if (this.descendantChecked) return
+    this.descendantChecked = true
+    const pid = this.process.pid
+    if (typeof pid !== "number") return
+    const count = countDescendants(pid)
+    if (count > 0) {
+      this.onDiagnostic(
+        "warn",
+        "agy started child processes while the isolated scope is active",
+        { descendants: count },
+      )
+    }
   }
 
   async loadSession(
@@ -375,6 +399,51 @@ export class AcpConnection {
   }
 }
 
+/**
+ * Build a teardown function for an ACP child process.
+ *
+ * On POSIX the child is spawned detached (process group leader), so the whole
+ * group is signalled: SIGTERM first, escalating to SIGKILL after 2000 ms if
+ * the child has not exited, with the timer cleared once the child exits. On
+ * Windows only the child itself is killed. The `groupKill` injection lets the
+ * unit test observe the group signal without signalling a real process group.
+ */
+export function createProcessTerminator(
+  child: { pid?: number; kill(signal?: NodeJS.Signals): boolean; exited(): Promise<void> },
+  platform: NodeJS.Platform = process.platform,
+  groupKill: (pid: number, signal: NodeJS.Signals) => void = (pid, signal) => {
+    process.kill(-pid, signal)
+  },
+): () => void {
+  let killTimer: ReturnType<typeof setTimeout> | null = null
+  const clearKillTimer = (): void => {
+    if (killTimer !== null) {
+      clearTimeout(killTimer)
+      killTimer = null
+    }
+  }
+  const scheduleKill = (): void => {
+    killTimer = setTimeout(() => {
+      killTimer = null
+      if (child.pid !== undefined) {
+        groupKill(child.pid, "SIGKILL")
+      }
+    }, 2000)
+  }
+  const terminator = (): void => {
+    if (platform === "win32") {
+      child.kill()
+      return
+    }
+    if (child.pid !== undefined) {
+      groupKill(child.pid, "SIGTERM")
+    }
+    child.exited().then(clearKillTimer)
+    scheduleKill()
+  }
+  return terminator
+}
+
 function defaultSpawnProcess(opts: {
   command: string
   args: string[]
@@ -385,6 +454,7 @@ function defaultSpawnProcess(opts: {
     cwd: opts.cwd,
     env: opts.env,
     stdio: ["pipe", "pipe", "pipe"],
+    detached: process.platform !== "win32",
   })
   let exitedResolve!: () => void
   const exited = new Promise<void>((resolve) => {
@@ -403,12 +473,22 @@ function defaultSpawnProcess(opts: {
   child.stdin!.setDefaultEncoding("utf8")
   child.stdout!.setEncoding("utf8")
   child.stderr!.setEncoding("utf8")
+  const terminate = createProcessTerminator({
+    pid: child.pid,
+    kill(signal?: NodeJS.Signals): boolean {
+      return child.kill(signal)
+    },
+    exited(): Promise<void> {
+      return exited
+    },
+  })
   return {
     stdin: child.stdin!,
     stdout: child.stdout!,
     stderr: child.stderr!,
+    pid: child.pid,
     kill() {
-      child.kill()
+      terminate()
     },
     exited() {
       return exited
