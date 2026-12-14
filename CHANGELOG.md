@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.5.0] - 2026-12-14
+
+### Added
+
+- The ACP transport no longer lets the `agy` child inherit the user's MCP registry; the default scope is `isolated` and it is restored with `acp_mcp_scope: "inherit"`.
+- The `isolated` scope also drops personal Antigravity customizations; use `acp_mcp_scope: "custom"` with `acp_gemini_dir` for a curated root.
+- ACP models are hidden when the `agy` CLI is missing or older than `acp_min_version`.
+- The child is torn down as a process group, telemetry is disabled, and at most 4 ACP children run per OpenCode process.
+
 ## [2.4.0] - 2026-12-12
 
 ### Added

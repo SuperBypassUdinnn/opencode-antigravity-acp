@@ -48,7 +48,7 @@ export class ChildRegistry {
   async acquire(): Promise<Slot> {
     if (this.activeCount < this.limit && this.queue.length === 0) {
       this.activeCount += 1
-      return new Slot(this, false)
+      return new Slot(this)
     }
     return new Promise<Slot>((resolve) => {
       this.queue.push({ resolve })
@@ -61,7 +61,7 @@ export class ChildRegistry {
     while (this.activeCount < this.limit && this.queue.length > 0) {
       const waiter = this.queue.shift()!
       this.activeCount += 1
-      waiter.resolve(new Slot(this, true))
+      waiter.resolve(new Slot(this))
     }
   }
 
@@ -83,7 +83,7 @@ export class Slot {
   released = false
   private readonly registry: ChildRegistry
 
-  constructor(registry: ChildRegistry, granted: boolean) {
+  constructor(registry: ChildRegistry) {
     this.registry = registry
   }
 

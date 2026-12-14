@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { access, stat } from "node:fs/promises"
 import { type Stats } from "node:fs"
-import { probeAgentPresence, resetAgentPresenceCache } from "./agent-presence.ts"
+import { probeAgentPresence, resetAgentPresenceCache } from "./agent-presence"
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>()
