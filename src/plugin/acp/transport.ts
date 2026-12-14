@@ -553,7 +553,14 @@ export class AcpTransport {
     }
     this.clearIdleTimer()
     if (this.connection !== null) {
-      void this.connection.close()
+      void this.close()
+    }
+  }
+
+  async close(): Promise<void> {
+    this.removeIsolatedDir()
+    if (this.connection !== null) {
+      await this.connection.close().catch(() => {})
       this.connection = null
     }
   }
