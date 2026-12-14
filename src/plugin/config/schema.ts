@@ -219,6 +219,32 @@ export const AntigravityConfigSchema = z.object({
    */
   acp_permission_fallback: z.enum(["deny", "allow"]).default("deny"),
 
+  /**
+   * Scope of the agy child's Gemini root (MCP registry location).
+   *
+   * - `isolated` (default): a fresh temporary directory per connection,
+   *   passed as `agy acp --gemini-dir <dir>`. The child loads no MCP servers.
+   *   Credentials live in `$HOME/.config/antigravity`, which `--gemini-dir`
+   *   does not relocate, so authentication still works. `isolated` also drops
+   *   personal customizations (`settings.json`, `skills.json`, agents); only
+   *   "no MCP servers" is promised.
+   * - `inherit`: no `--gemini-dir`; agy uses the user's own root, as today.
+   * - `custom`: a user-configured directory, used as-is. The directory must
+   *   exist; a missing directory is rejected with an error naming the path.
+   * Env override: none (config file only)
+   * @default "isolated"
+   */
+  acp_mcp_scope: z.enum(["isolated", "inherit", "custom"]).default("isolated"),
+
+  /**
+   * Gemini root used when `acp_mcp_scope` is `custom`. The directory must
+   * exist; it is passed to `agy acp --gemini-dir <dir>` unchanged. Empty
+   * unless the scope is `custom`.
+   * Env override: none (config file only)
+   * @default ""
+   */
+  acp_gemini_dir: z.string().default(""),
+
   // =========================================================================
   // Thinking Blocks
   // =========================================================================
@@ -659,6 +685,8 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   acp_sandbox: false,
   acp_idle_ms: 600000,
   acp_permission_fallback: "deny",
+  acp_mcp_scope: "isolated",
+  acp_gemini_dir: "",
   signature_cache: {
     enabled: true,
     memory_ttl_seconds: 3600,
