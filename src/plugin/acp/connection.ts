@@ -419,7 +419,7 @@ function defaultSpawnProcess(opts: {
   }
 }
 
-function versionGte(observed: string, required: string): boolean {
+export function versionGte(observed: string, required: string): boolean {
   // A missing or empty version (observed="unknown") never satisfies the gate:
   // the observed side must be a real, parseable version string.
   if (observed.length === 0) return false

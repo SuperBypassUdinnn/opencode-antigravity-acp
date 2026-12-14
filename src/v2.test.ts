@@ -19,6 +19,7 @@ import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 
 import { AntigravityV2Plugin } from "./v2.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
+import { type AgentPresence, probeAgentPresence, resetAgentPresenceCache } from "./plugin/acp/agent-presence.ts"
 import { AntigravityAccountsRpc } from "./plugin/account-rpc.ts"
 import { accountID, accountPoolIdentity } from "./plugin/account-management.ts"
 import { AccountManager } from "./plugin/accounts.ts"
@@ -43,6 +44,10 @@ const state = vi.hoisted(() => ({
   exchange: vi.fn(),
   connectionStatus: vi.fn(async (_input: Parameters<Plugin.Context["integration"]["connection"]["status"]>[0]) => undefined),
   configOverrides: {} as Record<string, unknown>,
+}))
+
+const presence = vi.hoisted(() => ({
+  result: { available: true, version: "1.5.30", minimum: "1.5.22" } as AgentPresence,
 }))
 
 vi.mock("./plugin/storage.ts", async (importOriginal) => {
@@ -125,6 +130,10 @@ vi.mock("./plugin/acp/transport.ts", () => ({
       dispose: vi.fn(async () => undefined),
     }
   }),
+}))
+vi.mock("./plugin/acp/agent-presence.ts", () => ({
+  probeAgentPresence: vi.fn(async () => presence.result),
+  resetAgentPresenceCache: vi.fn(),
 }))
 
 type OAuthMethod = Extract<IntegrationMethodRegistration, { refresh?: unknown }>
@@ -313,6 +322,8 @@ beforeEach(() => {
   // The shared sweep cache is global (Symbol.for); a previous test's entries
   // would serve this test's discovery without any network pass.
   resetSweepCacheForTests()
+  resetAgentPresenceCache()
+  presence.result = { available: true, version: "1.5.30", minimum: "1.5.22" }
   state.storage = pool()
   state.callback = undefined
   state.listenerError = undefined
@@ -520,6 +531,25 @@ describe("OpenCode V2 adapter", () => {
     const { sdk } = await adapter.sdk("gemini-native-only", { apiKey: "real-key", baseURL: "https://custom.example.test" })
     expect(sdk).toBeUndefined()
     expect(state.clear).not.toHaveBeenCalled()
+  })
+
+  it("registers the antigravity-acp provider without models when the agy CLI is unavailable", async () => {
+    presence.result = { available: false, version: "", minimum: "1.5.22", reason: "not-found" }
+    const adapter = await host()
+    expect(adapter.models.has("gemini-4-neon-high")).toBe(false)
+    expect(adapter.models.has("claude-opus-5-5-high")).toBe(false)
+    expect(vi.mocked(probeAgentPresence)).toHaveBeenCalledWith({
+      command: "agy",
+      minVersion: "1.5.22",
+    })
+  })
+
+  it("registers the static ACP catalog models when the agy CLI is available", async () => {
+    presence.result = { available: true, version: "1.5.30", minimum: "1.5.22" }
+    const adapter = await host()
+    expect(adapter.models.has("gemini-4-neon-high")).toBe(true)
+    expect(adapter.models.get("gemini-4-neon-high")?.enabled).toBe(true)
+    expect(adapter.models.has("claude-opus-5-5-high")).toBe(true)
   })
 
   it("uses enabled saved accounts without a V2 connection and preserves the pool on disconnect", async () => {

@@ -8,6 +8,7 @@ import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plug
 import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
+import { probeAgentPresence } from "./plugin/acp/agent-presence.ts"
 import { ANTIGRAVITY_REDIRECT_URI } from "./constants.ts"
 import { createAntigravityPlugin } from "./plugin.ts"
 import { accessTokenExpired, formatRefreshParts, parseRefreshParts } from "./plugin/auth.ts"
@@ -185,6 +186,10 @@ export const AntigravityV2Plugin = Plugin.define({
         geminiDir: acpConfig.acp_gemini_dir,
       },
       cwd: ctx.location.directory,
+    })
+    const acpPresence = await probeAgentPresence({
+      command: acpConfig.agy_path,
+      minVersion: acpConfig.acp_min_version,
     })
     const acpCachedResult = AcpCatalogCacheSchema.safeParse(await ctx.storage.get(ACP_MODEL_CATALOG_KEY))
     // The ACP catalog refresh spawns an agy child process (which in turn loads
@@ -756,6 +761,16 @@ export const AntigravityV2Plugin = Plugin.define({
           })
         }
         const acpProviderID = Provider.ID.make(ACP_PROVIDER_ID)
+        if (!acpPresence.available) {
+          if (acpPresence.reason === "not-found") {
+            log.info(`ACP models hidden: agy CLI not found at "${acpConfig.agy_path}"`)
+          } else if (acpPresence.reason === "outdated") {
+            log.info(`ACP models hidden: agy version ${acpPresence.version} is below required minimum ${acpPresence.minimum}; upgrade agy`)
+          } else if (acpPresence.reason === "unreadable") {
+            log.info(`ACP models hidden: agy version unreadable; cannot serve ACP models`)
+          }
+          return
+        }
         const acpFlags = acpTransport.getFlags()
         const acpDisabled = acpFlags.tosDisabled || acpFlags.verificationRequired
         for (const modelInfo of acpModels) {
