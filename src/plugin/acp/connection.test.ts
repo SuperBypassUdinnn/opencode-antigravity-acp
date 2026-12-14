@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { PassThrough } from "node:stream"
-import { AcpConnection, type AcpProcess } from "./connection"
+import { AcpConnection, createProcessTerminator, type AcpProcess } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import type {
   AcpContentBlock,
@@ -22,6 +22,7 @@ function spawnOpts(overrides: {
     minVersion: overrides.minVersion ?? "1.5.22",
     cwd: "/tmp/agy-acp-test",
     sandbox: false,
+    disableTelemetry: false,
     spawnProcess: overrides.spawnProcess
       ?? (() => createFakeAgy(scenario, { version: overrides.version, sessionCount: overrides.sessionCount })),
   }
@@ -85,6 +86,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      disableTelemetry: false,
       spawnProcess: () => proc,
     })
     const initLine = await waitLine(stdin)
@@ -127,6 +129,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      disableTelemetry: false,
       spawnProcess: () => proc,
     })
     const initLine = await waitLine(stdin)
@@ -202,6 +205,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      disableTelemetry: false,
       geminiDir: "/tmp/agy-isolated",
       spawnProcess: (opts) => {
         capturedArgs = opts.args
@@ -227,6 +231,45 @@ describe("AcpConnection", () => {
     await connection.close()
   })
 
+  it("spawn forwards --disable-telemetry when disableTelemetry is true", async () => {
+    let capturedArgs: string[] | undefined
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      disableTelemetry: true,
+      geminiDir: "/tmp/agy-isolated",
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return proc
+      },
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    expect(capturedArgs).toEqual([
+      "acp",
+      "--gemini-dir",
+      "/tmp/agy-isolated",
+      "--disable-telemetry",
+    ])
+    await connection.close()
+  })
+
   it("spawn does not forward --gemini-dir when geminiDir is unset", async () => {
     let capturedArgs: string[] | undefined
     const { proc, stdin, stdout } = makeProc()
@@ -235,6 +278,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      disableTelemetry: false,
       spawnProcess: (opts) => {
         capturedArgs = opts.args
         return proc
@@ -266,6 +310,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      disableTelemetry: false,
       spawnProcess: () => fake,
     })
     // session/nonexistent is not handled by the fake, so the request stays pending
@@ -285,6 +330,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      disableTelemetry: false,
       spawnProcess: () => proc,
     })
     const initLine = await waitLine(stdin)
@@ -378,6 +424,7 @@ describe("AcpConnection", () => {
         minVersion: "1.5.22",
         cwd: "/tmp/agy-acp-test",
         sandbox: false,
+        disableTelemetry: false,
         spawnProcess: () => proc,
       })
       const initLine = await waitLine(stdin)
@@ -442,5 +489,94 @@ describe("AcpConnection", () => {
       expect(info.models.availableModels.length).toBeGreaterThan(0)
       await connection.close()
     })
+  })
+})
+
+describe("createProcessTerminator", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function makeChild(): {
+    child: {
+      pid: number
+      killCount: number
+      killed: NodeJS.Signals[]
+      kill(signal?: NodeJS.Signals): boolean
+      exited(): Promise<void>
+    }
+    resolveExit: () => void
+  } {
+    let resolveExit!: () => void
+    const exited = new Promise<void>((resolve) => {
+      resolveExit = resolve
+    })
+    const child = {
+      pid: 1234,
+      killCount: 0,
+      killed: [] as NodeJS.Signals[],
+      kill(signal?: NodeJS.Signals): boolean {
+        this.killCount += 1
+        if (signal !== undefined) this.killed.push(signal)
+        return true
+      },
+      exited(): Promise<void> {
+        return exited
+      },
+    }
+    return { child, resolveExit: () => resolveExit() }
+  }
+
+  it("linux: signals the group with SIGTERM then escalates to SIGKILL after 2000 ms", async () => {
+    vi.useFakeTimers()
+    const groupCalls: Array<[number, NodeJS.Signals]> = []
+    const { child, resolveExit } = makeChild()
+    const terminator = createProcessTerminator(child, "linux", (pid, signal) => {
+      groupCalls.push([pid, signal])
+    })
+
+    terminator()
+    expect(groupCalls).toEqual([[1234, "SIGTERM"]])
+
+    // Still alive after the grace period: SIGKILL follows.
+    vi.advanceTimersByTime(1999)
+    expect(groupCalls).toEqual([[1234, "SIGTERM"]])
+    vi.advanceTimersByTime(1)
+    expect(groupCalls).toEqual([
+      [1234, "SIGTERM"],
+      [1234, "SIGKILL"],
+    ])
+    vi.useRealTimers()
+    resolveExit()
+  })
+
+  it("linux: clears the SIGKILL timer when the child exits before the grace period", async () => {
+    vi.useFakeTimers()
+    const groupCalls: Array<[number, NodeJS.Signals]> = []
+    const { child, resolveExit } = makeChild()
+    const terminator = createProcessTerminator(child, "linux", (pid, signal) => {
+      groupCalls.push([pid, signal])
+    })
+
+    terminator()
+    expect(groupCalls).toEqual([[1234, "SIGTERM"]])
+    resolveExit()
+    await child.exited()
+    vi.advanceTimersByTime(5000)
+    expect(groupCalls).toEqual([[1234, "SIGTERM"]])
+    vi.useRealTimers()
+  })
+
+  it("win32: calls child.kill() and never touches the group path", () => {
+    const groupCalls: Array<[number, NodeJS.Signals]> = []
+    const { child } = makeChild()
+    const terminator = createProcessTerminator(child, "win32", (pid, signal) => {
+      groupCalls.push([pid, signal])
+    })
+
+    terminator()
+    expect(child.killCount).toBe(1)
+    expect(child.killed).toEqual([])
+    expect(groupCalls).toEqual([])
   })
 })
