@@ -68,6 +68,7 @@ Seven config keys in `~/.config/opencode/antigravity.json` (config file only, no
 | `acp_permission_fallback` | `"deny" | "allow"` | `"deny"` | Default permission decision when the transport cannot determine user intent; `allow` is an opt-in escape hatch. |
 | `acp_mcp_scope` | `"isolated" | "inherit" | "custom"` | `"isolated"` | Scopes the agy child to an isolated Gemini root so it loads no MCP servers; `inherit` restores the user's own root, `custom` points at a directory of the user's choice. |
 | `acp_gemini_dir` | string | `""` | Gemini root used when `acp_mcp_scope` is `custom`; the directory must exist. |
+| `acp_max_concurrent_children` | integer >= 1 | `4` | Maximum concurrent `agy acp` child processes across all host locations in this OpenCode process; requests beyond the cap wait FIFO and are never failed fast. |
 
 **Model visibility.** The `antigravity-acp` provider is always registered, but its models are advertised only when the `agy` CLI resolves on `PATH` (or `agy_path`) and reports a version at or above `acp_min_version`. When `agy` is missing or outdated, the provider is registered with no models so the model list stays clean without errors; one line names the missing command or the minimum vs. observed version. Accounts flagged TOS-disabled or verification-required keep their models registered but disabled. The presence probe runs at most once per process and is invalidated when the binary's modification time changes (an install or upgrade).
 

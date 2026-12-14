@@ -10,6 +10,7 @@ import type { SpawnAcpProcess } from "./connection"
 import { AcpTransport, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
+import { ChildRegistry } from "./child-registry"
 
 vi.mock("./child-monitor", () => ({
   countDescendants: vi.fn(() => 0),
@@ -34,6 +35,7 @@ function contents(text: string): { role: string; parts: Array<{ text: string }> 
 function spawnOpts(overrides: {
   scenario?: Parameters<typeof createFakeAgy>[0]
   spawnProcess?: SpawnAcpProcess
+  maxConcurrentChildren?: number
 } = {}): {
   agyPath: string
   minVersion: string
@@ -44,6 +46,7 @@ function spawnOpts(overrides: {
   mcpScope: "isolated" | "inherit" | "custom"
   geminiDir: string
   disableTelemetry: boolean
+  maxConcurrentChildren: number
   spawnProcess: SpawnAcpProcess
 } {
   const scenario = overrides.scenario ?? "catalog"
@@ -57,6 +60,7 @@ function spawnOpts(overrides: {
     mcpScope: "inherit",
     geminiDir: "",
     disableTelemetry: false,
+    maxConcurrentChildren: overrides.maxConcurrentChildren ?? 4,
     spawnProcess: overrides.spawnProcess ?? (() => createFakeAgy(scenario)),
   }
 }
@@ -797,6 +801,49 @@ describe("AcpTransport", () => {
     expect(vi.mocked(countDescendants)).toHaveBeenCalledWith(1234)
     await transport.dispose()
     vi.mocked(countDescendants).mockReset()
+  })
+})
+
+describe("AcpTransport admission control", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("waits for a slot while the registry is saturated, then resolves and holds one slot; dispose frees it", async () => {
+    const registry = new ChildRegistry(1)
+    const holder = await registry.acquire() // saturate the registry
+
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("catalog"),
+      registry,
+    })
+
+    let resolved = false
+    const ensurePromise = transport.ensureConnection().then(() => {
+      resolved = true
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolved).toBe(false)
+    expect(registry.active).toBe(1)
+    expect(registry.waiting).toBe(1)
+
+    holder.release() // free the slot -> the waiter is granted
+    await vi.advanceTimersByTimeAsync(0)
+    await ensurePromise
+    expect(resolved).toBe(true)
+    expect(registry.active).toBe(1) // transport holds the slot
+    expect(registry.waiting).toBe(0)
+
+    await transport.dispose()
+    expect(registry.active).toBe(0) // slot freed
+    expect(registry.waiting).toBe(0)
   })
 })
 

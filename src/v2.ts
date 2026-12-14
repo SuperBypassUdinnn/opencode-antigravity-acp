@@ -7,6 +7,7 @@ import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plug
 
 import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
+import { childRegistry } from "./plugin/acp/child-registry.ts"
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
 import { probeAgentPresence } from "./plugin/acp/agent-presence.ts"
 import { ANTIGRAVITY_REDIRECT_URI } from "./constants.ts"
@@ -175,6 +176,8 @@ export const AntigravityV2Plugin = Plugin.define({
     let hasSavedAccounts = saved?.accounts.some((account) => account.enabled !== false && !!account.refreshToken)
     const log = createLogger("v2")
     const acpConfig = loadConfig(ctx.location.directory)
+    // Cap live agy acp children process-global across all host locations.
+    childRegistry.setLimit(acpConfig.acp_max_concurrent_children)
     const acpTransport = new AcpTransport({
       config: {
         agyPath: acpConfig.agy_path,
@@ -185,6 +188,7 @@ export const AntigravityV2Plugin = Plugin.define({
         mcpScope: acpConfig.acp_mcp_scope,
         geminiDir: acpConfig.acp_gemini_dir,
         disableTelemetry: true,
+        maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
         onDiagnostic: (level, message, fields) =>
           level === "warn" ? log.warn(message, fields) : log.debug(message, fields),
       },

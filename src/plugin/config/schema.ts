@@ -245,6 +245,15 @@ export const AntigravityConfigSchema = z.object({
    */
   acp_gemini_dir: z.string().default(""),
 
+  /**
+   * Maximum number of concurrent `agy acp` child processes across all host
+   * locations in this OpenCode process. Requests beyond the cap wait FIFO;
+   * they are never failed fast. Must be >= 1.
+   * Env override: none (config file only)
+   * @default 4
+   */
+  acp_max_concurrent_children: z.number().int().min(1).default(4),
+
   // =========================================================================
   // Thinking Blocks
   // =========================================================================
@@ -687,6 +696,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   acp_permission_fallback: "deny",
   acp_mcp_scope: "isolated",
   acp_gemini_dir: "",
+  acp_max_concurrent_children: 4,
   signature_cache: {
     enabled: true,
     memory_ttl_seconds: 3600,
