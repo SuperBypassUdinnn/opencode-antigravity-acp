@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { SseSynthesizer } from "./synthesizer"
 import type { AcpTurnResult, AcpUpdate } from "./types"
 
@@ -83,14 +84,24 @@ function synth(): SseSynthesizer {
 }
 
 describe("SseSynthesizer", () => {
-  it("pong sequence: one text delta then final STOP frame with usage totals", () => {
+  it("pong sequence: one text delta then a finish-only frame with usage totals", () => {
     const s = synth()
     s.onUpdate(messageChunk("PONG"))
     s.onTurnDone(result)
     expect(s.chunks()).toEqual([
-      `data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"PONG"}]}}]}}\n\n`,
-      `data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"PONG"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":17}}}\n\n`,
+      `data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"PONG"}]}}]}\n\n`,
+      `data: {"candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":17}}\n\n`,
     ])
+  })
+
+  it("consecutive deltas are emitted without repeating earlier text", () => {
+    const s = synth()
+    s.onUpdate(messageChunk("PO"))
+    s.onUpdate(messageChunk("NG"))
+    s.onTurnDone(result)
+    expect(s.chunks()[0]).toContain('"text":"PO"')
+    expect(s.chunks()[1]).toContain('"text":"NG"')
+    expect(s.chunks()[1]).not.toContain('"text":"PONG"')
   })
 
   it("thought chunk emits a thinking-flagged part delta", () => {
@@ -98,7 +109,7 @@ describe("SseSynthesizer", () => {
     s.onUpdate(thoughtChunk("thinking text"))
     s.onTurnDone(result)
     const first = JSON.parse(s.chunks()[0]!.slice(5).slice(0, -2))
-    expect(first.response.candidates[0].content.parts).toEqual([{ thinking: "thinking text" }])
+    expect(first.candidates[0].content.parts).toEqual([{ thinking: "thinking text" }])
   })
 
   it("tool call with two status updates emits exactly ONE narration line", () => {
@@ -147,5 +158,33 @@ describe("SseSynthesizer", () => {
     }
     const joined = new TextDecoder().decode(Buffer.concat(parts))
     expect(joined).toBe(chunks.join(""))
+  })
+
+  it("frames parse through @ai-sdk/google into text deltas and a known stop reason", async () => {
+    const s = synth()
+    s.onUpdate(messageChunk("PO"))
+    s.onUpdate(messageChunk("NG"))
+    s.onTurnDone(result)
+    const sse = s.chunks().join("")
+    const google = createGoogleGenerativeAI({
+      apiKey: "test",
+      baseURL: "https://antigravity-acp.invalid/v1beta",
+      fetch: async () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
+    })
+    const { stream } = await google("gemini-4-neon-high").doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })
+    let text = ""
+    let finishReason: unknown
+    const reader = stream.getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const part = value as { type: string; delta?: string; finishReason?: unknown }
+      if (part.type === "text-delta") text += part.delta
+      if (part.type === "finish") finishReason = part.finishReason
+    }
+    expect(text).toBe("PONG")
+    expect(finishReason).toEqual({ unified: "stop", raw: "STOP" })
   })
 })
