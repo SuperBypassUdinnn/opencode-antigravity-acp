@@ -91,6 +91,8 @@ export interface AcpTransportConfig {
   permissionFallback: "deny" | "allow"
   mcpScope: "isolated" | "inherit" | "custom"
   geminiDir: string
+  disableTelemetry: boolean
+  onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
 /**
@@ -137,6 +139,7 @@ export class AcpTransport {
   >()
   private systemPromptDegraded = false
   private isolatedDir: string | null = null
+  private readonly onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 
   constructor(opts: {
     config: AcpTransportConfig
@@ -146,6 +149,7 @@ export class AcpTransport {
     this.config = opts.config
     this.cwd = opts.cwd
     this.spawnProcess = opts.spawnProcess
+    this.onDiagnostic = opts.config.onDiagnostic ?? (() => {})
   }
 
   ensureConnection(): Promise<AcpConnection> {
@@ -526,7 +530,14 @@ export class AcpTransport {
     this.spawnPromise = null
     this.removeIsolatedDir()
     if (this.connection !== null) {
-      await this.connection.close().catch(() => {})
+      try {
+        await this.connection.close()
+        this.onDiagnostic("debug", "ACP child closed")
+      } catch (error) {
+        this.onDiagnostic("warn", "ACP child close failed", {
+          error: String(error),
+        })
+      }
       this.connection = null
     }
   }
@@ -560,7 +571,14 @@ export class AcpTransport {
   async close(): Promise<void> {
     this.removeIsolatedDir()
     if (this.connection !== null) {
-      await this.connection.close().catch(() => {})
+      try {
+        await this.connection.close()
+        this.onDiagnostic("debug", "ACP child closed")
+      } catch (error) {
+        this.onDiagnostic("warn", "ACP child close failed", {
+          error: String(error),
+        })
+      }
       this.connection = null
     }
   }
@@ -609,6 +627,8 @@ export class AcpTransport {
       cwd: this.cwd,
       sandbox: this.config.sandbox,
       geminiDir,
+      disableTelemetry: this.config.disableTelemetry,
+      onDiagnostic: this.onDiagnostic,
       spawnProcess: this.spawnProcess,
       onServerRequest: (req) => void this.handleServerRequest(req),
     }

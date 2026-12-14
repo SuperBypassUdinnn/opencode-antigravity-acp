@@ -492,6 +492,16 @@ The ACP transport core lives under `src/plugin/acp/`. `types.ts` defines the wir
 
 **Permission fallback (v1).** `session/request_permission` is answered from `acp_permission_fallback` (default `"deny"`): `mapPermissionOptions` maps `allow_once`/`reject_once` options to allow/deny, and with no OpenCode approval handler wired the transport selects the deny option by default. No `setApprovalHandler` is wired in v1 because the `@opencode-ai/plugin` `PermissionDomain.reply` shape requires `sessionID` and `requestID` that the ACP transport's `(title, options) => Promise<{ optionId }>` callback cannot synthesize; interactive approval remains a non-goal for v1, and the deny-default decision is pinned by `src/v2.test.ts`. The wire path's account rotation and enforcement machinery are untouched.
 
+### ACP child lifecycle hardening
+
+The `agy acp` child process is now spawned detached on POSIX (`detached: true`, making it the process group leader) so its whole process group can be signalled on teardown, preventing MCP server grandchildren from outliving the transport; Windows keeps the plain child kill. `AcpConnection.kill()` delegates to `createProcessTerminator(child)`, which sends `SIGTERM` to the child's process group, escalates to `SIGKILL` after 2000 ms if the child has not exited, and clears the timer once the child exits. The group-kill target is injectable (`groupKill`) so tests can observe it without signalling a real process group. `AcpProcess` exposes the child's `pid`.
+
+The child is always spawned with `--disable-telemetry` (`AcpConnectionOptions.disableTelemetry`, passed through from `AcpTransportConfig.disableTelemetry`, and set to `true` by `src/v2.ts`).
+
+Close and dispose failures are no longer swallowed. `AcpTransport` accepts an `onDiagnostic(level, message, fields?)` callback (`"warn"` or `"debug"`). In `onIdle()` and `dispose()`/`close()`, the connection close is awaited: a successful close reports `debug "ACP child closed"`; a rejected close reports `warn "ACP child close failed"` with `{ error }`.
+
+After the first successful `session/new` on a connection, `countDescendants(childPid)` (in `src/plugin/acp/child-monitor.ts`) counts the processes whose `/proc` parent chain reaches the child. It returns 0 immediately on non-Linux platforms and never throws: a malformed or vanished `/proc` entry yields 0. When the count is above zero, `onDiagnostic("warn", "agy started child processes while the isolated scope is active", { descendants: count })` is reported once per connection. The isolated scope (`--gemini-dir` fresh dir) expects zero descendants; `scripts/measure-acp-processes.mjs` reports `agy acp` process and descendant counts for live verification.
+
 ## V2 Provider Registration (`src/v2.ts`)
 
 ### `antigravity-acp` provider

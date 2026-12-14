@@ -3,11 +3,17 @@ import { mkdtempSync, rmSync, accessSync, constants } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { AcpConnection } from "./connection"
+import type { AcpProcess } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { SpawnAcpProcess } from "./connection"
 import { AcpTransport, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
+import { countDescendants } from "./child-monitor"
+
+vi.mock("./child-monitor", () => ({
+  countDescendants: vi.fn(() => 0),
+}))
 
 async function post(
   transport: AcpTransport,
@@ -37,6 +43,7 @@ function spawnOpts(overrides: {
   permissionFallback: "deny" | "allow"
   mcpScope: "isolated" | "inherit" | "custom"
   geminiDir: string
+  disableTelemetry: boolean
   spawnProcess: SpawnAcpProcess
 } {
   const scenario = overrides.scenario ?? "catalog"
@@ -49,6 +56,7 @@ function spawnOpts(overrides: {
     permissionFallback: "deny",
     mcpScope: "inherit",
     geminiDir: "",
+    disableTelemetry: false,
     spawnProcess: overrides.spawnProcess ?? (() => createFakeAgy(scenario)),
   }
 }
@@ -729,6 +737,66 @@ describe("AcpTransport", () => {
     newSessionSpy.mockRestore()
     warnSpy.mockRestore()
     await transport.dispose()
+  })
+
+  it("reports a warn diagnostic when the child cannot be closed", async () => {
+    const diagnostics: Array<{ level: string; message: string; fields?: Record<string, unknown> }> = []
+    const base = createFakeAgy("catalog")
+    const proc: AcpProcess = {
+      ...base,
+      kill(): void {
+        throw new Error("gone")
+      },
+    }
+    const transport = new AcpTransport({
+      config: {
+        ...spawnOpts(),
+        idleMs: 5000,
+        permissionFallback: "deny",
+        onDiagnostic: (level, message, fields) =>
+          diagnostics.push({ level, message, fields }),
+      },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => proc,
+    })
+    await transport.ensureConnection()
+    await transport.close()
+    const warn = diagnostics.find(
+      (d) => d.level === "warn" && d.message === "ACP child close failed",
+    )
+    expect(warn).toBeDefined()
+    expect(warn!.fields?.error).toBe("Error: gone")
+    await transport.dispose()
+  })
+
+  it("reports a warn diagnostic naming the descendant count after session/new", async () => {
+    vi.mocked(countDescendants).mockReturnValue(3)
+    const diagnostics: Array<{ level: string; message: string; fields?: Record<string, unknown> }> = []
+    const base = createFakeAgy("catalog")
+    const proc: AcpProcess = { ...base, pid: 1234 }
+    const transport = new AcpTransport({
+      config: {
+        ...spawnOpts(),
+        idleMs: 5000,
+        permissionFallback: "deny",
+        onDiagnostic: (level, message, fields) =>
+          diagnostics.push({ level, message, fields }),
+      },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => proc,
+    })
+    const conn = await transport.ensureConnection()
+    await conn.newSession("/tmp/agy-acp-transport-test")
+    const warn = diagnostics.find(
+      (d) =>
+        d.level === "warn" &&
+        d.message === "agy started child processes while the isolated scope is active",
+    )
+    expect(warn).toBeDefined()
+    expect(warn!.fields?.descendants).toBe(3)
+    expect(vi.mocked(countDescendants)).toHaveBeenCalledWith(1234)
+    await transport.dispose()
+    vi.mocked(countDescendants).mockReset()
   })
 })
 

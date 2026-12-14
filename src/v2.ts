@@ -184,6 +184,9 @@ export const AntigravityV2Plugin = Plugin.define({
         permissionFallback: acpConfig.acp_permission_fallback,
         mcpScope: acpConfig.acp_mcp_scope,
         geminiDir: acpConfig.acp_gemini_dir,
+        disableTelemetry: true,
+        onDiagnostic: (level, message, fields) =>
+          level === "warn" ? log.warn(message, fields) : log.debug(message, fields),
       },
       cwd: ctx.location.directory,
     })
