@@ -97,6 +97,22 @@ describe("AcpTransport", () => {
       expect(capturedDir !== undefined && !fsExists(capturedDir)).toBe(true)
     })
 
+    it("isolated removes the directory on close", async () => {
+      let capturedDir: string | undefined
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), mcpScope: "isolated", geminiDir: "" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: (opts) => {
+          capturedDir = opts.args[opts.args.indexOf("--gemini-dir") + 1]
+          return createFakeAgy("catalog")
+        },
+      })
+      await transport.ensureConnection()
+      expect(capturedDir !== undefined && fsExists(capturedDir)).toBe(true)
+      await transport.close()
+      expect(capturedDir !== undefined && !fsExists(capturedDir)).toBe(true)
+    })
+
     it("inherit passes no --gemini-dir", async () => {
       let capturedArgs: string[] | undefined
       const transport = new AcpTransport({
