@@ -89,7 +89,7 @@ export interface SearchArgs {
   thinking?: boolean;
 }
 
-export interface SearchResult {
+interface SearchResult {
   text: string;
   sources: Array<{ title: string; url: string }>;
   searchQueries: string[];

@@ -13,7 +13,7 @@
  */
 
 /** A sweep older than this is assumed dead and may be replaced. */
-export const DISCOVERY_STALE_MS = 10 * 60_000
+const DISCOVERY_STALE_MS = 10 * 60_000
 
 /**
  * Minimum spacing between automatic sweeps. A sweep refreshes every saved
@@ -21,7 +21,7 @@ export const DISCOVERY_STALE_MS = 10 * 60_000
  */
 export const DISCOVERY_MIN_INTERVAL_MS = 60 * 60_000
 
-export interface DiscoveryLease {
+interface DiscoveryLease {
   readonly id: number
 }
 

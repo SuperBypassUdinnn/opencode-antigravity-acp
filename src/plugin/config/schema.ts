@@ -18,7 +18,7 @@ import { z } from "zod";
  * - `round-robin`: Rotate to next account on every request. Maximum throughput.
  * - `hybrid` (default): Deterministic selection based on health score + token bucket + LRU freshness.
  */
-export const AccountSelectionStrategySchema = z.enum(['sticky', 'round-robin', 'hybrid']);
+const AccountSelectionStrategySchema = z.enum(['sticky', 'round-robin', 'hybrid']);
 export type AccountSelectionStrategy = z.infer<typeof AccountSelectionStrategySchema>;
 
 /**
@@ -28,8 +28,7 @@ export type AccountSelectionStrategy = z.infer<typeof AccountSelectionStrategySc
  *   Subagents and background tasks won't show toast notifications.
  * - `all`: Show toasts for all sessions including subagents and background tasks.
  */
-export const ToastScopeSchema = z.enum(['root_only', 'all']);
-export type ToastScope = z.infer<typeof ToastScopeSchema>;
+const ToastScopeSchema = z.enum(['root_only', 'all']);
 
 /**
  * Scheduling mode for rate limit behavior.
@@ -38,8 +37,7 @@ export type ToastScope = z.infer<typeof ToastScopeSchema>;
  * - `balance`: Switch account immediately on rate limit. Maximum availability.
  * - `performance_first`: Round-robin distribution for maximum throughput.
  */
-export const SchedulingModeSchema = z.enum(['cache_first', 'balance', 'performance_first']);
-export type SchedulingMode = z.infer<typeof SchedulingModeSchema>;
+const SchedulingModeSchema = z.enum(['cache_first', 'balance', 'performance_first']);
 
 /**
  * Signature cache configuration for persisting thinking block signatures to disk.

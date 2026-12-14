@@ -165,6 +165,4 @@ async function showLocalDevToast(client: PluginClient, version: string): Promise
   logAutoUpdate(`Local dev toast shown: v${version}`);
 }
 
-export type { UpdateCheckResult, AutoUpdateCheckerOptions } from "./types";
-export { checkForUpdate, getCachedVersion, getLatestVersion } from "./checker";
-export { invalidatePackage, invalidateCache } from "./cache";
+export type { AutoUpdateCheckerOptions } from "./types"

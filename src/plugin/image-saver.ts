@@ -51,7 +51,7 @@ function generateImageFilename(mimeType: string): string {
  * @param mimeType - The MIME type of the image (e.g., "image/jpeg")
  * @returns The absolute path to the saved image file
  */
-export function saveImageToDisk(base64Data: string, mimeType: string): string {
+function saveImageToDisk(base64Data: string, mimeType: string): string {
   try {
     const outputDir = getImageOutputDir();
     const filename = generateImageFilename(mimeType);

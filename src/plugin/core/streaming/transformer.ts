@@ -277,7 +277,7 @@ export function transformSseLine(
   return line;
 }
 
-export function cacheThinkingSignaturesFromResponse(
+function cacheThinkingSignaturesFromResponse(
   response: unknown,
   signatureSessionKey: string,
   signatureStore: SignatureStore,
@@ -650,7 +650,7 @@ export function createStreamingTransformer(
 }
 
 /** Human-readable reason for a stream abort/cancel, for the debug file. */
-export function describeStreamAbortReason(reason: unknown): string {
+function describeStreamAbortReason(reason: unknown): string {
   if (reason instanceof Error) {
     return reason.message || reason.name;
   }

@@ -33,7 +33,7 @@ export interface ProactiveRefreshConfig {
   checkIntervalSeconds: number;
 }
 
-export const DEFAULT_PROACTIVE_REFRESH_CONFIG: ProactiveRefreshConfig = {
+const DEFAULT_PROACTIVE_REFRESH_CONFIG: ProactiveRefreshConfig = {
   enabled: true,
   bufferSeconds: 1800, // 30 minutes
   checkIntervalSeconds: 300, // 5 minutes

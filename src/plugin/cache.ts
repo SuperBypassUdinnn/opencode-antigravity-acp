@@ -114,7 +114,7 @@ export function acquireDiskSignatureCache(config: SignatureCacheConfig | undefin
  * Initialize the disk-based signature cache.
  * Call this from plugin initialization when keep_thinking is enabled.
  */
-export function initDiskSignatureCache(config: SignatureCacheConfig | undefined): SignatureCache | null {
+function initDiskSignatureCache(config: SignatureCacheConfig | undefined): SignatureCache | null {
   diskCache = createSignatureCache(config);
   return diskCache;
 }
@@ -251,5 +251,5 @@ export function clearSignatureCache(sessionId?: string): void {
 // ============================================================================
 
 // Re-export SignatureCache class and factory for direct use
-export { SignatureCache, createSignatureCache } from "./cache/signature-cache";
+export { SignatureCache } from "./cache/signature-cache"
 export type { SignatureCacheConfig } from "./config";

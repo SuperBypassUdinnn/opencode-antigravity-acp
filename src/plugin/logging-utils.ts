@@ -18,7 +18,7 @@ export function isTruthyFlag(flag?: string): boolean {
   return flag === "1" || flag?.toLowerCase() === "true"
 }
 
-export function parseDebugLevel(flag: string): number {
+function parseDebugLevel(flag: string): number {
   const trimmed = flag.trim()
   if (trimmed === "2" || trimmed === "verbose") return 2
   if (trimmed === "1" || trimmed === "true") return 1

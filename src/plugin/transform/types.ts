@@ -1,50 +1,15 @@
 import type { HeaderStyle } from "../../constants";
 
-export type ModelFamily = "claude" | "gemini";
+type ModelFamily = "claude" | "gemini";
 
 export type ThinkingTier = "low" | "medium" | "high" | "xhigh";
 
-/**
- * Context for request transformation.
- * Contains all information needed to transform a request payload.
- */
-export interface TransformContext {
-  /** The resolved project ID for the API call */
-  projectId: string;
-  /** The resolved model name (after alias resolution) */
-  model: string;
-  /** The original model name from the request */
-  requestedModel: string;
-  /** Model family for routing decisions */
-  family: ModelFamily;
-  /** Whether this is a streaming request */
-  streaming: boolean;
-  /** Unique request ID for tracking */
-  requestId: string;
-  /** Session ID for signature caching */
-  sessionId?: string;
-  /** Thinking tier if specified via model suffix */
-  thinkingTier?: ThinkingTier;
-  /** Thinking budget for Claude models (derived from tier) */
-  thinkingBudget?: number;
-  /** Thinking level for Gemini 3 models (derived from tier) */
-  thinkingLevel?: string;
-}
 
-/**
- * Result of request transformation.
- */
-export interface TransformResult {
-  /** The transformed request body as JSON string */
-  body: string;
-  /** Debug information about the transformation */
-  debugInfo: TransformDebugInfo;
-}
 
 /**
  * Debug information from transformation.
  */
-export interface TransformDebugInfo {
+interface TransformDebugInfo {
   /** Which transformer was used */
   transformer: "claude" | "gemini";
   /** Number of tools in the request */

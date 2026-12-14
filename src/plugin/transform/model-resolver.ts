@@ -28,14 +28,6 @@ export const THINKING_TIER_BUDGETS = {
   default: { low: 4096, medium: 8192, high: 16384 },
 } as const;
 
-/**
- * Gemini 3 uses thinkingLevel strings instead of numeric budgets.
- * Flash supports: minimal, low, medium, high
- * Pro supports: low, high (no minimal/medium)
- * Gemini 4 adds xhigh, which is only offered by families that publish it; it is
- * carried through providerOptions as a budget sentinel, so it is not listed here.
- */
-export const GEMINI_3_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
 
 /**
  * Model aliases - maps user-friendly names to API model names.
@@ -45,7 +37,7 @@ export const GEMINI_3_THINKING_LEVELS = ["minimal", "low", "medium", "high"] as 
  * - Claude thinking variants: claude-{model}-thinking-{low,medium,high}
  * - Claude non-thinking: claude-{model} (no -thinking suffix)
  */
-export const MODEL_ALIASES: Record<string, string> = {
+const MODEL_ALIASES: Record<string, string> = {
   // Gemini 3 variants - for Gemini CLI only (tier stripped, thinkingLevel used)
   // For Antigravity, these are bypassed and full model name is kept
   "gemini-3-pro-low": "gemini-3-pro",

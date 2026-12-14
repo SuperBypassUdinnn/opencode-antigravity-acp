@@ -689,7 +689,7 @@ export function cleanJSONSchemaForAntigravity(schema: any): any {
 // END JSON SCHEMA CLEANING
 // ============================================================================
 
-export interface AntigravityApiError {
+interface AntigravityApiError {
   code?: number;
   message?: string;
   status?: string;
@@ -1827,24 +1827,12 @@ export function isEmptyResponseBody(text: string): boolean {
  * 
  * This is used after consuming a streaming response to determine if retry is needed.
  */
-export interface StreamingChunkCounter {
+interface StreamingChunkCounter {
   increment: () => void;
   getCount: () => number;
   hasContent: () => boolean;
 }
 
-export function createStreamingChunkCounter(): StreamingChunkCounter {
-  let count = 0;
-  let hasRealContent = false;
-
-  return {
-    increment: () => {
-      count++;
-    },
-    getCount: () => count,
-    hasContent: () => hasRealContent || count > 0,
-  };
-}
 
 /**
  * Checks if an SSE line contains meaningful content.
@@ -1852,7 +1840,7 @@ export function createStreamingChunkCounter(): StreamingChunkCounter {
  * @param line - A single SSE line (e.g., "data: {...}")
  * @returns true if the line contains content worth counting
  */
-export function isMeaningfulSseLine(line: string): boolean {
+function isMeaningfulSseLine(line: string): boolean {
   if (!line.startsWith("data: ")) {
     return false;
   }
@@ -2235,49 +2223,6 @@ export function fixToolResponseGrouping(contents: any[]): any[] {
   return newContents;
 }
 
-/**
- * Checks if contents have any tool call/response ID mismatches.
- * 
- * @param contents - Array of Gemini-style content messages
- * @returns Object with mismatch details
- */
-export function detectToolIdMismatches(contents: any[]): {
-  hasMismatches: boolean;
-  expectedIds: string[];
-  foundIds: string[];
-  missingIds: string[];
-  orphanIds: string[];
-} {
-  const expectedIds: string[] = [];
-  const foundIds: string[] = [];
-  
-  for (const content of contents) {
-    const parts = content.parts || [];
-    
-    for (const part of parts) {
-      if (part?.functionCall?.id) {
-        expectedIds.push(part.functionCall.id);
-      }
-      if (part?.functionResponse?.id) {
-        foundIds.push(part.functionResponse.id);
-      }
-    }
-  }
-  
-  const expectedSet = new Set(expectedIds);
-  const foundSet = new Set(foundIds);
-  
-  const missingIds = expectedIds.filter(id => !foundSet.has(id));
-  const orphanIds = foundIds.filter(id => !expectedSet.has(id));
-  
-  return {
-    hasMismatches: missingIds.length > 0 || orphanIds.length > 0,
-    expectedIds,
-    foundIds,
-    missingIds,
-    orphanIds,
-  };
-}
 
 // ============================================================================
 // CLAUDE FORMAT TOOL PAIRING (Defense in Depth)
@@ -2639,7 +2584,7 @@ export function injectToolHardeningInstruction(
  * @param contents - Gemini-style contents array
  * @returns Object with modified contents and pending call IDs map
  */
-export function assignToolIdsToContents(
+function assignToolIdsToContents(
   contents: any[]
 ): { contents: any[]; pendingCallIdsByName: Map<string, string[]>; toolCallCounter: number } {
   if (!Array.isArray(contents)) {
@@ -2683,7 +2628,7 @@ export function assignToolIdsToContents(
  * @param pendingCallIdsByName - Map of function names to pending call IDs
  * @returns Modified contents with matched response IDs
  */
-export function matchResponseIdsToContents(
+function matchResponseIdsToContents(
   contents: any[],
   pendingCallIdsByName: Map<string, string[]>
 ): any[] {
