@@ -2498,9 +2498,13 @@ describe("ACP transport registration", () => {
     const neon = adapter.models.get("gemini-4-neon-high")
     expect(neon?.name).toBe("Gemini 4 Neon (High)")
     expect(neon?.enabled).toBe(true)
+    // Core rejects a catalog model whose provider/model package is empty with
+    // UnsupportedPackageError, so every ACP model must name a loadable package.
+    expect(neon?.package).toMatch(/^aisdk:.*@ai-sdk\/google/)
     const sonnet = adapter.models.get("claude-sonnet-5-5-high")
     expect(sonnet?.name).toBe("Claude Sonnet 5.5 (High)")
     expect(sonnet?.enabled).toBe(true)
+    expect(sonnet?.package).toMatch(/^aisdk:.*@ai-sdk\/google/)
     // Carbon has no xhigh tier
     expect(adapter.models.has("gemini-4-carbon-xhigh")).toBe(false)
   })

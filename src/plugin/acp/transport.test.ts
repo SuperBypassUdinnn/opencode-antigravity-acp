@@ -462,6 +462,8 @@ describe("AcpTransport", () => {
     expect(res.headers.get("content-type")).toBe("application/json")
     const body = await res.json()
     expect(body.candidates).toBeDefined()
+    expect(body.candidates[0]?.content?.parts?.[0]?.text).toBe("PONG")
+    expect(body.candidates[0]?.finishReason).toBe("STOP")
     await transport.dispose()
   })
 

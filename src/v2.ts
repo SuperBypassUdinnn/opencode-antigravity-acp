@@ -739,7 +739,11 @@ export const AntigravityV2Plugin = Plugin.define({
       registrations.push(await ctx.provider.transform((editor) => {
         if (!editor.get(ACP_PROVIDER_ID)) {
           editor.add({
-            info: { ...Provider.Info.empty(Provider.ID.make(ACP_PROVIDER_ID)), name: "Antigravity ACP" },
+            // Core refuses to resolve a model whose package is empty
+            // (UnsupportedPackageError). The ACP transport never uses the
+            // loaded SDK: the aisdk hook below replaces it with an instance
+            // pointing at the transport, so it can reuse the Google package.
+            info: { ...Provider.Info.empty(Provider.ID.make(ACP_PROVIDER_ID)), name: "Antigravity ACP", package: GOOGLE_PACKAGE },
             models: [],
           })
         }
@@ -752,6 +756,7 @@ export const AntigravityV2Plugin = Plugin.define({
             Object.assign(model, structuredClone(Model.Info.default(acpProviderID, Model.ID.make(modelInfo.modelId))), {
               name: modelInfo.name,
               enabled: !acpDisabled,
+              package: GOOGLE_PACKAGE,
             })
           })
         }

@@ -1,13 +1,19 @@
 import type { AcpTurnResult, AcpUpdate } from "./types"
 import { formatToolNarration } from "./dialect"
 
-// Format authority (one `data: ` JSON line per frame, Antigravity envelope
-// {response:{candidates:[...]}} as src/v2.test.ts sseOk()/tosBody() and the
-// SSE handling in src/plugin.ts use):
-//   data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"..."}],"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":N,"candidatesTokenCount":N,"totalTokenCount":N}}}\n\n
-// Mid-stream text/thought/narration deltas omit finishReason; only the final
-// onTurnDone frame carries finishReason "STOP" plus usageMetadata. The stream
-// ends after the final frame (no [DONE] line), matching what OpenCode consumes.
+// Format authority (one `data: ` JSON line per frame, the native
+// generativelanguage SSE shape that @ai-sdk/google parses: candidates at the
+// top level, NOT the Antigravity backend envelope {response:{...}}. The wire
+// path unwraps that envelope in the streaming transformer; the ACP path feeds
+// the SDK directly, so any wrapper makes the SDK see zero candidates and end
+// with an unknown finish reason):
+//   data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"..."}],"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":N,"candidatesTokenCount":N,"totalTokenCount":N}}\n\n
+// Mid-stream text/thought/narration deltas omit finishReason and carry only
+// the new text, because agy agent_message_chunk notifications are deltas and
+// the SDK concatenates parts. Only the final onTurnDone frame carries
+// finishReason "STOP" plus usageMetadata; it has no content so the full turn
+// text is not appended twice. The stream ends after the final frame (no
+// [DONE] line), matching what OpenCode consumes.
 
 const CANDIDATE_INDEX = 0
 const CONTENT_ROLE = "model"
@@ -73,7 +79,7 @@ export class SseSynthesizer {
         const block = asTextBlock(u.update["content"])
         if (block) {
           this.text += block.text
-          this.enqueueTextDelta(this.text)
+          this.enqueueTextDelta(block.text)
         }
         return
       }
@@ -81,7 +87,7 @@ export class SseSynthesizer {
         const block = asTextBlock(u.update["content"])
         if (block) {
           this.thinking += block.text
-          this.enqueueThinkingDelta(this.thinking)
+          this.enqueueThinkingDelta(block.text)
         }
         return
       }
@@ -122,23 +128,19 @@ export class SseSynthesizer {
 
   onTurnDone(result: AcpTurnResult): void {
     const resolved = result.usage ?? this.usage
+    // Gemini closes a stream with a finish-only chunk; repeating the turn text
+    // here would make the SDK append the whole message a second time.
     const frame = {
-      response: {
-        candidates: [
-          {
-            index: CANDIDATE_INDEX,
-            content: {
-              role: CONTENT_ROLE,
-              parts: [{ text: this.text }],
-            },
-            finishReason: "STOP",
-          },
-        ],
-        usageMetadata: {
-          promptTokenCount: resolved.inputTokens,
-          candidatesTokenCount: resolved.outputTokens,
-          totalTokenCount: resolved.totalTokens,
+      candidates: [
+        {
+          index: CANDIDATE_INDEX,
+          finishReason: "STOP",
         },
+      ],
+      usageMetadata: {
+        promptTokenCount: resolved.inputTokens,
+        candidatesTokenCount: resolved.outputTokens,
+        totalTokenCount: resolved.totalTokens,
       },
     }
     this.frames.push(`data: ${JSON.stringify(frame)}\n\n`)
@@ -162,27 +164,23 @@ export class SseSynthesizer {
 
   private enqueueTextDelta(text: string): void {
     this.frames.push(`data: ${JSON.stringify({
-      response: {
-        candidates: [
-          {
-            index: CANDIDATE_INDEX,
-            content: { role: CONTENT_ROLE, parts: [{ text }] },
-          },
-        ],
-      },
+      candidates: [
+        {
+          index: CANDIDATE_INDEX,
+          content: { role: CONTENT_ROLE, parts: [{ text }] },
+        },
+      ],
     })}\n\n`)
   }
 
   private enqueueThinkingDelta(thinking: string): void {
     this.frames.push(`data: ${JSON.stringify({
-      response: {
-        candidates: [
-          {
-            index: CANDIDATE_INDEX,
-            content: { role: CONTENT_ROLE, parts: [{ thinking }] },
-          },
-        ],
-      },
+      candidates: [
+        {
+          index: CANDIDATE_INDEX,
+          content: { role: CONTENT_ROLE, parts: [{ thinking }] },
+        },
+      ],
     })}\n\n`)
   }
 }

@@ -413,11 +413,11 @@ export class AcpTransport {
     const chunks = synthesizer.chunks()
     let text = ""
     for (const chunk of chunks) {
-      const m2 = chunk.match(/^data: (.+)$/)
+      const m2 = chunk.match(/^data: (.+)$/m)
       if (m2) {
         try {
           const frame = JSON.parse(m2[1]!)
-          const parts = frame.response?.candidates?.[0]?.content?.parts
+          const parts = frame.candidates?.[0]?.content?.parts
           if (Array.isArray(parts)) {
             for (const part of parts) {
               if (part && typeof part === "object" && typeof (part as { text?: string }).text === "string") {
