@@ -494,7 +494,7 @@ The ACP transport core lives under `src/plugin/acp/`. `types.ts` defines the wir
 
 ### ACP child lifecycle hardening
 
-The `agy acp` child process is now spawned detached on POSIX (`detached: true`, making it the process group leader) so its whole process group can be signalled on teardown, preventing MCP server grandchildren from outliving the transport; Windows keeps the plain child kill. `AcpConnection.kill()` delegates to `createProcessTerminator(child)`, which sends `SIGTERM` to the child's process group, escalates to `SIGKILL` after 2000 ms if the child has not exited, and clears the timer once the child exits. The group-kill target is injectable (`groupKill`) so tests can observe it without signalling a real process group. `AcpProcess` exposes the child's `pid`.
+The `agy acp` child process is now spawned detached on POSIX (`detached: true`, making it the process group leader) so its whole process group can be signalled on teardown, preventing MCP server grandchildren from outliving the transport; Windows keeps the plain child kill. `AcpConnection.kill()` delegates to `createProcessTerminator(child)`, which sends `SIGTERM` to the child's process group, escalates to `SIGKILL` after 2000 ms if the child has not exited, and clears the kill timer whether the child exits normally or abnormally (so a rejected `exited()` never escapes as an unhandled rejection). The group-kill target is injectable (`groupKill`) so tests can observe it without signalling a real process group. `AcpProcess` exposes the child's `pid`.
 
 The child is always spawned with `--disable-telemetry` (`AcpConnectionOptions.disableTelemetry`, passed through from `AcpTransportConfig.disableTelemetry`, and set to `true` by `src/v2.ts`).
 
