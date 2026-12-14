@@ -20,6 +20,7 @@ import {
   mapPermissionOptions,
 } from "./dialect"
 import type { GeminiContent } from "./session-map"
+import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
 
 /**
  * Extract the notice-relevant text from a session/update notification:
@@ -92,6 +93,7 @@ export interface AcpTransportConfig {
   mcpScope: "isolated" | "inherit" | "custom"
   geminiDir: string
   disableTelemetry: boolean
+  maxConcurrentChildren: number
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
@@ -116,7 +118,9 @@ export class AcpTransport {
   private readonly config: AcpTransportConfig
   private readonly cwd: string
   private readonly spawnProcess: SpawnAcpProcess | undefined
+  private readonly registry: ChildRegistry
   private connection: AcpConnection | null = null
+  private slot: Slot | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
   private activityCount = 0
@@ -145,10 +149,12 @@ export class AcpTransport {
     config: AcpTransportConfig
     cwd: string
     spawnProcess?: SpawnAcpProcess
+    registry?: ChildRegistry
   }) {
     this.config = opts.config
     this.cwd = opts.cwd
     this.spawnProcess = opts.spawnProcess
+    this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.config.onDiagnostic ?? (() => {})
   }
 
@@ -540,6 +546,7 @@ export class AcpTransport {
       }
       this.connection = null
     }
+    this.releaseSlot()
   }
 
   private armIdleTimer(): void {
@@ -581,6 +588,7 @@ export class AcpTransport {
       }
       this.connection = null
     }
+    this.releaseSlot()
   }
 
   private removeIsolatedDir(): void {
@@ -602,41 +610,60 @@ export class AcpTransport {
     }
   }
 
+  /** Release the slot held by this connection, exactly once, idempotently. */
+  private releaseSlot(): void {
+    if (this.slot !== null) {
+      this.slot.release()
+      this.slot = null
+    }
+  }
+
   private async spawnConnection(): Promise<AcpConnection> {
-    let geminiDir: string | undefined
-    switch (this.config.mcpScope) {
-      case "inherit":
-        geminiDir = undefined
-        break
-      case "custom":
-        if (!this.fsExistsDir(this.config.geminiDir)) {
-          throw new Error(
-            `acp_gemini_dir does not exist or is not a directory: "${this.config.geminiDir}"`,
-          )
-        }
-        geminiDir = this.config.geminiDir
-        break
-      case "isolated":
-        geminiDir = mkdtempSync(join(tmpdir(), "agy-acp-gemini-"))
-        this.isolatedDir = geminiDir
-        break
+    // Acquire a child slot before spawning; it is released on every exit path
+    // (spawn failure, dispose, idle close, unexpected child exit) so the
+    // queue can never deadlock.
+    const slot = await this.registry.acquire()
+    if (this.disposed) {
+      slot.release()
+      throw new Error("transport disposed")
     }
-    const opts: AcpConnectionOptions = {
-      command: this.config.agyPath,
-      minVersion: this.config.minVersion,
-      cwd: this.cwd,
-      sandbox: this.config.sandbox,
-      geminiDir,
-      disableTelemetry: this.config.disableTelemetry,
-      onDiagnostic: this.onDiagnostic,
-      spawnProcess: this.spawnProcess,
-      onServerRequest: (req) => void this.handleServerRequest(req),
-    }
-    return AcpConnection.spawn(opts).then((connection) => {
+    this.slot = slot
+    try {
+      let geminiDir: string | undefined
+      switch (this.config.mcpScope) {
+        case "inherit":
+          geminiDir = undefined
+          break
+        case "custom":
+          if (!this.fsExistsDir(this.config.geminiDir)) {
+            throw new Error(
+              `acp_gemini_dir does not exist or is not a directory: "${this.config.geminiDir}"`,
+            )
+          }
+          geminiDir = this.config.geminiDir
+          break
+        case "isolated":
+          geminiDir = mkdtempSync(join(tmpdir(), "agy-acp-gemini-"))
+          this.isolatedDir = geminiDir
+          break
+      }
+      const opts: AcpConnectionOptions = {
+        command: this.config.agyPath,
+        minVersion: this.config.minVersion,
+        cwd: this.cwd,
+        sandbox: this.config.sandbox,
+        geminiDir,
+        disableTelemetry: this.config.disableTelemetry,
+        onDiagnostic: this.onDiagnostic,
+        spawnProcess: this.spawnProcess,
+        onServerRequest: (req) => void this.handleServerRequest(req),
+      }
+      const connection = await AcpConnection.spawn(opts)
       this.spawnPromise = null
       if (this.disposed) {
         void connection.close()
         this.removeIsolatedDir()
+        this.releaseSlot()
         this.connection = null
         throw new Error("transport disposed")
       }
@@ -646,13 +673,16 @@ export class AcpTransport {
       this.armIdleTimer()
       connection.process.exited().then(() => {
         this.removeIsolatedDir()
+        this.releaseSlot()
+        this.connection = null
       })
       return connection
-    }).catch((err) => {
+    } catch (err) {
       this.spawnPromise = null
       this.removeIsolatedDir()
+      this.releaseSlot()
       throw err
-    })
+    }
   }
 }
 
