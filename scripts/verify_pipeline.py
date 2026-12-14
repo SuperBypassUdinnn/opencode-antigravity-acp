@@ -12,26 +12,40 @@ from pathlib import Path
 failures = 0
 
 
-def run_check(cmd: list[str], cwd: Path | None = None, name: str = "") -> bool:
+def run_check(
+    cmd: list[str], cwd: Path | None = None, name: str = "", timeout: int | None = None
+) -> bool:
     global failures
     label = name or " ".join(cmd)
     cwd_str = str(cwd) if cwd else "."
     print(f"[*] Running {label} in {cwd_str}...", flush=True)
     try:
-        res = subprocess.run(cmd, check=False, cwd=cwd, text=True, capture_output=True)
-        if res.returncode != 0:
-            print(f"[FAIL] {label} failed with code {res.returncode}:", file=sys.stderr)
-            if res.stdout:
-                print(res.stdout, file=sys.stderr)
-            if res.stderr:
-                print(res.stderr, file=sys.stderr)
-            failures += 1
-            return False
-        else:
-            print(f"[PASS] {label}")
-            return True
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
     except FileNotFoundError:
         print(f"[WARN] Command {cmd[0]} not found. Skipping {label}.")
+        return True
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        limit = timeout if timeout is not None else "unbounded"
+        print(f"[FAIL] {label} timed out after {limit}s", file=sys.stderr)
+        failures += 1
+        return False
+    res = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    if res.returncode != 0:
+        print(f"[FAIL] {label} failed with code {res.returncode}:", file=sys.stderr)
+        if res.stdout:
+            print(res.stdout, file=sys.stderr)
+        if res.stderr:
+            print(res.stderr, file=sys.stderr)
+        failures += 1
+        return False
+    else:
+        print(f"[PASS] {label}")
         return True
 
 
@@ -57,16 +71,33 @@ def report_dead_code(label: str, findings: list[str], block: bool) -> None:
 
 
 def run_dead_code(
-    cmd: list[str], cwd: Path | None = None, name: str = "", block: bool = False
+    cmd: list[str],
+    cwd: Path | None = None,
+    name: str = "",
+    block: bool = False,
+    timeout: int | None = None,
 ) -> None:
     # Run a dead-code analyzer; findings block in full mode, warn in --fast.
     label = name or " ".join(cmd)
     print(f"[*] Dead-code scan: {label}...", flush=True)
     try:
-        res = subprocess.run(cmd, check=False, cwd=cwd, text=True, capture_output=True)
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
     except FileNotFoundError:
         warn_dead_code_skip(cmd[0])
         return
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        limit = timeout if timeout is not None else "unbounded"
+        print(f"[FAIL] {label} timed out after {limit}s", file=sys.stderr)
+        global failures
+        failures += 1
+        return
+    res = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     if res.returncode == 0:
         print(f"[PASS] {label}")
         return
@@ -167,12 +198,19 @@ def main() -> int:
     ]
     for pkg in pkg_files:
         workdir = pkg.parent
-        runner = "bun" if shutil.which("bun") else "npm"
+        # npm-first selection: npm runs the package's declared test script
+        # (vitest run); bun only as a fallback when npm is missing.
+        runner = "npm" if shutil.which("npm") else "bun"
         if not fast_mode:
-            run_check([runner, "test"], cwd=workdir, name=f"npm test ({workdir})")
+            run_check([runner, "test"], cwd=workdir, name=f"npm test ({workdir})", timeout=900)
         # This repository standardizes on tsc --noEmit as the static gate (no
         # linter configured); typecheck runs in both fast and full modes.
-        run_check([runner, "run", "typecheck"], cwd=workdir, name=f"npm typecheck ({workdir})")
+        run_check(
+            [runner, "run", "typecheck"],
+            cwd=workdir,
+            name=f"npm typecheck ({workdir})",
+            timeout=300,
+        )
 
     # TypeScript/Node dead-code gate (knip: unused exports & declarations; scope the
     # gate via ignorePatterns in knip.json with rationale comments)
@@ -185,7 +223,11 @@ def main() -> int:
     for tdir in ts_pkgs:
         if (tdir / "node_modules" / ".bin" / "knip").exists() or shutil.which("knip"):
             run_dead_code(
-                ["npx", "knip"], cwd=tdir, name=f"knip ({tdir})", block=not fast_mode
+                ["npx", "knip"],
+                cwd=tdir,
+                name=f"knip ({tdir})",
+                block=not fast_mode,
+                timeout=300,
             )
             knip_ran = True
         elif not fast_mode and shutil.which("npx"):
@@ -195,6 +237,7 @@ def main() -> int:
                 cwd=tdir,
                 name=f"knip ({tdir})",
                 block=not fast_mode,
+                timeout=300,
             )
             knip_ran = True
     if ts_pkgs and not knip_ran:
@@ -203,7 +246,11 @@ def main() -> int:
     # Documentation consistency gate
     doc_check = Path("scripts/doc_drift_check.py")
     if doc_check.exists():
-        run_check([sys.executable, str(doc_check), "--check"], name="doc drift check")
+        run_check(
+            [sys.executable, str(doc_check), "--check"],
+            name="doc drift check",
+            timeout=120,
+        )
     else:
         print(
             "[WARN] scripts/doc_drift_check.py not found. "
