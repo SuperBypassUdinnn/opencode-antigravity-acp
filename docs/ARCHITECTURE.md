@@ -534,6 +534,8 @@ node scripts/measure-acp-processes.mjs --json
 - `descendants of agy acp processes`: transitive descendant count of those `agy acp` roots (MCP servers and their children).
 - `opencode serve tree PSS` / `opencode serve tree process count`: summed PSS and total process count of the `opencode serve` root and all its descendants, in MB. At rest this measures OpenCode's baseline footprint; comparing against a loaded ACP turn quantifies the child-process cost the hardening targets.
 
+**Process footprint acceptance criteria** (verified with `scripts/measure-acp-processes.mjs`): zero ACP children at rest, at most one ACP child with zero descendants during a request, and process-tree PSS below 2 GB.
+
 `--json` emits the same fields as a JSON object so two runs can be diffed.
 
 ---
