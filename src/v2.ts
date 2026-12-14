@@ -185,6 +185,12 @@ export const AntigravityV2Plugin = Plugin.define({
       cwd: ctx.location.directory,
     })
     const acpCachedResult = AcpCatalogCacheSchema.safeParse(await ctx.storage.get(ACP_MODEL_CATALOG_KEY))
+    // The ACP catalog refresh spawns an agy child process (which in turn loads
+    // every MCP server in the user's Antigravity configuration), so it must not
+    // run at plugin boot: every booted location would spawn one. It is
+    // deferred to the first ACP model request, at most once per process, and
+    // never blocks or fails the model request itself.
+    let acpCatalogRefreshRequested = false
     const acpCached = acpCachedResult.success ? acpCachedResult.data?.models : undefined
     const acpModels = mergeCatalog(acpCached, undefined)
     const cachedResult = ModelCatalogCacheSchema.safeParse(await ctx.storage.get("model-catalog"))
@@ -815,6 +821,21 @@ export const AntigravityV2Plugin = Plugin.define({
       }, { providerID: PROVIDER_ID }))
 
       registrations.push(await ctx.aisdk.hook("sdk", async (event) => {
+        // First ACP model request: kick off a one-shot catalog refresh in the
+        // background so the next registration can use the discovered models.
+        // At most one attempt per process; failures keep the static catalog.
+        if (!acpCatalogRefreshRequested) {
+          acpCatalogRefreshRequested = true
+          void (async () => {
+            try {
+              const conn = await acpTransport.ensureConnection()
+              const info = await conn.newSession(ctx.location.directory)
+              await ctx.storage.set(ACP_MODEL_CATALOG_KEY, JSON.parse(JSON.stringify({ version: 1, updatedAt: Date.now(), models: info.models.availableModels })))
+            } catch (error) {
+              log.debug("ACP catalog refresh unavailable; keeping the static catalog", { error: String(error) })
+            }
+          })()
+        }
         event.sdk = createGoogleGenerativeAI({
           ...event.options,
           fetch: (input, init) => acpTransport.fetch(input, init),
@@ -886,17 +907,6 @@ export const AntigravityV2Plugin = Plugin.define({
           }
         }
       })().catch(() => undefined)
-      // Refresh the ACP catalog after a successful transport spawn so the next
-      // registration picks up discovered models instead of the static fallback.
-      void (async () => {
-        try {
-          const conn = await acpTransport.ensureConnection()
-          const info = await conn.newSession(ctx.location.directory)
-          await ctx.storage.set(ACP_MODEL_CATALOG_KEY, JSON.parse(JSON.stringify({ version: 1, updatedAt: Date.now(), models: info.models.availableModels })))
-        } catch {
-          // Static catalog is the fallback when agy is unavailable.
-        }
-      })()
       return cleanup
     } catch (error) {
       await cleanup()
