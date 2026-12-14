@@ -69,6 +69,8 @@ Seven config keys in `~/.config/opencode/antigravity.json` (config file only, no
 | `acp_mcp_scope` | `"isolated" | "inherit" | "custom"` | `"isolated"` | Scopes the agy child to an isolated Gemini root so it loads no MCP servers; `inherit` restores the user's own root, `custom` points at a directory of the user's choice. |
 | `acp_gemini_dir` | string | `""` | Gemini root used when `acp_mcp_scope` is `custom`; the directory must exist. |
 
+**Model visibility.** The `antigravity-acp` provider is always registered, but its models are advertised only when the `agy` CLI resolves on `PATH` (or `agy_path`) and reports a version at or above `acp_min_version`. When `agy` is missing or outdated, the provider is registered with no models so the model list stays clean without errors; one line names the missing command or the minimum vs. observed version. Accounts flagged TOS-disabled or verification-required keep their models registered but disabled. The presence probe runs at most once per process and is invalidated when the binary's modification time changes (an install or upgrade).
+
 Manual account switching: switching is performed by the user at the agy level (`agy login` / `agy logout`, or per-account `--gemini-dir` homes). Keep N small (2-5 accounts). Keep the paid account outside the free-account cycle, in a separate home. Do not automate switching: the plugin never switches accounts, and after a manual switch the transport rebuilds session state so nothing stale crosses the account boundary.
 
 Inside OpenCode, open **`/antigravity`** (or **`/ag`**) to:

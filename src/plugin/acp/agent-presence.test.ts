@@ -1,0 +1,110 @@
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
+import { access, stat } from "node:fs/promises"
+import { type Stats } from "node:fs"
+import { probeAgentPresence, resetAgentPresenceCache } from "./agent-presence.ts"
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>()
+  return {
+    ...actual,
+    access: vi.fn<(path: string) => Promise<void>>(),
+    stat: vi.fn<(path: string) => Promise<Stats>>(),
+  }
+})
+
+const mockedAccess = vi.mocked(access)
+const mockedStat = vi.mocked(stat)
+
+beforeEach(() => {
+  resetAgentPresenceCache()
+  mockedAccess.mockReset()
+  mockedStat.mockReset()
+})
+
+afterEach(() => {
+  resetAgentPresenceCache()
+  vi.restoreAllMocks()
+})
+
+describe("probeAgentPresence", () => {
+  it("reports not-found without spawning when the command does not resolve on PATH", async () => {
+    const spawnVersion = vi.fn(async () => "1.5.30")
+    mockedAccess.mockRejectedValue(new Error("ENOENT"))
+    const result = await probeAgentPresence({
+      command: "nonexistent-agy",
+      minVersion: "1.5.22",
+      spawnVersion,
+    })
+    expect(result).toEqual({ available: false, version: "", minimum: "1.5.22", reason: "not-found" })
+    expect(spawnVersion).not.toHaveBeenCalled()
+  })
+
+  it("reports available when the observed version meets the minimum", async () => {
+    const spawnVersion = vi.fn(async () => "agy 1.5.30")
+    mockedAccess.mockResolvedValue(undefined)
+    mockedStat.mockResolvedValue({ mtimeMs: 1000 } as unknown as Stats)
+    const result = await probeAgentPresence({
+      command: "/usr/bin/agy",
+      minVersion: "1.5.22",
+      spawnVersion,
+    })
+    expect(result).toEqual({ available: true, version: "1.5.30", minimum: "1.5.22" })
+    expect(spawnVersion).toHaveBeenCalledTimes(1)
+    expect(spawnVersion).toHaveBeenCalledWith("/usr/bin/agy")
+  })
+
+  it("reports outdated when the observed version is below the minimum", async () => {
+    const spawnVersion = vi.fn(async () => "1.5.10")
+    mockedAccess.mockResolvedValue(undefined)
+    mockedStat.mockResolvedValue({ mtimeMs: 1000 } as unknown as Stats)
+    const result = await probeAgentPresence({
+      command: "/usr/bin/agy",
+      minVersion: "1.5.22",
+      spawnVersion,
+    })
+    expect(result).toEqual({ available: false, version: "1.5.10", minimum: "1.5.22", reason: "outdated" })
+    expect(spawnVersion).toHaveBeenCalledTimes(1)
+  })
+
+  it("caches by binary path plus mtime, re-probing after the mtime changes", async () => {
+    const spawnVersion = vi.fn(async () => "1.5.30")
+    mockedAccess.mockResolvedValue(undefined)
+    mockedStat.mockResolvedValue({ mtimeMs: 1000 } as unknown as Stats)
+    const first = await probeAgentPresence({
+      command: "/usr/bin/agy",
+      minVersion: "1.5.22",
+      spawnVersion,
+    })
+    expect(first.available).toBe(true)
+    expect(spawnVersion).toHaveBeenCalledTimes(1)
+
+    const second = await probeAgentPresence({
+      command: "/usr/bin/agy",
+      minVersion: "1.5.22",
+      spawnVersion,
+    })
+    expect(second).toBe(first)
+    expect(spawnVersion).toHaveBeenCalledTimes(1)
+
+    mockedStat.mockResolvedValue({ mtimeMs: 2000 } as unknown as Stats)
+    const third = await probeAgentPresence({
+      command: "/usr/bin/agy",
+      minVersion: "1.5.22",
+      spawnVersion,
+    })
+    expect(third.available).toBe(true)
+    expect(spawnVersion).toHaveBeenCalledTimes(2)
+  })
+
+  it("reports unreadable when the version output cannot be parsed", async () => {
+    const spawnVersion = vi.fn(async () => "not a version")
+    mockedAccess.mockResolvedValue(undefined)
+    mockedStat.mockResolvedValue({ mtimeMs: 1000 } as unknown as Stats)
+    const result = await probeAgentPresence({
+      command: "/usr/bin/agy",
+      minVersion: "1.5.22",
+      spawnVersion,
+    })
+    expect(result).toEqual({ available: false, version: "", minimum: "1.5.22", reason: "unreadable" })
+  })
+})
