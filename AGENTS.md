@@ -158,7 +158,7 @@ The only identity on the wire is the Hub User-Agent (`antigravity/hub/<version> 
 - Install hooks once per clone: `bash scripts/install_git_hooks.sh` (sets `git config core.hooksPath .githooks`).
 - Pre-commit hook: `python3 scripts/verify_pipeline.py --fast` — typecheck, knip dead-code warnings, documentation drift gate.
 - Full verification: `python3 scripts/verify_pipeline.py` — adds `npm test` and turns knip findings blocking.
-- Runner selection: `npm` is used when on `PATH`, falling back to `bun`; each package's declared `test` script runs via `npm test` (vitest run). Every check is bounded by a timeout — 900 s for the test step, 300 s for type check and knip, 120 s for the documentation drift gate — and a timeout fails the check with the elapsed limit instead of hanging the pipeline.
+- Runner selection: `npm` is used when on `PATH`, falling back to `bun`; each package's declared `test` script runs via `npm test` (vitest run). Every check is bounded by a timeout — 900 s for the test step, 300 s for type check and knip, 120 s for the documentation drift gate — and a timeout fails the check with the elapsed limit instead of hanging the pipeline. Timeout messages render the limit accurately (numeric limit in seconds, or "unbounded" when no limit is set).
 - Windows contributors: run the Python commands with `python` instead of `python3`; bash hooks require Git Bash or WSL.
 
 ### Pre-Commit Code Review

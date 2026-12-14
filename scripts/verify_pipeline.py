@@ -31,8 +31,11 @@ def run_check(
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.communicate()
-        limit = timeout if timeout is not None else "unbounded"
-        print(f"[FAIL] {label} timed out after {limit}s", file=sys.stderr)
+        if timeout is None:
+            limit_str = "unbounded"
+        else:
+            limit_str = f"{timeout}s"
+        print(f"[FAIL] {label} timed out after {limit_str}", file=sys.stderr)
         failures += 1
         return False
     res = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
@@ -92,8 +95,11 @@ def run_dead_code(
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.communicate()
-        limit = timeout if timeout is not None else "unbounded"
-        print(f"[FAIL] {label} timed out after {limit}s", file=sys.stderr)
+        if timeout is None:
+            limit_str = "unbounded"
+        else:
+            limit_str = f"{timeout}s"
+        print(f"[FAIL] {label} timed out after {limit_str}", file=sys.stderr)
         global failures
         failures += 1
         return
