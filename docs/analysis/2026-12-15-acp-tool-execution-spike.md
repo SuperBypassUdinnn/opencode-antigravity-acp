@@ -15,23 +15,33 @@ This spike is read-only (no production code changes). It pins four facts about l
 
 ## Q1 — Does session/set_model change the model agy uses?
 
-**Command:** `node probe-1-set-model.mjs /usr/bin/agy /tmp/opencode/agy-spike-q1`
+**Command:** `node probe-1-set-model.mjs /usr/bin/agy /tmp/opencode/agy-spike-q1` (primary), plus `node probe-1b-list.mjs /usr/bin/agy /tmp/opencode/agy-spike-q1-rev` (prescribed-method check).
 Handshake: `initialize` (fs/terminal `false`) → `session/new` → `session/prompt` asking the model to name itself (`MODELID:<name>`) → `session/set_model` with `{sessionId, modelId:"gemini-4-hydrogen-high"}` → `session/prompt` again.
+
+**Prescribed methods checked (do not expose the model):**
+- `session/list` returns `{"sessions":[]}` — it lists sessions and carries no `currentModelId`, so it cannot verify the model change.
+- `session_info_update` notification's `_meta` is `{}` — empty, no model/turnUsage info there.
+
+**Method that works:** the `config_option_update` notification's `currentValue`, corroborated by the model's self-report.
 
 **Relevant output:**
 ```
 << session/new sessionId=b3dc1b0b-... defaultModel=gemini-4-neon-high
-UPD agent_message_chunk +=21 "MODELID:Gemini 4 Neon"
+<< session/list BEFORE={"sessions":[]}
 << set_model result={}
+<< session/list AFTER={"sessions":[]}
+UPD session_info_update _meta={}
 UPD config_option_update ... currentValue="gemini-4-hydrogen" ...
-UPD agent_message_chunk +=25 "MODELID:Gemini 4 Hydrogen"
+UPD agent_message_chunk +=21 "MODELID:Gemini 4 Neon"     (before set_model)
+UPD agent_message_chunk +=25 "MODELID:Gemini 4 Hydrogen"  (after set_model)
 ```
 
-**Verdict: VERIFIED YES.** `session/set_model` accepts parameter `modelId` (not `model`; `model` returns `Unknown model ID:`). `set_model({sessionId, modelId:"gemini-4-hydrogen-high"})` returns `{}` and actually changes the model: before the call the model reported `Gemini 4 Neon`, after it reported `Gemini 4 Hydrogen`, and a `config_option_update` notification showed `currentValue` flipped to `gemini-4-hydrogen`.
+**Verdict: VERIFIED YES.** `session/set_model` accepts parameter `modelId` (not `model`; `model` returns `Unknown model ID:`). `set_model({sessionId, modelId:"gemini-4-hydrogen-high"})` returns `{}` and actually changes the model: before the call the model reported `Gemini 4 Neon` (default `gemini-4-neon-high`), after it reported `Gemini 4 Hydrogen`, and the `config_option_update` notification showed `currentValue` flip to `gemini-4-hydrogen`.
 
-**Verification method that works:** ask the model to name itself before and after `set_model`, comparing the reported name to the expected `gemini-4-hydrogen-high` vs the default `gemini-4-neon-high`. `session/state` is not implemented (method-not-found) and is not needed; `session/list` is implemented but the model name delta plus `config_option_update` is sufficient evidence.
+**Id-form caveat (implementation):** the probe passed `modelId:"gemini-4-hydrogen-high"` (the full OpenCode model id). agy echoed back `currentValue:"gemini-4-hydrogen"` (a shortened/canonical form, without the `-high` suffix). Implementation should pass the full OpenCode model id to `set_model` and must not rely on `currentValue` matching the passed id exactly; agy normalizes the echoed form.
 
-**Recommendation for D1:** after `session/new` (and after respawn/load/fork), call `session/set_model` with `{sessionId, modelId:<OpenCode model id>}`. A rejected id is ignored silently. Map the OpenCode model id (e.g. `gemini-4-hydrogen-high`) to the ID form agy accepts; agy's reported display name (`Gemini 4 Hydrogen`) is not the ID.
+**Recommendation for D1:** after `session/new` (and after respawn/load/fork), call `session/set_model` with `{sessionId, modelId:<OpenCode model id>}`. A rejected id is ignored silently. `session/state` is not implemented (method-not-found) and is not needed.
+
 
 ## Q2 — Do file tools need client fs/* methods?
 
@@ -107,6 +117,7 @@ The flag changes exactly three observable things: permission requests are suppre
 
 Probe scripts (scratch, outside the repo, under `~/.local/state/opencode-work/agy-acp-tool-spike/`):
 - `probe-1-set-model.mjs` — Q1: `session/set_model` model-change verification
+- `probe-1b-list.mjs` — Q1: prescribed-method check (`session/list`, `session_info_update._meta`)
 - `probe-2-fs.mjs` — Q2: file tools vs client `fs/*` requests
 - `probe-3-config.mjs` / `probe-3b-config.mjs` / `probe-3d-config.mjs` — Q3: `set_config_option` param shapes and scoped-grant test
 - `probe-4-skip.mjs` — Q4: notification-sequence diff with/without `--dangerously-skip-permissions`
