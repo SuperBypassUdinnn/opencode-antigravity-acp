@@ -57,7 +57,7 @@ agy login
 
 Select `antigravity-acp/*` models in the model picker, for example `antigravity-acp/gemini-4-neon-high`. Catalog ids match agy's model ids, so thinking level is already encoded in the id and no variant mapping is needed.
 
-Seven config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
+Eight config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
@@ -66,6 +66,7 @@ Seven config keys in `~/.config/opencode/antigravity.json` (config file only, no
 | `acp_sandbox` | boolean | `false` | Runs the child with `--sandbox` when true (terminal restrictions; model calls are not disabled). |
 | `acp_idle_ms` | positive integer | `600000` | Idle timeout in milliseconds before the singleton `agy acp` child is shut down. |
 | `acp_permission_fallback` | `"deny" | "allow"` | `"deny"` | Default permission decision when the transport cannot determine user intent; `allow` is an opt-in escape hatch. |
+| `acp_auto_approve` | boolean | `false` | Opt-in tool execution: spawns `agy acp` with `--dangerously-skip-permissions` so agy's tools run without asking. RISK: agy may run arbitrary commands in the workspace (read/write files, execute processes). Only enable when you trust the model and the workspace is disposable or isolated. Config file only. |
 | `acp_mcp_scope` | `"isolated" | "inherit" | "custom"` | `"isolated"` | Scopes the agy child to an isolated Gemini root so it loads no MCP servers; `inherit` restores the user's own root, `custom` points at a directory of the user's choice. |
 | `acp_gemini_dir` | string | `""` | Gemini root used when `acp_mcp_scope` is `custom`; the directory must exist. |
 | `acp_max_concurrent_children` | integer >= 1 | `4` | Maximum concurrent `agy acp` child processes across all host locations in this OpenCode process; requests beyond the cap wait FIFO and are never failed fast. |

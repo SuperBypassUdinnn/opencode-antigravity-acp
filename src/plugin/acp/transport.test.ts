@@ -36,6 +36,7 @@ function spawnOpts(overrides: {
   scenario?: Parameters<typeof createFakeAgy>[0]
   spawnProcess?: SpawnAcpProcess
   maxConcurrentChildren?: number
+  autoApprove?: boolean
 } = {}): {
   agyPath: string
   minVersion: string
@@ -43,6 +44,7 @@ function spawnOpts(overrides: {
   sandbox: boolean
   idleMs: number
   permissionFallback: "deny" | "allow"
+  autoApprove: boolean
   mcpScope: "isolated" | "inherit" | "custom"
   geminiDir: string
   disableTelemetry: boolean
@@ -57,6 +59,7 @@ function spawnOpts(overrides: {
     sandbox: false,
     idleMs: 50,
     permissionFallback: "deny",
+    autoApprove: overrides.autoApprove ?? false,
     mcpScope: "inherit",
     geminiDir: "",
     disableTelemetry: false,
@@ -167,6 +170,37 @@ describe("AcpTransport", () => {
       await expect(transport.ensureConnection()).rejects.toThrow(dir)
       await transport.dispose()
     })
+  })
+
+  it("spawns agy with --dangerously-skip-permissions when autoApprove is true", async () => {
+    let capturedArgs: string[] | undefined
+    const transport = new AcpTransport({
+      config: { ...spawnOpts({ autoApprove: true }), idleMs: 5000 },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return createFakeAgy("catalog")
+      },
+    })
+    await transport.ensureConnection()
+    expect(capturedArgs).toEqual(["acp", "--dangerously-skip-permissions"])
+    await transport.dispose()
+  })
+
+  it("spawns agy without --dangerously-skip-permissions when autoApprove is false", async () => {
+    let capturedArgs: string[] | undefined
+    const transport = new AcpTransport({
+      config: { ...spawnOpts({ autoApprove: false }), idleMs: 5000 },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return createFakeAgy("catalog")
+      },
+    })
+    await transport.ensureConnection()
+    expect(capturedArgs).toEqual(["acp"])
+    expect(capturedArgs).not.toContain("--dangerously-skip-permissions")
+    await transport.dispose()
   })
 
   function fsExists(path: string): boolean {

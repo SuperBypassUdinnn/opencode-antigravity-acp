@@ -183,6 +183,7 @@ export const AntigravityV2Plugin = Plugin.define({
         agyPath: acpConfig.agy_path,
         minVersion: acpConfig.acp_min_version,
         sandbox: acpConfig.acp_sandbox,
+        autoApprove: acpConfig.acp_auto_approve,
         idleMs: acpConfig.acp_idle_ms,
         permissionFallback: acpConfig.acp_permission_fallback,
         mcpScope: acpConfig.acp_mcp_scope,
