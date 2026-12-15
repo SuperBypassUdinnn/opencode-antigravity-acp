@@ -57,7 +57,7 @@ agy login
 
 Select `antigravity-acp/*` models in the model picker, for example `antigravity-acp/gemini-4-neon-high`. Catalog ids match agy's model ids, so thinking level is already encoded in the id and no variant mapping is needed.
 
-Eight config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
+Nine config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
 
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
