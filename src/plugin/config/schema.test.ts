@@ -270,6 +270,11 @@ describe("acp transport config", () => {
     expect(parsed.acp_sandbox).toBe(false)
     expect(parsed.acp_idle_ms).toBe(600000)
     expect(parsed.acp_permission_fallback).toBe("deny")
+    expect(parsed.acp_auto_approve).toBe(false)
+  })
+
+  it("includes acp_auto_approve default in DEFAULT_CONFIG", () => {
+    expect(DEFAULT_CONFIG).toHaveProperty("acp_auto_approve", false)
   })
 
   it("rejects a non-positive acp_idle_ms", () => {

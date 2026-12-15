@@ -36,6 +36,7 @@ export interface AcpConnectionOptions {
   minVersion: string
   cwd: string
   sandbox: boolean
+  autoApprove: boolean
   geminiDir?: string
   disableTelemetry: boolean
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
@@ -88,6 +89,7 @@ export class AcpConnection {
         command: opts.command,
         args: [
           "acp",
+          ...(opts.autoApprove ? ["--dangerously-skip-permissions"] : []),
           ...(opts.sandbox ? ["--sandbox"] : []),
           ...(opts.geminiDir ? ["--gemini-dir", opts.geminiDir] : []),
           ...(opts.disableTelemetry ? ["--disable-telemetry"] : []),

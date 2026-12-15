@@ -218,6 +218,22 @@ export const AntigravityConfigSchema = z.object({
   acp_permission_fallback: z.enum(["deny", "allow"]).default("deny"),
 
   /**
+   * Opt-in tool execution for the ACP transport. When true, `agy acp` is
+   * spawned with `--dangerously-skip-permissions`, so agy's tools (run_command,
+   * fs, terminal) execute without asking the user for permission.
+   *
+   * RISK: with `acp_auto_approve: true`, agy may run arbitrary commands in the
+   * workspace — it can read and write files and execute processes without
+   * asking. Only enable this when you trust the model and the workspace is
+   * disposable or isolated. Default false keeps `acp_permission_fallback`
+   * (default `deny`) as the only permission answer, so ACP models stay
+   * chat-only and no tool is ever granted implicitly.
+   * Env override: none (config file only)
+   * @default false
+   */
+  acp_auto_approve: z.boolean().default(false),
+
+  /**
    * Scope of the agy child's Gemini root (MCP registry location).
    *
    * - `isolated` (default): a fresh temporary directory per connection,
@@ -692,6 +708,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   acp_sandbox: false,
   acp_idle_ms: 600000,
   acp_permission_fallback: "deny",
+  acp_auto_approve: false,
   acp_mcp_scope: "isolated",
   acp_gemini_dir: "",
   acp_max_concurrent_children: 4,

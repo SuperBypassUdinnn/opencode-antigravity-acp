@@ -90,6 +90,7 @@ export interface AcpTransportConfig {
   sandbox: boolean
   idleMs: number
   permissionFallback: "deny" | "allow"
+  autoApprove: boolean
   mcpScope: "isolated" | "inherit" | "custom"
   geminiDir: string
   disableTelemetry: boolean
@@ -657,6 +658,7 @@ export class AcpTransport {
         minVersion: this.config.minVersion,
         cwd: this.cwd,
         sandbox: this.config.sandbox,
+        autoApprove: this.config.autoApprove,
         geminiDir,
         disableTelemetry: this.config.disableTelemetry,
         onDiagnostic: this.onDiagnostic,

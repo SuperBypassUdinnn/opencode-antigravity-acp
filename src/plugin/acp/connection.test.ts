@@ -14,6 +14,7 @@ function spawnOpts(overrides: {
   version?: string
   minVersion?: string
   sessionCount?: number
+  autoApprove?: boolean
   spawnProcess?: Parameters<typeof AcpConnection.spawn>[0]["spawnProcess"]
 } = {}): Parameters<typeof AcpConnection.spawn>[0] {
   const scenario = overrides.scenario ?? "catalog"
@@ -22,6 +23,7 @@ function spawnOpts(overrides: {
     minVersion: overrides.minVersion ?? "1.5.22",
     cwd: "/tmp/agy-acp-test",
     sandbox: false,
+    autoApprove: overrides.autoApprove ?? false,
     disableTelemetry: false,
     spawnProcess: overrides.spawnProcess
       ?? (() => createFakeAgy(scenario, { version: overrides.version, sessionCount: overrides.sessionCount })),
@@ -86,6 +88,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      autoApprove: false,
       disableTelemetry: false,
       spawnProcess: () => proc,
     })
@@ -129,6 +132,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      autoApprove: false,
       disableTelemetry: false,
       spawnProcess: () => proc,
     })
@@ -205,6 +209,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      autoApprove: false,
       disableTelemetry: false,
       geminiDir: "/tmp/agy-isolated",
       spawnProcess: (opts) => {
@@ -239,6 +244,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      autoApprove: false,
       disableTelemetry: true,
       geminiDir: "/tmp/agy-isolated",
       spawnProcess: (opts) => {
@@ -278,6 +284,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      autoApprove: false,
       disableTelemetry: false,
       spawnProcess: (opts) => {
         capturedArgs = opts.args
@@ -303,6 +310,117 @@ describe("AcpConnection", () => {
     await connection.close()
   })
 
+  it("spawn forwards --dangerously-skip-permissions when autoApprove is true", async () => {
+    let capturedArgs: string[] | undefined
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      autoApprove: true,
+      disableTelemetry: false,
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return proc
+      },
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    expect(capturedArgs).toEqual(["acp", "--dangerously-skip-permissions"])
+    await connection.close()
+  })
+
+  it("spawn combines --dangerously-skip-permissions with --sandbox and --gemini-dir in order", async () => {
+    let capturedArgs: string[] | undefined
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: true,
+      autoApprove: true,
+      geminiDir: "/tmp/agy-isolated",
+      disableTelemetry: true,
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return proc
+      },
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    expect(capturedArgs).toEqual([
+      "acp",
+      "--dangerously-skip-permissions",
+      "--sandbox",
+      "--gemini-dir",
+      "/tmp/agy-isolated",
+      "--disable-telemetry",
+    ])
+    await connection.close()
+  })
+
+  it("spawn omits --dangerously-skip-permissions when autoApprove is false", async () => {
+    let capturedArgs: string[] | undefined
+    const { proc, stdin, stdout } = makeProc()
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      autoApprove: false,
+      disableTelemetry: false,
+      spawnProcess: (opts) => {
+        capturedArgs = opts.args
+        return proc
+      },
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    expect(capturedArgs).toEqual(["acp"])
+    expect(capturedArgs).not.toContain("--dangerously-skip-permissions")
+    await connection.close()
+  })
+
   it("non-JSON stdout line rejects pending requests and marks dead", async () => {
     const fake = createFakeAgy("pong")
     const connection = await AcpConnection.spawn({
@@ -310,6 +428,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      autoApprove: false,
       disableTelemetry: false,
       spawnProcess: () => fake,
     })
@@ -330,6 +449,7 @@ describe("AcpConnection", () => {
       minVersion: "1.5.22",
       cwd: "/tmp/agy-acp-test",
       sandbox: false,
+      autoApprove: false,
       disableTelemetry: false,
       spawnProcess: () => proc,
     })
@@ -424,6 +544,7 @@ describe("AcpConnection", () => {
         minVersion: "1.5.22",
         cwd: "/tmp/agy-acp-test",
         sandbox: false,
+        autoApprove: false,
         disableTelemetry: false,
         spawnProcess: () => proc,
       })
