@@ -8,6 +8,9 @@
 - The `isolated` scope also drops personal Antigravity customizations; use `acp_mcp_scope: "custom"` with `acp_gemini_dir` for a curated root.
 - ACP models are hidden when the `agy` CLI is missing or older than `acp_min_version`.
 - The child is torn down as a process group, telemetry is disabled, and at most 4 ACP children run per OpenCode process.
+- Model fidelity: the OpenCode-selected model is applied to the agy session via `session/set_model` after every session establishment (fresh, respawn, fork, replay-fresh), with a tier-suffix fallback to the base model id (for example `gemini-4-hydrogen-high` retries as `gemini-4-hydrogen`); agy canonicalizes the echoed id and a rejected `set_model` never fails the turn.
+- Tool execution is opt-in and risky: `acp_auto_approve: true` spawns `agy acp` with `--dangerously-skip-permissions`, letting agy's tools run without asking; default `false` keeps `acp_permission_fallback` (`deny`) as the only permission answer, so ACP models stay chat-only and no tool is granted implicitly — the ACP permission answer answers the handshake only and never grants internal permission.
+- Documentation: the ACP model boundary, model fidelity, and opt-in tool-execution policy are documented in README.md and the ACP transport section of docs/ARCHITECTURE.md.
 
 ## [2.4.0] - 2026-12-12
 
