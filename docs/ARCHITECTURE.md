@@ -493,6 +493,28 @@ The ACP transport core lives under `src/plugin/acp/`. `types.ts` defines the wir
 
 **Permission fallback (v1).** `session/request_permission` is answered from `acp_permission_fallback` (default `"deny"`): `mapPermissionOptions` maps `allow_once`/`reject_once` options to allow/deny, and with no OpenCode approval handler wired the transport selects the deny option by default. No `setApprovalHandler` is wired in v1 because the `@opencode-ai/plugin` `PermissionDomain.reply` shape requires `sessionID` and `requestID` that the ACP transport's `(title, options) => Promise<{ optionId }>` callback cannot synthesize; interactive approval remains a non-goal for v1, and the deny-default decision is pinned by `src/v2.test.ts`. The wire path's account rotation and enforcement machinery are untouched.
 
+### Model fidelity (`session/set_model`)
+
+`AcpConnection` exposes `async setModel(sessionId, modelId, availableModels?): Promise<void>`, which issues `session/set_model` with `{ sessionId, modelId }` against the agy session. The transport calls it after every session establishment so the model the user selected in OpenCode (`antigravity-acp/gemini-4-hydrogen-high`) actually applies instead of agy's default (`gemini-4-neon-high`), passing the session's `models.availableModels`:
+
+- fresh `session/new` (`transport.ts` `establishFreshSession`),
+- respawn + `session/load` (`wasRespawned` branch),
+- `session/fork` (`forkAndContinue` plan),
+- replay-fresh (`replayFresh` plan, after `establishFreshSession`).
+
+The OpenCode model id is sent as given first (e.g. `gemini-4-hydrogen-high`). If agy
+rejects it, or when the session's `availableModels` is known and does not contain the
+requested id, `setModel` retries once with the base id — the id with its trailing tier
+suffix stripped (`-minimal|-low|-medium|-high|-xhigh`, e.g. `gemini-4-hydrogen`). When
+the requested id has no tier suffix, the base id equals it, so only a single attempt is
+made (no redundant identical retry). When `availableModels` is unknown, the full id is
+always tried first and the base id only on rejection. A rejected or failed `set_model`
+is swallowed and never fails the turn: agy's default model applies and the turn keeps
+working. agy normalizes the echoed form (`config_option_update.currentValue` becomes
+`gemini-4-hydrogen`), so the plugin does not rely on the echoed value matching the id sent.
+
+The wire path (`src/plugin.ts` request transformation, `src/plugin/transform/**`, `src/plugin/request-helpers.ts`) is untouched by model fidelity; no spawn-argument, permission-semantics, or config-schema changes are made here.
+
 ### ACP child lifecycle hardening
 
 The `agy acp` child process is now spawned detached on POSIX (`detached: true`, making it the process group leader) so its whole process group can be signalled on teardown, preventing MCP server grandchildren from outliving the transport; Windows keeps the plain child kill. `AcpConnection.kill()` delegates to `createProcessTerminator(child)`, which sends `SIGTERM` to the child's process group, escalates to `SIGKILL` after 2000 ms if the child has not exited, and clears the kill timer whether the child exits normally or abnormally (so a rejected `exited()` never escapes as an unhandled rejection). The group-kill target is injectable (`groupKill`) so tests can observe it without signalling a real process group. `AcpProcess` exposes the child's `pid`.

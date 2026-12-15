@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import type {
   AcpContentBlock,
   AcpInitializeInfo,
+  AcpModelInfo,
   AcpSessionInfo,
   AcpServerRequest,
   AcpTurnResult,
@@ -247,6 +248,52 @@ export class AcpConnection {
   async forkSession(sessionId: string, cwd: string): Promise<AcpSessionInfo> {
     const result = await this.request("session/fork", { sessionId, cwd })
     return result as AcpSessionInfo
+  }
+
+  /**
+   * Apply the OpenCode-selected model to an agy session via `session/set_model`.
+   *
+   * The OpenCode model id (e.g. `gemini-4-hydrogen-high`) is sent first. If agy
+   * rejects it, or when the session's `availableModels` is known and does not
+   * contain the requested id, fall back once to the base id (the id without its
+   * trailing tier suffix, e.g. `gemini-4-hydrogen`). A rejected or failed
+   * `set_model` never fails the turn: the error is swallowed and agy's default
+   * model applies instead.
+   */
+  async setModel(
+    sessionId: string,
+    modelId: string,
+    availableModels?: AcpModelInfo[],
+  ): Promise<void> {
+    const baseId = modelId.replace(/-(minimal|low|medium|high|xhigh)$/, "")
+    const hasSuffix = baseId !== modelId
+    const known =
+      availableModels === undefined
+        ? undefined
+        : availableModels.some((m) => m.modelId === modelId)
+
+    // Send the full OpenCode id first unless the session's availableModels is
+    // known and does not contain it.
+    const tryFullFirst = known === undefined ? true : known
+
+    if (tryFullFirst) {
+      try {
+        await this.request("session/set_model", { sessionId, modelId })
+        return
+      } catch {
+        // agy rejected the tiered id; fall back to the base id below.
+      }
+    }
+
+    // Base-id attempt. Skip when identical to an id already sent (no tier
+    // suffix) to avoid a redundant identical request.
+    if (hasSuffix || !tryFullFirst) {
+      try {
+        await this.request("session/set_model", { sessionId, modelId: baseId })
+      } catch {
+        // Swallowed: a failed set_model must never fail the turn.
+      }
+    }
   }
 
   async prompt(
