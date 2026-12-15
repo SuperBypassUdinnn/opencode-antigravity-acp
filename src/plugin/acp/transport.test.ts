@@ -802,6 +802,75 @@ describe("AcpTransport", () => {
     await transport.dispose()
     vi.mocked(countDescendants).mockReset()
   })
+
+  describe("setModel applied on session establishment", () => {
+    it("fresh session: set_model issued with the request model id", async () => {
+      const calls: string[] = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => {
+          const fake = createFakeAgy("catalog", { setModelCalls: calls })
+          return fake
+        },
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(calls).toContain("gemini-4-hydrogen-high")
+    })
+
+    it("respawn + new session: set_model re-applied with the request model id", async () => {
+      const calls: string[] = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 50, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("pong", { setModelCalls: calls }),
+      })
+      await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") })
+      await transport.dispose() // closes the connection; the next transport respawns
+      const callsBefore = calls.length
+      const transport2 = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("pong", { setModelCalls: calls }),
+      })
+      // transport2 has an empty session map, so its turn establishes a fresh
+      // session on a respawned connection and must re-apply set_model.
+      const res = await post(transport2, "gemini-4-hydrogen-high", { contents: contents("ping again") })
+      expect(res.status).toBe(200)
+      await transport2.dispose()
+      expect(calls.length).toBeGreaterThan(callsBefore)
+    })
+
+    it("fork session: set_model issued on the forked session", async () => {
+      const calls: string[] = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("fork", { setModelCalls: calls }),
+      })
+      await post(transport, "gemini-4-hydrogen-high", { contents: contents("turn one") })
+      await post(transport, "gemini-4-hydrogen-high", {
+        contents: contents("turn one").concat(contents("turn two diverged")),
+      })
+      await transport.dispose()
+      expect(calls).toContain("gemini-4-hydrogen-high")
+    })
+
+    it("rejected set_model does not fail the turn", async () => {
+      const calls: string[] = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("catalog", { rejectSetModel: true, setModelCalls: calls }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(calls.length).toBeGreaterThan(0)
+    })
+  })
 })
 
 describe("AcpTransport admission control", () => {

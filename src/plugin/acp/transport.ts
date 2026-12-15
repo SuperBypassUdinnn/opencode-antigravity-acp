@@ -284,6 +284,7 @@ export class AcpTransport {
       if (plan.kind === "forkAndContinue") {
         const forked = await conn.forkSession(plan.forkFrom, this.cwd)
         sessionId = forked.sessionId
+        await conn.setModel(sessionId, modelId)
         this.sessionMap.commitFresh(
           key,
           forked.sessionId,
@@ -298,6 +299,7 @@ export class AcpTransport {
           systemPromptSupported,
         )
         sessionId = info.sessionId
+        await conn.setModel(sessionId, modelId)
         if (plan.prefixBlocks.length > 0) {
           let replayNotice: string | null = null
           await conn.prompt(info.sessionId, plan.prefixBlocks, (update) => {
@@ -347,6 +349,7 @@ export class AcpTransport {
               },
             )
             sessionId = info.sessionId
+            await conn.setModel(sessionId, modelId)
           } else {
             sessionId = mapped.agySessionId
           }
@@ -358,6 +361,7 @@ export class AcpTransport {
             systemPromptSupported,
           )
           sessionId = info.sessionId
+          await conn.setModel(sessionId, modelId)
           newDeltaModelId = info.models.currentModelId
         }
       }

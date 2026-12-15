@@ -249,6 +249,30 @@ export class AcpConnection {
     return result as AcpSessionInfo
   }
 
+  /**
+   * Apply the OpenCode-selected model to an agy session via `session/set_model`.
+   *
+   * The OpenCode model id (e.g. `gemini-4-hydrogen-high`) is sent first. If agy
+   * rejects it, fall back once to the base id (the id without its trailing
+   * tier suffix, e.g. `gemini-4-hydrogen`). A rejected or failed `set_model`
+   * never fails the turn: the error is swallowed and agy's default model
+   * applies instead.
+   */
+  async setModel(sessionId: string, modelId: string): Promise<void> {
+    const baseId = modelId.replace(/-(minimal|low|medium|high|xhigh)$/, "")
+    try {
+      await this.request("session/set_model", { sessionId, modelId })
+      return
+    } catch {
+      // agy rejected the tiered id; fall back to the base id once.
+    }
+    try {
+      await this.request("session/set_model", { sessionId, modelId: baseId })
+    } catch {
+      // Swallowed: a failed set_model must never fail the turn.
+    }
+  }
+
   async prompt(
     sessionId: string,
     blocks: AcpContentBlock[],

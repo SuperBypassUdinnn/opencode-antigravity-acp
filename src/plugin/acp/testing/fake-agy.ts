@@ -21,6 +21,10 @@ interface FakeOpts {
   noticeOnLoad?: boolean
   /** When set, session/new rejects when a `_meta` param is present (systemPrompt.append meta rejection). */
   rejectSessionMeta?: boolean
+  /** When set, session/set_model replies with a JSON-RPC error (to exercise the swallow path). */
+  rejectSetModel?: boolean
+  /** Records the modelId values received on session/set_model, in call order. */
+  setModelCalls?: string[]
 }
 
 type Json = Record<string, unknown>
@@ -34,6 +38,7 @@ export function createFakeAgy(
     { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
   ]
   const sessionCount = opts.sessionCount ?? 1
+  const setModelCalls = opts.setModelCalls ?? []
   const sendFsRequest = opts.sendFsRequest ?? false
 
   const incoming = new PassThrough()
@@ -359,6 +364,23 @@ export function createFakeAgy(
         })
         break
       }
+
+      case "session/set_model": {
+        const modelId = (params as Json | undefined)?.modelId
+        if (typeof modelId === "string") {
+          setModelCalls.push(modelId)
+        }
+        if (opts.rejectSetModel) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: "unknown model id" },
+          })
+        } else {
+          reply(id as number | string, {})
+        }
+        break
+      }
     }
   }
 
@@ -389,5 +411,8 @@ export function createFakeAgy(
     errored() {
       return new Promise<Error>(() => {})
     },
-  }
+    get setModelCalls() {
+      return setModelCalls
+    },
+  } as AcpProcess
 }
