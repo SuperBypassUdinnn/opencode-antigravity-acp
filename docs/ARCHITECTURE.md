@@ -468,6 +468,14 @@ Every `antigravity-acp` provider and model declares `package` as the resolved `@
 
 Turn failures are classified through the dialect on every path that can carry account notices: text chunks, prefix-replay updates, and rejections from session establishment or the prompt itself. Identity-signal notices (TOS disable, auth failure) invalidate the session map so no stale agy session survives an account boundary; TOS and verification notices persist their flags. The `systemPrompt.append` support probe reads the initialize capability `_meta.antigravity.systemPrompt.append`; a live turn against agy 1.5.29 confirmed the appended instruction is honored, not merely accepted.
 
+### Transport boundary: what an ACP model is and is not
+
+An `antigravity-acp` model runs inside `agy`, not inside OpenCode. The transport sends only the prompt content; OpenCode-side tools are never forwarded, so the model cannot use OpenCode plugins (for example a desktop-control plugin), OpenCode's LSP or web-search tools, or this plugin's own `google_search` tool. What the model can use is agy's own capability surface: its built-in tools, its MCP servers, and its plugins/customizations, all governed by `acp_mcp_scope` (`isolated` default, `inherit`, `custom`). The initialize handshake advertises no client file or terminal capabilities (`fs.readTextFile`/`fs.writeTextFile: false`, `terminal: false`), so agy uses its own local file access and never issues client `fs/*` or `terminal/*` requests.
+
+Model fidelity: the model chosen in OpenCode is applied to the agy session via `session/set_model` after every session establishment (fresh, respawn, fork, replay-fresh). The full OpenCode model id is sent first (for example `gemini-4-hydrogen-high`), with a one-shot fallback to the base id (the trailing tier suffix stripped, for example `gemini-4-hydrogen`) when agy rejects it or the session's `availableModels` does not contain it; agy canonicalizes the echoed id, so `gemini-4-hydrogen-high` is echoed as `gemini-4-hydrogen`. A rejected or failed `set_model` is swallowed and never fails the turn — agy's default model applies and the turn keeps working.
+
+Tool execution is opt-in and risky: `acp_auto_approve: true` spawns `agy acp` with `--dangerously-skip-permissions`, which lets agy's tools run without asking — the model may read and write files and execute processes in the workspace. Default `false` keeps `acp_permission_fallback` (default `deny`) as the only permission answer: `session/request_permission` is answered from that flag, it answers the handshake only, and it never grants internal permission. So ACP models stay chat-only and no tool is granted implicitly.
+
 | Key | Type | Default | Purpose |
 |-----|------|---------|---------|
 | `agy_path` | string | `"agy"` | The agy binary to spawn, resolved via PATH. Config file only, no environment variable override. |
