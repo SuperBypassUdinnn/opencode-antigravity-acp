@@ -814,10 +814,12 @@ describe("AcpTransport", () => {
           return fake
         },
       })
+      // catalog's availableModels lists only gemini-4-neon-high, so the
+      // requested hydrogen id is not a member: straight to the base id.
       const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
       expect(res.status).toBe(200)
       await transport.dispose()
-      expect(calls).toContain("gemini-4-hydrogen-high")
+      expect(calls).toEqual(["gemini-4-hydrogen"])
     })
 
     it("respawn + new session: set_model re-applied with the request model id", async () => {
@@ -850,12 +852,17 @@ describe("AcpTransport", () => {
         cwd: "/tmp/agy-acp-transport-test",
         spawnProcess: () => createFakeAgy("fork", { setModelCalls: calls }),
       })
-      await post(transport, "gemini-4-hydrogen-high", { contents: contents("turn one") })
+      // Turn 1 stores two fingerprints; turn 2 diverges at the second -> fork.
+      await post(transport, "gemini-4-hydrogen-high", {
+        contents: contents("turn one").concat(contents("turn two")),
+      })
       await post(transport, "gemini-4-hydrogen-high", {
         contents: contents("turn one").concat(contents("turn two diverged")),
       })
       await transport.dispose()
-      expect(calls).toContain("gemini-4-hydrogen-high")
+      // fork's availableModels lists only gemini-4-neon-high, so straight to base id,
+      // once on the fresh session and once on the forked session.
+      expect(calls).toEqual(["gemini-4-hydrogen", "gemini-4-hydrogen"])
     })
 
     it("rejected set_model does not fail the turn", async () => {
@@ -869,6 +876,32 @@ describe("AcpTransport", () => {
       expect(res.status).toBe(200)
       await transport.dispose()
       expect(calls.length).toBeGreaterThan(0)
+    })
+
+    it("respawn + load session: set_model re-applied after session/load on a mapped session", async () => {
+      const calls: string[] = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("pong", { setModelCalls: calls }),
+      })
+      // Turn 1: fresh session, maps the key (same content reused on turn 2).
+      await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") })
+      const callsAfterTurn1 = calls.length
+      expect(callsAfterTurn1).toBeGreaterThan(0)
+
+      // Kill the child unexpectedly so the next fetch respawns (wasRespawned).
+      const conn = await transport.ensureConnection()
+      conn.process.kill()
+      await conn.process.exited()
+      expect(transport.isAlive()).toBe(false)
+
+      // Turn 2: identical content -> same key -> mapped session -> loadSession
+      // path with wasRespawned=true -> set_model re-applied.
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(calls.length).toBeGreaterThan(callsAfterTurn1)
     })
   })
 })

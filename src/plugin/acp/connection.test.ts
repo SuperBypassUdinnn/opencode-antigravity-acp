@@ -537,6 +537,71 @@ describe("AcpConnection", () => {
         expect(setModelCalls[1]).toContain('"modelId":"gemini-4-hydrogen"')
         await connection.close()
       })
+
+      it("goes straight to the base id when availableModels lacks the requested id", async () => {
+        const connection = await AcpConnection.spawn(
+          spawnOpts({
+            scenario: "catalog",
+            spawnProcess: () => createFakeAgy("catalog", { rejectSetModel: true }),
+          }),
+        )
+        const info = await connection.newSession("/tmp/agy-acp-test")
+        // catalog's availableModels only lists gemini-4-neon-high, so the
+        // requested hydrogen id is not a member: skip the full id, send base.
+        const writeSpy = vi.spyOn(connection.process.stdin, "write")
+        await connection.setModel(
+          info.sessionId,
+          "gemini-4-hydrogen-high",
+          info.models.availableModels,
+        )
+        const calls = writeSpy.mock.calls.map((c) => String(c[0]))
+        const setModelCalls = calls.filter((c) => c.includes("session/set_model"))
+        expect(setModelCalls).toHaveLength(1)
+        expect(setModelCalls[0]).toContain('"modelId":"gemini-4-hydrogen"')
+        await connection.close()
+      })
+
+      it("sends the full id when availableModels contains the requested id", async () => {
+        const connection = await AcpConnection.spawn(
+          spawnOpts({
+            scenario: "catalog",
+            spawnProcess: () => createFakeAgy("catalog", { rejectSetModel: true }),
+          }),
+        )
+        const info = await connection.newSession("/tmp/agy-acp-test")
+        // gemini-4-neon-high is the catalog's only member and has a tier
+        // suffix: sent full first, then the base id on rejection.
+        const writeSpy = vi.spyOn(connection.process.stdin, "write")
+        await connection.setModel(
+          info.sessionId,
+          "gemini-4-neon-high",
+          info.models.availableModels,
+        )
+        const calls = writeSpy.mock.calls.map((c) => String(c[0]))
+        const setModelCalls = calls.filter((c) => c.includes("session/set_model"))
+        expect(setModelCalls).toHaveLength(2)
+        expect(setModelCalls[0]).toContain('"modelId":"gemini-4-neon-high"')
+        expect(setModelCalls[1]).toContain('"modelId":"gemini-4-neon"')
+        await connection.close()
+      })
+
+      it("makes a single attempt when the id has no tier suffix", async () => {
+        const connection = await AcpConnection.spawn(
+          spawnOpts({
+            scenario: "catalog",
+            spawnProcess: () => createFakeAgy("catalog", { rejectSetModel: true }),
+          }),
+        )
+        const info = await connection.newSession("/tmp/agy-acp-test")
+        // gemini-3-flash has no tier suffix: one attempt only, even when rejected.
+        const writeSpy = vi.spyOn(connection.process.stdin, "write")
+        await connection.setModel(info.sessionId, "gemini-3-flash")
+        const calls = writeSpy.mock.calls.map((c) => String(c[0]))
+        const setModelCalls = calls.filter((c) => c.includes("session/set_model"))
+        expect(setModelCalls).toHaveLength(1)
+        expect(setModelCalls[0]).toContain('"modelId":"gemini-3-flash"')
+        await connection.close()
+      })
     })
   })
 })
