@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { access, stat } from "node:fs/promises"
 import { type Stats } from "node:fs"
+import { delimiter } from "node:path"
 import { probeAgentPresence, resetAgentPresenceCache } from "./agent-presence"
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -27,6 +28,49 @@ afterEach(() => {
 })
 
 describe("probeAgentPresence", () => {
+  it("resolves a bare command through PATH entries split by the platform delimiter", async () => {
+    const originalPath = process.env.PATH
+    process.env.PATH = ["/usr/local/bin", "/usr/bin"].join(delimiter)
+    const spawnVersion = vi.fn(async () => "1.5.30")
+    mockedAccess.mockImplementation(async (candidate: Parameters<typeof access>[0]) => {
+      if (candidate === "/usr/bin/agy") return
+      throw new Error("ENOENT")
+    })
+    mockedStat.mockResolvedValue({ mtimeMs: 1000 } as unknown as Stats)
+    try {
+      const result = await probeAgentPresence({
+        command: "agy",
+        minVersion: "1.5.22",
+        spawnVersion,
+      })
+      expect(result).toEqual({ available: true, version: "1.5.30", minimum: "1.5.22" })
+      expect(spawnVersion).toHaveBeenCalledWith("/usr/bin/agy")
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
+
+  it("does not split PATH entries by the path separator", async () => {
+    const originalPath = process.env.PATH
+    process.env.PATH = ["/opt/tools", "/usr/bin"].join(delimiter)
+    const spawnVersion = vi.fn(async () => "1.5.30")
+    const probed: string[] = []
+    mockedAccess.mockImplementation(async (candidate: Parameters<typeof access>[0]) => {
+      probed.push(String(candidate))
+      if (candidate === "/usr/bin/agy") return
+      throw new Error("ENOENT")
+    })
+    mockedStat.mockResolvedValue({ mtimeMs: 1000 } as unknown as Stats)
+    try {
+      await probeAgentPresence({ command: "agy", minVersion: "1.5.22", spawnVersion })
+      // "/usr/agy" would be the result of splitting PATH on "/" instead of ":".
+      expect(probed).not.toContain("/usr/agy")
+      expect(probed).toContain("/usr/bin/agy")
+    } finally {
+      process.env.PATH = originalPath
+    }
+  })
+
   it("reports not-found without spawning when the command does not resolve on PATH", async () => {
     const spawnVersion = vi.fn(async () => "1.5.30")
     mockedAccess.mockRejectedValue(new Error("ENOENT"))

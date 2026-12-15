@@ -1,6 +1,6 @@
 import { access, stat } from "node:fs/promises"
 import { spawn } from "node:child_process"
-import { isAbsolute, join, sep } from "node:path"
+import { delimiter, isAbsolute, join } from "node:path"
 import { versionGte } from "./connection"
 
 /**
@@ -42,7 +42,9 @@ async function resolveCommand(command: string): Promise<string | undefined> {
       return undefined
     }
   }
-  const pathDirs = (process.env.PATH ?? "").split(sep)
+  // PATH entries are separated by the platform delimiter (":" on POSIX), not by
+  // the path separator ("/" on POSIX).
+  const pathDirs = (process.env.PATH ?? "").split(delimiter)
   for (const dir of pathDirs) {
     if (!dir) continue
     const candidate = join(dir, command)
