@@ -214,7 +214,7 @@ function handle(line) {
     process.stdout.write(JSON.stringify(obj) + "\\n")
   }
   if (method === "initialize") {
-    send({ jsonrpc: "2.0", id, result: { capabilities: { tools: {} }, serverInfo: { name: "echo-mcp", version: "1.0.0" } } })
+    send({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "echo-mcp", version: "1.0.0" } } })
   } else if (method === "tools/list") {
     send({
       jsonrpc: "2.0",
@@ -290,25 +290,20 @@ async function checkMcpMirror(): Promise<CheckResult> {
         detail: "the echo MCP tool completed through agy's call_mcp_tool and its result reached the stream",
       }
     }
-    // agy only exposes call_mcp_tool for MCP servers registered in its own
-    // config; in isolated scope (no user config mirrored) it never declares the
-    // tool, so the environment cannot run this flow. Report NOT PERFORMED,
-    // never a false PASS.
-    if (mcpUnavailable) {
-      return {
-        name: "mcp",
-        status: "NOT PERFORMED",
-        detail: `agy did not expose call_mcp_tool for the mirrored stdio server in isolated scope; MCP servers must be registered in agy's config, which this check must not touch`,
-      }
-    }
+    // The fixture now declares `protocolVersion` in its `initialize` result, so
+    // agy's MCP client registers its tools. A model that reports the MCP tool
+    // unavailable means the fixture or the mirror is broken — not an
+    // environmental blocker. NOT PERFORMED stays reserved for a missing agy
+    // binary or an unusable session (caught below); if the tool does not run,
+    // report FAIL.
     return {
       name: "mcp",
       status: "FAIL",
-      detail: `the echo MCP tool did not complete (toolCompleted=${toolCompleted}, echoed=${echoed})`,
+      detail: `the echo MCP tool did not complete (toolCompleted=${toolCompleted}, echoed=${echoed}, mcpUnavailable=${mcpUnavailable})`,
     }
   } catch (error) {
-    // Any environment that cannot run the live flow (no agy login, no model
-    // access, agy preload failure) reports NOT PERFORMED rather than FAIL.
+    // An unusable session (no agy login, no model access, agy preload failure)
+    // reports NOT PERFORMED rather than FAIL.
     return {
       name: "mcp",
       status: "NOT PERFORMED",
