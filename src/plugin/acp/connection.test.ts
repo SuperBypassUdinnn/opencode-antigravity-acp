@@ -117,6 +117,41 @@ describe("AcpConnection", () => {
     await connection.close()
   })
 
+  it("advertises the elicitation capability", async () => {
+    const { proc, stdin, stdout } = makeProc()
+    const writeSpy = vi.spyOn(proc.stdin, "write")
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      autoApprove: false,
+      disableTelemetry: false,
+      spawnProcess: () => proc,
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await handshake
+    const frames = writeSpy.mock.calls.map((call) => String(call[0]))
+    const initializeFrame = frames.find((frame) => frame.includes('"initialize"'))
+    expect(initializeFrame).toBeDefined()
+    expect(initializeFrame!).toContain('"elicitation":{"form":{}}')
+    await connection.close()
+    writeSpy.mockRestore()
+  })
+
   it("version gate rejects below-min version with observed, required, and URL", async () => {
     await expect(
       AcpConnection.spawn(spawnOpts({ version: "0.9.0" })),

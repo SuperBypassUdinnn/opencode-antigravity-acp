@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest"
+import type { AcpFormField } from "./elicitation"
+import { mapElicitationSchema, mapFormAnswer } from "./elicitation"
+
+describe("mapElicitationSchema", () => {
+  it("maps a single-select question to a string field with options", () => {
+    const result = mapElicitationSchema({
+      type: "object",
+      properties: {
+        q1: {
+          type: "string",
+          title: "Pick one",
+          oneOf: [{ const: "a", title: "A" }, { const: "b", title: "B" }],
+        },
+      },
+      required: ["q1"],
+    })
+    expect(result).toEqual({
+      fields: [
+        {
+          key: "q1",
+          type: "string",
+          title: "Pick one",
+          required: true,
+          options: [
+            { value: "a", label: "A" },
+            { value: "b", label: "B" },
+          ],
+        },
+      ],
+    })
+  })
+
+  it("maps an array question to a multiselect field", () => {
+    const result = mapElicitationSchema({
+      type: "object",
+      properties: {
+        q2: { type: "array", items: { anyOf: [{ const: "x", title: "X" }] } },
+      },
+    })
+    expect("error" in result).toBe(false)
+    if ("error" in result) throw new Error("unexpected unsupported schema")
+    expect(result.fields[0]?.type).toBe("multiselect")
+  })
+
+  it("maps the free-text companion key to an optional string field", () => {
+    const result = mapElicitationSchema({
+      type: "object",
+      properties: { q3_other: { type: "string", title: "Other" } },
+    })
+    expect("error" in result).toBe(false)
+    if ("error" in result) throw new Error("unexpected unsupported schema")
+    expect(result.fields[0]).toMatchObject({ key: "q3_other", type: "string" })
+  })
+
+  it("reports an unsupported schema instead of guessing", () => {
+    const result = mapElicitationSchema({ type: "object", properties: { q4: { type: "number" } } })
+    expect("error" in result).toBe(true)
+  })
+})
+
+describe("mapFormAnswer", () => {
+  it("maps a form answer back to the elicitation content", () => {
+    const fields: AcpFormField[] = [
+      { key: "q1", type: "string", options: [{ value: "a", label: "A" }] },
+      { key: "q2", type: "multiselect", options: [{ value: "x", label: "X" }] },
+      { key: "q1_other", type: "string" },
+    ]
+    expect(mapFormAnswer(fields, { q1: "a", q2: ["x"], q1_other: "typed" })).toEqual({
+      q1: "a",
+      q2: ["x"],
+      q1_other: "typed",
+    })
+  })
+
+  it("drops answer entries for unknown keys", () => {
+    const fields: AcpFormField[] = [{ key: "q1", type: "string" }]
+    expect(mapFormAnswer(fields, { q1: "a", q2: "ignored" })).toEqual({ q1: "a" })
+  })
+})

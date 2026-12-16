@@ -4,7 +4,14 @@ import type { AcpConnection, SpawnAcpProcess } from "./connection"
 import { SseSynthesizer } from "./synthesizer"
 import type { GeminiContent } from "./session-map"
 import { createOpencodeSessionIdentity, requestKindFromHeader } from "./host/opencode-session-identity"
-import type { AcpSessionRecord, McpCatalog, PermissionGateway, SessionIdentity, SessionStore } from "./ports"
+import type {
+  AcpSessionRecord,
+  FormGateway,
+  McpCatalog,
+  PermissionGateway,
+  SessionIdentity,
+  SessionStore,
+} from "./ports"
 import { createOpencodePermissionGateway } from "./host/opencode-permission-gateway"
 
 /**
@@ -58,6 +65,7 @@ export interface AcpTransportConfig {
   // in the runtime when not set.
   permissionWaitMs?: number
   mcp?: McpCatalog
+  forms?: FormGateway
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
@@ -81,6 +89,7 @@ export class AcpTransport {
     spawnProcess?: SpawnAcpProcess
     registry?: ChildRegistry
     permission?: PermissionGateway
+    forms?: FormGateway
   }) {
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
     this.store = opts.store ?? createMemorySessionStore()
@@ -97,6 +106,7 @@ export class AcpTransport {
       identity: this.identity,
       store: this.store,
       mcp: opts.config.mcp ?? emptyMcpCatalog,
+      forms: opts.forms,
       spawnProcess: opts.spawnProcess,
       registry: opts.registry,
       onDiagnostic: opts.config.onDiagnostic,
@@ -172,12 +182,16 @@ export class AcpTransport {
     const sessionID = headers.get("x-opencode-session-id") ?? headers.get("x-opencode-session") ?? undefined
     const requestKind = requestKindFromHeader(headers.get("x-opencode-acp-kind") ?? undefined)
     const key = this.identity.resolve({ sessionID, requestKind })
+    // A turn is headless when OpenCode does not identify its client (the
+    // `x-opencode-client` header sent by `opencode run` is absent). Headless
+    // turns never elicit a form: agy falls back to the numbered text question.
+    const headless = headers.get("x-opencode-client") === null
 
     const synthesizer = new SseSynthesizer({ modelId })
     synthesizer.start()
 
     const { result } = await this.runtime.turn(
-      { key, modelId, contents, systemPrompt },
+      { key, modelId, contents, systemPrompt, headless },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
     synthesizer.onTurnDone(result ?? { stopReason: "end_turn" })

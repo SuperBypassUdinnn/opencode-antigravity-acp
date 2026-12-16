@@ -111,6 +111,7 @@ export class AcpConnection {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        elicitation: { form: {} },
       },
     })
 
@@ -192,6 +193,14 @@ export class AcpConnection {
 
   respondPermissionCancelled(requestId: number | string): void {
     this.respondToServerRequest(requestId, { outcome: { outcome: "cancelled" } })
+  }
+
+  respondElicitationAccept(requestId: number | string, content: Record<string, unknown>): void {
+    this.respondToServerRequest(requestId, { action: "accept", content })
+  }
+
+  respondElicitationCancelled(requestId: number | string): void {
+    this.respondToServerRequest(requestId, { action: "cancel" })
   }
 
   failServerRequest(id: number | string, message: string): void {

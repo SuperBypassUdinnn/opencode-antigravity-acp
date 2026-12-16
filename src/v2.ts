@@ -7,7 +7,9 @@ import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plug
 
 import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
+import { createOpencodeFormGateway } from "./plugin/acp/host/opencode-form-gateway.ts"
 import { createOpencodeSessionIdentity } from "./plugin/acp/host/opencode-session-identity.ts"
+import type { AcpFormField } from "./plugin/acp/elicitation.ts"
 import { createOpencodeSessionStore } from "./plugin/acp/host/opencode-session-store.ts"
 import { childRegistry } from "./plugin/acp/child-registry.ts"
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
@@ -180,25 +182,6 @@ export const AntigravityV2Plugin = Plugin.define({
     const acpConfig = loadConfig(ctx.location.directory)
     // Cap live agy acp children process-global across all host locations.
     childRegistry.setLimit(acpConfig.acp_max_concurrent_children)
-    const acpTransport = new AcpTransport({
-      config: {
-        agyPath: acpConfig.agy_path,
-        minVersion: acpConfig.acp_min_version,
-        sandbox: acpConfig.acp_sandbox,
-        autoApprove: acpConfig.acp_auto_approve,
-        idleMs: acpConfig.acp_idle_ms,
-        permissionFallback: acpConfig.acp_permission_fallback,
-        mcpScope: acpConfig.acp_mcp_scope,
-        geminiDir: acpConfig.acp_gemini_dir,
-        disableTelemetry: true,
-        maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
-        onDiagnostic: (level, message, fields) =>
-          level === "warn" ? log.warn(message, fields) : log.debug(message, fields),
-      },
-      cwd: ctx.location.directory,
-      identity: createOpencodeSessionIdentity(),
-      store: createOpencodeSessionStore(ctx.storage),
-    })
     const acpPresence = await probeAgentPresence({
       command: acpConfig.agy_path,
       minVersion: acpConfig.acp_min_version,
@@ -376,6 +359,80 @@ export const AntigravityV2Plugin = Plugin.define({
     let modelReloadPending = false
     let connectionEvents: Promise<void> | undefined
     let modelAccessRefresh = Promise.resolve()
+    // The form bridge is host-side: `ctx.session.form` (create/get/cancel)
+    // and the form event stream from `ctx.event.subscribe`. The
+    // @opencode/plugin types pinned here do not declare `ctx.session.form`
+    // yet, so it is feature-detected at runtime: when the host lacks it,
+    // elicitation answers an error and agy falls back to the numbered text
+    // question. Credentials, tokens, and prompt bodies are never logged.
+    type AcpFormCreateInput = {
+      sessionID: string
+      title: string
+      metadata?: Record<string, unknown>
+      fields: AcpFormField[]
+    }
+    type AcpFormAPI = {
+      create: (input: AcpFormCreateInput) => Promise<{ id: string }>
+      get: (input: {
+        sessionID: string
+        formID: string
+      }) => Promise<{ state: { status: string; answer?: Record<string, unknown> } }>
+      cancel: (input: {
+        sessionID: string
+        formID: string
+        message?: string
+      }) => Promise<void>
+    }
+    const sessionForm = (ctx.session as unknown as { form?: unknown } | undefined)?.form
+    const formAPI: AcpFormAPI | undefined =
+      sessionForm !== null && typeof sessionForm === "object"
+        ? (sessionForm as AcpFormAPI)
+        : undefined
+    const formGateway = createOpencodeFormGateway({
+      form:
+        formAPI ?? {
+          create: async () => {
+            throw new Error("ACP form bridge is not available in this OpenCode version")
+          },
+          get: async () => {
+            throw new Error("ACP form bridge is not available in this OpenCode version")
+          },
+          cancel: async () => undefined,
+        },
+      events: ctx.event.subscribe({ signal: lifetime.signal }) as unknown as AsyncIterable<{
+        type: string
+        data?: { formID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
+      }>,
+      assert: async (input) => {
+        await ctx.permission.assert({
+          sessionID: input.sessionID,
+          action: input.action,
+          resources: input.resources,
+        })
+      },
+      onDiagnostic: (level, message, fields) =>
+        level === "warn" ? log.warn(message, fields) : log.debug(message, fields),
+    })
+    const acpTransport = new AcpTransport({
+      config: {
+        agyPath: acpConfig.agy_path,
+        minVersion: acpConfig.acp_min_version,
+        sandbox: acpConfig.acp_sandbox,
+        autoApprove: acpConfig.acp_auto_approve,
+        idleMs: acpConfig.acp_idle_ms,
+        permissionFallback: acpConfig.acp_permission_fallback,
+        mcpScope: acpConfig.acp_mcp_scope,
+        geminiDir: acpConfig.acp_gemini_dir,
+        disableTelemetry: true,
+        maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
+        forms: formGateway,
+        onDiagnostic: (level, message, fields) =>
+          level === "warn" ? log.warn(message, fields) : log.debug(message, fields),
+      },
+      cwd: ctx.location.directory,
+      identity: createOpencodeSessionIdentity(),
+      store: createOpencodeSessionStore(ctx.storage),
+    })
 
     type ResolvedAuth = { auth: OAuthAuthDetails; identity: string; select: boolean; accountID?: string }
     const observeAuth = (resolved: ResolvedAuth | undefined) => {
@@ -928,11 +985,18 @@ export const AntigravityV2Plugin = Plugin.define({
         void refreshModels({ force: !validCache }).catch(error => log.warn("Model discovery unavailable; using cached or fallback models", { error: String(error) }))
       }
       void refreshAntigravityVersion().catch(error => log.warn("Version refresh unavailable; using fallback version", { error: String(error) }))
-      // Session disposal: forget agy-side state when an OpenCode session is deleted.
+      // Session disposal: forget agy-side state and cancel pending forms when
+      // an OpenCode session is deleted.
       void (async () => {
         for await (const event of ctx.event.subscribe({ signal: lifetime.signal })) {
           if (event.type === "session.archived" && typeof event.data?.sessionID === "string") {
             acpTransport.forgetSession(event.data.sessionID)
+            await formGateway.cancelAll(event.data.sessionID).catch((error) => {
+              log.warn("ACP: failed to cancel pending forms", {
+                sessionID: event.data.sessionID,
+                error: String(error),
+              })
+            })
           }
         }
       })().catch(() => undefined)

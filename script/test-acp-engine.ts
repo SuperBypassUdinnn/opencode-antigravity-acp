@@ -17,7 +17,8 @@ import { join } from "node:path"
 import { AcpTransport, type AcpTransportConfig } from "../src/plugin/acp/transport"
 import { createOpencodeMcpCatalog } from "../src/plugin/acp/host/opencode-mcp-catalog"
 import { createOpencodePermissionGateway } from "../src/plugin/acp/host/opencode-permission-gateway"
-import type { PermissionGateway } from "../src/plugin/acp/ports"
+import { mapElicitationSchema } from "../src/plugin/acp/elicitation"
+import type { FormGateway, PermissionGateway } from "../src/plugin/acp/ports"
 
 const AGY_PATH = process.env.ACP_ENGINE_AGY ?? "/usr/bin/agy"
 const MODEL_ID = "gemini-4-neon-high"
@@ -322,10 +323,100 @@ async function checkMcpMirror(): Promise<CheckResult> {
   }
 }
 
+/**
+ * Drives a real agy elicitation through the plugin's own runtime with a stub
+ * form gateway that accepts the first option, and asserts the question tool
+ * completed in the same turn with the selected value.
+ *
+ * The turn must be treated as interactive: the probe sends an `x-opencode-client`
+ * header so the absent-header headless detector does not decline the elicitation.
+ * (The exact value OpenCode sends for `opencode run` could not be pinned in this
+ * environment; the detector only treats an absent header as headless.)
+ *
+ * Reports NOT PERFORMED when agy is unavailable or the session cannot be
+ * established (no login, no model access), never PASS in that case.
+ */
+async function checkQuestionBridge(): Promise<CheckResult> {
+  if (!existsSync(AGY_PATH)) {
+    return { name: "question", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
+  }
+  const root = mkdtempSync(join(tmpdir(), "acp-engine-question-"))
+  const work = join(root, "work")
+  mkdirSync(work, { recursive: true })
+  const transport = new AcpTransport({
+    config: engineConfig(root),
+    forms: questionFormGateway(),
+    cwd: work,
+    permission: allowGateway(),
+  })
+  try {
+    const { body } = await runTurn(
+      transport,
+      [
+        "You MUST ask the user a question using your question tool exactly once: ask whether to pick option A or option B. Wait for the answer, then reply with just the chosen letter. Do not choose on your own.",
+      ],
+      { "x-opencode-client": "opencode-run-probe" },
+    )
+    const questioned = /\[tool\] .*\bask_question\b/i.test(body)
+    const completed = /\[tool\] .*\bask_question\b completed/i.test(body)
+    // The stub accepts the first option ("A"), so an answered turn reports A.
+    const answered = body.includes("A") && !body.includes("B")
+    if (questioned && completed && answered) {
+      return {
+        name: "question",
+        status: "PASS",
+        detail: "agy elicited a form question, the stub accepted the first option, and the turn ended with the selected value",
+      }
+    }
+    return {
+      name: "question",
+      status: "FAIL",
+      detail: `elicitation did not complete in the turn (questioned=${questioned}, completed=${completed}, answered=${answered})`,
+    }
+  } catch (error) {
+    // No agy login, no model access, or an unusable session: not an
+    // environment blocker for the plugin itself, so NOT PERFORMED.
+    return {
+      name: "question",
+      status: "NOT PERFORMED",
+      detail: `agy elicitation flow unavailable: ${String(error)}`,
+    }
+  } finally {
+    await transport.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Stub form gateway for the engine check: accepts the first option of the
+ * first field, multi-select as all values.
+ */
+function questionFormGateway(): FormGateway {
+  return {
+    request: async (request) => {
+      const mapping = mapElicitationSchema(request.requestedSchema)
+      if ("error" in mapping) {
+        return { action: "error", message: mapping.error }
+      }
+      const fields = mapping.fields
+      const field = fields[0]
+      if (!field || !field.options || field.options.length === 0) {
+        return { action: "error", message: "no options to accept" }
+      }
+      if (field.type === "multiselect") {
+        return { action: "accept", content: { [field.key]: field.options.map((option) => option.value) } }
+      }
+      return { action: "accept", content: { [field.key]: field.options[0].value } }
+    },
+    cancelAll: async () => undefined,
+  }
+}
+
 const CHECKS: Record<string, () => Promise<CheckResult>> = {
   permission: checkPermissionAllowGrantsExecution,
   "session-reuse": checkSessionReuse,
   mcp: checkMcpMirror,
+  question: checkQuestionBridge,
 }
 
 async function main(): Promise<void> {

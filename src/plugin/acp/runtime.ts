@@ -18,11 +18,14 @@ import { selectPermissionOption } from "./permission-map"
 import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
 import type { AcpTransportConfig } from "./transport"
 import type {
+  AcpElicitationRequest,
+  AcpElicitationResult,
   AcpMcpServer,
   AcpPermissionDecision,
   AcpPermissionRequest,
   AcpSessionKey,
   AcpSessionRecord,
+  FormGateway,
   McpCatalog,
   PermissionGateway,
   SessionIdentity,
@@ -74,6 +77,7 @@ export interface AcpRuntimeOptions {
   registry?: ChildRegistry
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   permission: PermissionGateway
+  forms?: FormGateway
 }
 
 export interface AcpTurnInput {
@@ -81,6 +85,9 @@ export interface AcpTurnInput {
   modelId: string
   contents: GeminiContent[]
   systemPrompt?: string
+  // True when the turn is non-interactive (e.g. `opencode run`), so elicitation
+  // is declined and agy falls back to the numbered text question.
+  headless?: boolean
 }
 
 export interface AcpTurnSink {
@@ -125,6 +132,7 @@ export class AcpRuntime {
   private readonly spawnProcess: SpawnAcpProcess | undefined
   private readonly mcp: McpCatalog
   private readonly permission: PermissionGateway
+  private readonly forms: FormGateway | undefined
   private readonly permissionWaitMs: number
   private readonly registry: ChildRegistry
   private connection: AcpConnection | null = null
@@ -132,6 +140,10 @@ export class AcpRuntime {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
   private activityCount = 0
+  // Headless turns, keyed by the agy session id of the in-flight turn. Set
+  // when `conn.prompt` starts and cleared when it ends, so a server request
+  // arriving mid-turn can consult it (elicitation and permission requests).
+  private readonly headlessByAgySession = new Map<string, boolean>()
   private spawnPromise: Promise<AcpConnection> | null = null
   private permissionTimer: ReturnType<typeof setTimeout> | null = null
   // The MCP list resolved once per agy session (per connection). Reset when
@@ -161,6 +173,7 @@ export class AcpRuntime {
     this.spawnProcess = opts.spawnProcess
     this.mcp = opts.mcp
     this.permission = opts.permission
+    this.forms = opts.forms
     this.permissionWaitMs = opts.config.permissionWaitMs ?? PERMISSION_WAIT_MS
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
@@ -202,8 +215,12 @@ export class AcpRuntime {
   private async handleServerRequest(req: AcpServerRequest): Promise<void> {
     const conn = this.connection
     if (!conn) return
-    if (req.method !== "session/request_permission") {
+    if (req.method !== "session/request_permission" && req.method !== "elicitation/create") {
       conn.failServerRequest(req.id, "method not found")
+      return
+    }
+    if (req.method === "elicitation/create") {
+      await this.handleElicitationRequest(req)
       return
     }
     const params = req.params as {
@@ -297,6 +314,78 @@ export class AcpRuntime {
       clearTimeout(this.permissionTimer)
       this.permissionTimer = null
     }
+  }
+
+  /**
+   * Answer an `elicitation/create` server request from the agy child through
+   * the form gateway. Accept replies complete the question tool inside the
+   * same turn; a cancelled form answers `cancel` (tool skipped); any error
+   * (headless turn, denied permission, unsupported schema, timeout) answers a
+   * JSON-RPC error so agy falls back to the numbered text question.
+   */
+  private async handleElicitationRequest(req: AcpServerRequest): Promise<void> {
+    const conn = this.connection
+    if (!conn) return
+    if (!this.forms) {
+      this.onDiagnostic("warn", "ACP: elicitation request with no form gateway wired")
+      conn.failServerRequest(req.id, "elicitation is not available")
+      return
+    }
+    const params = req.params as {
+      sessionId?: string
+      agySessionID?: string
+      message?: string
+      requestedSchema?: unknown
+    } | undefined
+    const agySessionID =
+      typeof params?.sessionId === "string"
+        ? params.sessionId
+        : typeof params?.agySessionID === "string"
+          ? params.agySessionID
+          : undefined
+    if (agySessionID === undefined) {
+      this.onDiagnostic("warn", "ACP: elicitation request without agy session id")
+      conn.failServerRequest(req.id, "elicitation request without agy session id")
+      return
+    }
+    const openCodeSessionID = this.agyToOpenCodeSession.get(agySessionID)
+    if (openCodeSessionID === undefined) {
+      this.onDiagnostic("warn", "ACP: elicitation request for unknown agy session", { agySessionID })
+      conn.failServerRequest(req.id, "unknown agy session")
+      return
+    }
+    const headless = this.headlessByAgySession.get(agySessionID) === true
+    const request: AcpElicitationRequest = {
+      agySessionID,
+      message: typeof params?.message === "string" ? params.message : "",
+      requestedSchema:
+        params !== undefined &&
+        params.requestedSchema !== null &&
+        typeof params.requestedSchema === "object"
+          ? (params.requestedSchema as Record<string, unknown>)
+          : {},
+    }
+    let result: AcpElicitationResult
+    try {
+      result = await this.forms.request(request, { openCodeSessionID, headless })
+    } catch (error) {
+      this.onDiagnostic("warn", "ACP: form gateway failed", {
+        agySessionID,
+        openCodeSessionID,
+        error: String(error),
+      })
+      conn.failServerRequest(req.id, "elicitation failed")
+      return
+    }
+    if (result.action === "accept") {
+      conn.respondToServerRequest(req.id, { action: "accept", content: result.content })
+      return
+    }
+    if (result.action === "cancel") {
+      conn.respondToServerRequest(req.id, { action: "cancel" })
+      return
+    }
+    conn.failServerRequest(req.id, result.message)
   }
 
   /**
@@ -540,6 +629,7 @@ export class AcpRuntime {
     }
 
     this.beginActivity()
+    this.headlessByAgySession.set(sessionId, input.headless === true)
     let failure: Error | null = null
     let result: AcpTurnResult | undefined
     try {
@@ -576,6 +666,7 @@ export class AcpRuntime {
     } catch (err) {
       throw this.enrichTurnFailure(err)
     } finally {
+      this.headlessByAgySession.delete(sessionId)
       this.endActivity()
     }
     if (failure !== null) throw failure
@@ -624,6 +715,12 @@ export class AcpRuntime {
   forgetSession(openCodeSessionID: string): void {
     this.sessionMap.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
     this.sessionOpenCodeIDs.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
+    void this.forms?.cancelAll(openCodeSessionID).catch((error) => {
+      this.onDiagnostic("warn", "ACP: failed to cancel pending forms", {
+        openCodeSessionID,
+        error: String(error),
+      })
+    })
     void this.store.remove(openCodeSessionID).catch((error) => {
       this.onDiagnostic("warn", "ACP: failed to remove persisted session record", {
         openCodeSessionID,
@@ -740,6 +837,16 @@ export class AcpRuntime {
     this.clearIdleTimer()
     this.clearPermissionTimer()
     this.spawnPromise = null
+    if (this.forms) {
+      for (const openCodeSessionID of this.sessionOpenCodeIDs.values()) {
+        await this.forms.cancelAll(openCodeSessionID).catch((error) => {
+          this.onDiagnostic("warn", "ACP: failed to cancel pending forms on dispose", {
+            openCodeSessionID,
+            error: String(error),
+          })
+        })
+      }
+    }
     this.removeIsolatedDir()
     if (this.connection !== null) {
       try {

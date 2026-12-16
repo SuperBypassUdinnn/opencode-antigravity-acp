@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest"
 import type {
+  AcpElicitationRequest,
+  AcpElicitationResult,
   AcpMcpServer,
   AcpPermissionDecision,
   AcpSessionKey,
   AcpSessionRecord,
+  FormGateway,
   McpCatalog,
   PermissionGateway,
   SessionIdentity,
@@ -80,6 +83,7 @@ function buildRuntime(
     spawnProcess: SpawnAcpProcess
     mcp: McpCatalog
     permission: PermissionGateway
+    forms: FormGateway
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
@@ -90,6 +94,10 @@ function buildRuntime(
     identity: overrides.identity ?? identity,
     mcp: overrides.mcp ?? emptyCatalog(),
     permission: overrides.permission ?? { request: async () => "deny" as const },
+    forms: overrides.forms ?? {
+      request: async (): Promise<AcpElicitationResult> => ({ action: "cancel" }),
+      cancelAll: async (): Promise<void> => undefined,
+    },
     onDiagnostic: overrides.onDiagnostic,
   })
 }
@@ -570,6 +578,78 @@ describe("AcpRuntime", () => {
       // The session stays in default mode: the runtime never switches agy mode.
       expect(methodCount("session/set_mode")).toBe(0)
       expect(methodCount("session/set_config_option")).toBe(0)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("routes an accepted elicitation to the form gateway and answers accept", async () => {
+    const formRequest = vi.fn().mockResolvedValue({
+      action: "accept",
+      content: { q1: "a" } as Record<string, unknown>,
+    })
+    const { fake } = spawnSpy("elicit-accept")
+    const runtime = buildRuntime(fake, {
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      const [elicitation, meta] = formRequest.mock.calls[0]!
+      expect(elicitation.agySessionID).toBe("fake-session-1")
+      expect(elicitation.message).toBe("Pick one option")
+      expect(elicitation.requestedSchema).toEqual({
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            oneOf: [{ const: "a", title: "A" }, { const: "b", title: "B" }],
+          },
+        },
+      })
+      expect(meta).toEqual({ openCodeSessionID: "ses_1", headless: false })
+      const answers = (fake as unknown as { elicitationResults: unknown[] }).elicitationResults
+      expect(answers).toHaveLength(1)
+      expect(answers[0]).toEqual({ action: "accept", content: { q1: "a" } })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("answers a cancelled elicitation with the cancel action", async () => {
+    const formRequest = vi.fn().mockResolvedValue({ action: "cancel" })
+    const { fake } = spawnSpy("elicit-accept")
+    const runtime = buildRuntime(fake, {
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      const results = (fake as unknown as { elicitationResults: unknown[] }).elicitationResults
+      expect(results).toHaveLength(1)
+      expect(results[0]).toEqual({ action: "cancel" })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("forwards headless: true to the form gateway for headless turns", async () => {
+    const formRequest = vi.fn().mockResolvedValue({ action: "cancel" })
+    const { fake } = spawnSpy("elicit-accept")
+    const runtime = buildRuntime(fake, {
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await runtime.turn({ key, modelId, contents, headless: true }, sink)
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      const [, meta] = formRequest.mock.calls[0]!
+      expect(meta).toEqual({ openCodeSessionID: "ses_1", headless: true })
     } finally {
       await runtime.dispose()
     }
