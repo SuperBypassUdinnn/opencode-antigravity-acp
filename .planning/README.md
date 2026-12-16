@@ -20,6 +20,7 @@ graph TD
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **01** | [`01-architecture-mvp.md`](./01-architecture-mvp.md) | #1 | - | Core | Draft | Foundation architecture, scaffolding, and verification gates. |
 | **02** | [`02-agy-acp-integration.md`](./02-agy-acp-integration.md) | - | - | TypeScript plugin, agy CLI over ACP | In Progress | Persistent, OpenCode-hosted agy ACP backend: sessions, permissions, MCP, thinking, questions, and prompt adaptation. |
+| **03** | [`03-acp-streaming-limits.md`](./03-acp-streaming-limits.md) | #635 | 02 | TypeScript plugin, agy CLI over ACP | In Progress | Progressive ACP responses, correct model limits for compaction, and configurable reasoning effort. |
 
 ---
 
