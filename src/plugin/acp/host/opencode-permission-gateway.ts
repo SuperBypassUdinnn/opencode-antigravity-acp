@@ -35,10 +35,10 @@ export function createOpencodePermissionGateway(options: {
       const target = mapPermissionRequest(request)
       try {
         await assert({
-          sessionID: request.agySessionID,
+          sessionID: request.openCodeSessionID,
           action: target.action,
           resources: [target.resource],
-          ...(target.metadata ? { metadata: target.metadata } : {}),
+          metadata: target.metadata ?? {},
         })
         return "allow"
       } catch (error) {

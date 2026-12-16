@@ -66,7 +66,16 @@ export function toAcpMcpServers(servers: OpencodeMcpConfig[]): McpMirrorResult {
         env.push({ name, value })
       }
     }
-    serversOut.push({ name: server.name, command: server.command, args: server.args, env })
+    // OpenCode passes the local-server command as an array
+    // (`["node", "/path/server.mjs"]`), while agy expects `command` to be a
+    // string with the remaining entries in `args`.
+    let command = typeof server.command === "string" ? server.command : ""
+    let args = Array.isArray(server.args) ? [...server.args] : []
+    if (Array.isArray(server.command)) {
+      command = server.command[0] ?? ""
+      args = [...server.command.slice(1), ...args]
+    }
+    serversOut.push({ name: server.name, command, args, env })
   }
   return { servers: serversOut, skipped }
 }

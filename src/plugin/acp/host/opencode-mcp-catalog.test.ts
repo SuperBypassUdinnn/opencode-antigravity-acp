@@ -97,7 +97,7 @@ describe("OpencodeMcpConfig mapping", () => {
       { name: "local", type: "local", command: ["node", "server.mjs"] as unknown as string, environment: { A: "1" } },
     ])
     expect(result.servers).toEqual([
-      { name: "local", command: ["node", "server.mjs"], args: undefined, env: [{ name: "A", value: "1" }] },
+      { name: "local", command: "node", args: ["server.mjs"], env: [{ name: "A", value: "1" }] },
     ])
   })
 })

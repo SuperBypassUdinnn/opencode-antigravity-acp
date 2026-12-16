@@ -35,6 +35,7 @@ export interface AcpMcpServer {
 
 export interface AcpPermissionRequest {
   agySessionID: string
+  openCodeSessionID: string
   toolName: string
   toolTitle?: string
   toolKind?: string

@@ -32,6 +32,7 @@ function makeGateway(overrides: {
 
 function permissionRequest(overrides: {
   agySessionID?: string
+  openCodeSessionID?: string
   toolName?: string
   toolKind?: string
   args?: Record<string, unknown>
@@ -39,6 +40,7 @@ function permissionRequest(overrides: {
 } = {}): Parameters<ReturnType<typeof createOpencodePermissionGateway>["request"]>[0] {
   return {
     agySessionID: overrides.agySessionID ?? "agy-1",
+    openCodeSessionID: overrides.openCodeSessionID ?? "ses-1",
     toolName: overrides.toolName ?? "run_command",
     toolKind: overrides.toolKind,
     args: overrides.args,
@@ -55,6 +57,7 @@ describe("createOpencodePermissionGateway", () => {
     expect(decision).toBe("allow")
     expect(assert).toHaveBeenCalledTimes(1)
     const input = assert.mock.calls[0]![0]!
+    expect(input.sessionID).toBe("ses-1")
     expect(input.action).toBe("bash")
     expect(input.resources).toContain("ls -la")
   })

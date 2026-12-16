@@ -7,6 +7,7 @@ describe("mapPermissionRequest", () => {
   it("maps a command tool to the bash action", () => {
     const target = mapPermissionRequest({
       agySessionID: "agy-1",
+      openCodeSessionID: "ses-1",
       toolName: "run_command",
       toolKind: "execute",
       args: { CommandLine: "ls -la" },
@@ -19,6 +20,7 @@ describe("mapPermissionRequest", () => {
   it("maps a file read to the read action", () => {
     const target = mapPermissionRequest({
       agySessionID: "agy-1",
+      openCodeSessionID: "ses-1",
       toolName: "read_file",
       toolKind: "read",
       args: { Path: "/tmp/x" },
@@ -30,6 +32,7 @@ describe("mapPermissionRequest", () => {
   it("maps an MCP call to the mcp action with server and tool", () => {
     const target = mapPermissionRequest({
       agySessionID: "agy-1",
+      openCodeSessionID: "ses-1",
       toolName: "call_mcp_tool",
       args: { ServerName: "memory", ToolName: "search" },
       options: [],
@@ -41,6 +44,7 @@ describe("mapPermissionRequest", () => {
   it("falls back to the acp action for an unknown tool", () => {
     const target = mapPermissionRequest({
       agySessionID: "agy-1",
+      openCodeSessionID: "ses-1",
       toolName: "mystery_tool",
       options: [],
     })

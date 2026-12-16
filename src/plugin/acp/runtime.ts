@@ -227,6 +227,9 @@ export class AcpRuntime {
     const params = req.params as {
       sessionId?: string
       agySessionID?: string
+      // agy nests the tool call under `toolCall`; some shapes pass the fields
+      // at the top level, so both are accepted.
+      toolCall?: { name?: string; title?: string; kind?: string; args?: Record<string, unknown> }
       toolName?: string
       toolTitle?: string
       toolKind?: string
@@ -254,12 +257,29 @@ export class AcpRuntime {
       conn.respondPermissionCancelled(req.id)
       return
     }
+    const toolCall = params?.toolCall ?? {}
     const request: AcpPermissionRequest = {
       agySessionID,
-      toolName: typeof params?.toolName === "string" ? params.toolName : "",
-      toolTitle: typeof params?.toolTitle === "string" ? params.toolTitle : undefined,
-      toolKind: typeof params?.toolKind === "string" ? params.toolKind : undefined,
-      args: params?.args,
+      openCodeSessionID,
+      toolName:
+        typeof toolCall.name === "string"
+          ? toolCall.name
+          : typeof params?.toolName === "string"
+            ? params.toolName
+            : "",
+      toolTitle:
+        typeof toolCall.title === "string"
+          ? toolCall.title
+          : typeof params?.toolTitle === "string"
+            ? params.toolTitle
+            : undefined,
+      toolKind:
+        typeof toolCall.kind === "string"
+          ? toolCall.kind
+          : typeof params?.toolKind === "string"
+            ? params.toolKind
+            : undefined,
+      args: toolCall.args ?? params?.args,
       options: Array.isArray(params?.options) ? params.options : [],
     }
     let decision: AcpPermissionDecision
