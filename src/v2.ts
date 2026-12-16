@@ -17,6 +17,7 @@ import type { AcpFormField } from "./plugin/acp/elicitation.ts"
 import { createOpencodeSessionStore } from "./plugin/acp/host/opencode-session-store.ts"
 import { childRegistry } from "./plugin/acp/child-registry.ts"
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
+import { acpModelLimits } from "./plugin/acp/model-limits.ts"
 import { probeAgentPresence } from "./plugin/acp/agent-presence.ts"
 import type { CredentialSource } from "./plugin/acp/ports.ts"
 import { AGY_OVERLAY_TEXT } from "./plugin/acp/agy-overlay.ts"
@@ -904,6 +905,7 @@ export const AntigravityV2Plugin = Plugin.define({
               name: modelInfo.name,
               enabled: !acpDisabled,
               package: GOOGLE_PACKAGE,
+              limit: acpModelLimits(modelInfo.modelId, modelDefinitions),
             })
           })
         }
