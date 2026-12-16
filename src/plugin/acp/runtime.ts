@@ -4,8 +4,8 @@ import { tmpdir } from "node:os"
 import type {
   AcpInitializeInfo,
   AcpPermissionOption,
-  AcpSessionInfo,
   AcpServerRequest,
+  AcpSessionInfo,
   AcpTurnResult,
   AcpUpdate,
 } from "./types"
@@ -13,13 +13,31 @@ import { AcpConnection, type AcpConnectionOptions } from "./connection"
 import type { SpawnAcpProcess } from "./connection"
 import { AcpSessionMap, geminiPartsToAcpBlocks } from "./session-map"
 import type { GeminiContent } from "./session-map"
-import { classifyNoticeText, mapPermissionOptions } from "./dialect"
+import { classifyNoticeText } from "./dialect"
+import { selectPermissionOption } from "./permission-map"
 import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
 import type { AcpTransportConfig } from "./transport"
-import type { AcpMcpServer, AcpSessionKey, AcpSessionRecord, McpCatalog, SessionIdentity, SessionStore } from "./ports"
+import type {
+  AcpMcpServer,
+  AcpPermissionDecision,
+  AcpPermissionRequest,
+  AcpSessionKey,
+  AcpSessionRecord,
+  McpCatalog,
+  PermissionGateway,
+  SessionIdentity,
+  SessionStore,
+} from "./ports"
 import { isPrimaryKey, sessionKeyId } from "./ports"
 import { mcpSignature } from "./mcp-mirror"
 import { managedGeminiDir } from "../config/schema"
+
+/**
+ * Maximum time the runtime waits for a permission decision before answering
+ * `cancelled`. Bound so a stalled gateway cannot hold an agy turn open
+ * indefinitely.
+ */
+export const PERMISSION_WAIT_MS = 30_000
 
 /**
  * Extract the notice-relevant text from a session/update notification:
@@ -55,6 +73,7 @@ export interface AcpRuntimeOptions {
   spawnProcess?: SpawnAcpProcess
   registry?: ChildRegistry
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  permission: PermissionGateway
 }
 
 export interface AcpTurnInput {
@@ -100,8 +119,13 @@ export class AcpRuntime {
   // OpenCode session id per mapped session key, so identity-level
   // invalidation can drop the persisted records as well as the in-memory map.
   private readonly sessionOpenCodeIDs = new Map<string, string>()
+  // agy session id to OpenCode session id, filled when a session is created,
+  // loaded, or forked, used to route permission requests to the right session.
+  private readonly agyToOpenCodeSession = new Map<string, string>()
   private readonly spawnProcess: SpawnAcpProcess | undefined
   private readonly mcp: McpCatalog
+  private readonly permission: PermissionGateway
+  private readonly permissionWaitMs: number
   private readonly registry: ChildRegistry
   private connection: AcpConnection | null = null
   private slot: Slot | null = null
@@ -109,13 +133,10 @@ export class AcpRuntime {
   private disposed = false
   private activityCount = 0
   private spawnPromise: Promise<AcpConnection> | null = null
+  private permissionTimer: ReturnType<typeof setTimeout> | null = null
   // The MCP list resolved once per agy session (per connection). Reset when
   // the child respawns so the new session re-resolves from the current catalog.
   private mcpServersCache: AcpMcpServer[] | null = null
-  private approvalHandler: ((
-    title: string,
-    options: AcpPermissionOption[],
-  ) => Promise<{ optionId: string }>) | null = null
   private flags = {
     tosDisabled: false,
     verificationRequired: false,
@@ -139,6 +160,8 @@ export class AcpRuntime {
     this.store = opts.store
     this.spawnProcess = opts.spawnProcess
     this.mcp = opts.mcp
+    this.permission = opts.permission
+    this.permissionWaitMs = opts.config.permissionWaitMs ?? PERMISSION_WAIT_MS
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
   }
@@ -169,49 +192,103 @@ export class AcpRuntime {
     return { ...this.flags }
   }
 
-  setApprovalHandler(
-    handler: ((title: string, options: AcpPermissionOption[]) => Promise<{ optionId: string }>) | null,
-  ): void {
-    this.approvalHandler = handler
-  }
-
-  getApprovalHandler(): ((title: string, options: AcpPermissionOption[]) => Promise<{ optionId: string }>) | null {
-    return this.approvalHandler
-  }
-
   /**
    * Answer a server-to-client request (e.g. session/request_permission) from
-   * the agy child, using the installed approval handler or the configured
-   * fallback. Identity signals invalidate the session map so no stale agy
+   * the agy child. Permission requests are routed through the configured
+   * permission gateway, keyed by the OpenCode session id mapped to the agy
+   * session id. Identity signals invalidate the session map so no stale agy
    * session survives an account boundary.
    */
   private async handleServerRequest(req: AcpServerRequest): Promise<void> {
     const conn = this.connection
     if (!conn) return
-    if (req.method === "session/request_permission") {
-      const params = req.params as { options?: AcpPermissionOption[]; title?: string } | undefined
-      const options = params?.options ?? []
-      const mapped = mapPermissionOptions(options)
-      const title = params?.title ?? ""
-      const allOptions = [
-        ...(mapped.allow ? [mapped.allow] : []),
-        ...(mapped.deny ? [mapped.deny] : []),
-      ]
-      let answer: { optionId: string }
-      if (this.approvalHandler) {
-        answer = await this.approvalHandler(title, allOptions)
-      } else {
-        const fallback = this.config.permissionFallback
-        const chosen = fallback === "allow" ? mapped.allow : mapped.deny
-        answer = { optionId: chosen?.optionId ?? "deny" }
-      }
-      if (mapped.allow !== undefined || mapped.deny !== undefined) {
-        conn.respondPermissionSelected(req.id, answer.optionId)
-      } else {
-        conn.respondPermissionCancelled(req.id)
-      }
-    } else {
+    if (req.method !== "session/request_permission") {
       conn.failServerRequest(req.id, "method not found")
+      return
+    }
+    const params = req.params as {
+      sessionId?: string
+      agySessionID?: string
+      toolName?: string
+      toolTitle?: string
+      toolKind?: string
+      args?: Record<string, unknown>
+      options?: AcpPermissionOption[]
+    } | undefined
+    // The agy session id is carried by the request itself, so the permission
+    // request can be routed to the OpenCode session that owns the agy session.
+    const agySessionID =
+      typeof params?.sessionId === "string"
+        ? params.sessionId
+        : typeof params?.agySessionID === "string"
+          ? params.agySessionID
+          : undefined
+    // A permission request without an agy session id cannot be routed.
+    if (agySessionID === undefined) {
+      this.onDiagnostic("warn", "ACP: permission request without agy session id")
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    const openCodeSessionID = this.agyToOpenCodeSession.get(agySessionID)
+    // An unmapped agy session may not execute tools: answer cancelled.
+    if (openCodeSessionID === undefined) {
+      this.onDiagnostic("warn", "ACP: permission request for unknown agy session", { agySessionID })
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    const request: AcpPermissionRequest = {
+      agySessionID,
+      toolName: typeof params?.toolName === "string" ? params.toolName : "",
+      toolTitle: typeof params?.toolTitle === "string" ? params.toolTitle : undefined,
+      toolKind: typeof params?.toolKind === "string" ? params.toolKind : undefined,
+      args: params?.args,
+      options: Array.isArray(params?.options) ? params.options : [],
+    }
+    let decision: AcpPermissionDecision
+    try {
+      decision = await this.waitForPermission(request)
+    } catch {
+      // A fault while waiting for the decision must never grant execution.
+      decision = "cancel"
+    }
+    if (decision === "cancel") {
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    const option = selectPermissionOption(request.options, decision)
+    // No selectable option for the decision means cancellation.
+    if (option === undefined) {
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    conn.respondPermissionSelected(req.id, option.optionId)
+  }
+
+  /**
+   * Wait for a permission decision while keeping the child's activity count
+   * elevated so the idle timer does not close the connection mid-flight. The
+   * wait is bounded by `PERMISSION_WAIT_MS`; a timed-out decision is answered
+   * `cancelled`.
+   */
+  private async waitForPermission(request: AcpPermissionRequest): Promise<AcpPermissionDecision> {
+    this.beginActivity()
+    try {
+      return await Promise.race([
+        this.permission.request(request),
+        new Promise<AcpPermissionDecision>((resolve) => {
+          this.permissionTimer = setTimeout(() => resolve("cancel"), this.permissionWaitMs)
+        }),
+      ])
+    } finally {
+      this.endActivity()
+      this.clearPermissionTimer()
+    }
+  }
+
+  private clearPermissionTimer(): void {
+    if (this.permissionTimer !== null) {
+      clearTimeout(this.permissionTimer)
+      this.permissionTimer = null
     }
   }
 
@@ -444,6 +521,9 @@ export class AcpRuntime {
     } catch (err) {
       throw this.enrichTurnFailure(err)
     }
+    // Record the agy session -> OpenCode session mapping so permission requests
+    // for this agy session are routed to the right OpenCode session.
+    this.agyToOpenCodeSession.set(sessionId, input.key.openCodeSessionID)
 
     if (isPrimaryKey(input.key)) {
       this.onDiagnostic("debug", "ACP session established", {
@@ -651,6 +731,7 @@ export class AcpRuntime {
   async dispose(): Promise<void> {
     this.disposed = true
     this.clearIdleTimer()
+    this.clearPermissionTimer()
     this.spawnPromise = null
     this.removeIsolatedDir()
     if (this.connection !== null) {

@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from "vitest"
-import type { AcpMcpServer, AcpSessionKey, AcpSessionRecord, McpCatalog, SessionIdentity, SessionStore } from "./ports"
+import type {
+  AcpMcpServer,
+  AcpPermissionDecision,
+  AcpSessionKey,
+  AcpSessionRecord,
+  McpCatalog,
+  PermissionGateway,
+  SessionIdentity,
+  SessionStore,
+} from "./ports"
 import type { AcpUpdate } from "./types"
 import type { GeminiContent } from "./session-map"
 import { AcpConnection, type SpawnAcpProcess } from "./connection"
@@ -70,6 +79,7 @@ function buildRuntime(
     identity: SessionIdentity
     spawnProcess: SpawnAcpProcess
     mcp: McpCatalog
+    permission: PermissionGateway
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
@@ -79,6 +89,7 @@ function buildRuntime(
     store: overrides.store ?? memoryStore(),
     identity: overrides.identity ?? identity,
     mcp: overrides.mcp ?? emptyCatalog(),
+    permission: overrides.permission ?? { request: async () => "deny" as const },
     onDiagnostic: overrides.onDiagnostic,
   })
 }
@@ -489,6 +500,76 @@ describe("AcpRuntime", () => {
           (warning) => warning.level === "warn" && warning.message === "ACP: failed to persist session record",
         ),
       ).toHaveLength(1)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("answers a permission request for an unknown session with cancelled", async () => {
+    const gatewayRequest = vi.fn().mockRejectedValue(new Error("gateway must not be called for an unknown session"))
+    const { fake, writes, writeSpy } = spawnSpy("tool-allow", {
+      permissionSessionId: "agy-unknown",
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      // An unmapped agy session is answered cancelled without consulting the gateway.
+      expect(gatewayRequest).not.toHaveBeenCalled()
+      const answer = writes().find((line) => line.includes('"outcome":{"outcome":"cancelled"'))
+      expect(answer).toBeDefined()
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
+    }
+  })
+
+  it("cancels a permission request that exceeds the wait bound", async () => {
+    const gatewayRequest = vi.fn().mockReturnValue(
+      new Promise<AcpPermissionDecision>(() => {
+        // never resolves: the wait bound must elapse
+      }),
+    )
+    const { fake, writes, writeSpy } = spawnSpy("tool-allow")
+    const config = { ...engineConfig(), permissionWaitMs: 50 }
+    const runtime = new AcpRuntime({
+      config,
+      cwd: "/tmp/agy-acp-runtime-test",
+      spawnProcess: () => fake,
+      store: memoryStore(),
+      identity,
+      mcp: emptyCatalog(),
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+      onDiagnostic: () => {},
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(gatewayRequest).toHaveBeenCalledTimes(1)
+      const answer = writes().find((line) => line.includes('"outcome":{"outcome":"cancelled"'))
+      expect(answer).toBeDefined()
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
+    }
+  })
+
+  it("never changes the agy session mode", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+    const { fake, methodCount } = spawnSpy("tool-allow")
+    const runtime = buildRuntime(fake, {
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await runtime.turn({ key, modelId, contents }, sink)
+      // The session stays in default mode: the runtime never switches agy mode.
+      expect(methodCount("session/set_mode")).toBe(0)
+      expect(methodCount("session/set_config_option")).toBe(0)
     } finally {
       await runtime.dispose()
     }

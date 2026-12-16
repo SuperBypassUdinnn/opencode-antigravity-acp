@@ -25,6 +25,8 @@ interface FakeOpts {
   rejectSetModel?: boolean
   /** Records the modelId values received on session/set_model, in call order. */
   setModelCalls?: string[]
+  /** Session id echoed in the session/request_permission params; defaults to the created agy session id. */
+  permissionSessionId?: string
 }
 
 type Json = Record<string, unknown>
@@ -286,9 +288,13 @@ export function createFakeAgy(
             rawInput: {},
           })
           const reqId = "perm-1"
+          const agySessionID = opts.permissionSessionId ?? sessionId
           serverRequest(reqId, "session/request_permission", {
+            sessionId: agySessionID,
+            toolName: "run_command",
             toolKind: "execute",
             title: "echo test",
+            args: { CommandLine: "echo test" },
             options: [
               { optionId: "allow", name: "Allow", kind: "allow_once" },
               { optionId: "deny", name: "Deny", kind: "reject_once" },

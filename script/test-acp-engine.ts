@@ -16,9 +16,23 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AcpTransport, type AcpTransportConfig } from "../src/plugin/acp/transport"
 import { createOpencodeMcpCatalog } from "../src/plugin/acp/host/opencode-mcp-catalog"
+import { createOpencodePermissionGateway } from "../src/plugin/acp/host/opencode-permission-gateway"
+import type { PermissionGateway } from "../src/plugin/acp/ports"
 
 const AGY_PATH = process.env.ACP_ENGINE_AGY ?? "/usr/bin/agy"
 const MODEL_ID = "gemini-4-neon-high"
+
+function allowGateway(): PermissionGateway {
+  return createOpencodePermissionGateway({
+    // The engine checks verify that an allow answer lets the tool run, so the
+    // assertion always resolves and the gateway answers `allow`.
+    assert: async () => {},
+    fallback: "deny",
+    onDiagnostic: (level, message) => {
+      if (level === "warn") console.error(`[engine] warn: ${message}`)
+    },
+  })
+}
 
 interface CheckResult {
   name: string
@@ -82,11 +96,7 @@ async function checkPermissionAllowGrantsExecution(): Promise<CheckResult> {
   const root = mkdtempSync(join(tmpdir(), "acp-engine-"))
   const work = join(root, "work")
   mkdirSync(work, { recursive: true })
-  const transport = new AcpTransport({ config: engineConfig(root), cwd: work })
-  transport.setApprovalHandler(async (_title, options) => {
-    const allow = options.find((option) => option.kind === "allow_once")
-    return { optionId: allow?.optionId ?? "" }
-  })
+  const transport = new AcpTransport({ config: engineConfig(root), cwd: work, permission: allowGateway() })
   try {
     const { body, logPath } = await runTurn(
       transport,
@@ -266,10 +276,7 @@ async function checkMcpMirror(): Promise<CheckResult> {
       mcp: catalog,
     },
     cwd: work,
-  })
-  transport.setApprovalHandler(async (_title, options) => {
-    const allow = options.find((option) => option.kind === "allow_once" || option.kind === "allow")
-    return { optionId: allow?.optionId ?? "" }
+    permission: allowGateway(),
   })
   try {
     const promptText =

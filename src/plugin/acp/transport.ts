@@ -1,11 +1,11 @@
-import type { AcpPermissionOption } from "./types"
 import { AcpRuntime } from "./runtime"
 import type { ChildRegistry } from "./child-registry"
 import type { AcpConnection, SpawnAcpProcess } from "./connection"
 import { SseSynthesizer } from "./synthesizer"
 import type { GeminiContent } from "./session-map"
 import { createOpencodeSessionIdentity, requestKindFromHeader } from "./host/opencode-session-identity"
-import type { AcpSessionRecord, McpCatalog, SessionIdentity, SessionStore } from "./ports"
+import type { AcpSessionRecord, McpCatalog, PermissionGateway, SessionIdentity, SessionStore } from "./ports"
+import { createOpencodePermissionGateway } from "./host/opencode-permission-gateway"
 
 /**
  * Extract the system prompt text from a Gemini `systemInstruction` value,
@@ -54,6 +54,9 @@ export interface AcpTransportConfig {
   geminiDir: string
   disableTelemetry: boolean
   maxConcurrentChildren: number
+  // Bound for waiting on a permission decision. Defaults to PERMISSION_WAIT_MS
+  // in the runtime when not set.
+  permissionWaitMs?: number
   mcp?: McpCatalog
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
@@ -77,9 +80,17 @@ export class AcpTransport {
     store?: SessionStore
     spawnProcess?: SpawnAcpProcess
     registry?: ChildRegistry
+    permission?: PermissionGateway
   }) {
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
     this.store = opts.store ?? createMemorySessionStore()
+    const permission = opts.permission ?? createOpencodePermissionGateway({
+      assert: async () => {
+        throw new Error("ACP permission bridge is not wired to ctx.permission.assert")
+      },
+      fallback: opts.config.permissionFallback,
+      onDiagnostic: opts.config.onDiagnostic ?? (() => {}),
+    })
     this.runtime = new AcpRuntime({
       config: opts.config,
       cwd: opts.cwd,
@@ -89,6 +100,7 @@ export class AcpTransport {
       spawnProcess: opts.spawnProcess,
       registry: opts.registry,
       onDiagnostic: opts.config.onDiagnostic,
+      permission,
     })
   }
 
@@ -106,16 +118,6 @@ export class AcpTransport {
 
   getFlags(): { tosDisabled: boolean; verificationRequired: boolean } {
     return this.runtime.getFlags()
-  }
-
-  setApprovalHandler(
-    handler: ((title: string, options: AcpPermissionOption[]) => Promise<{ optionId: string }>) | null,
-  ): void {
-    this.runtime.setApprovalHandler(handler)
-  }
-
-  getApprovalHandler(): ((title: string, options: AcpPermissionOption[]) => Promise<{ optionId: string }>) | null {
-    return this.runtime.getApprovalHandler()
   }
 
   forgetSession(key: string): void {

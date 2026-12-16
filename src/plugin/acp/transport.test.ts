@@ -6,6 +6,7 @@ import { AcpConnection } from "./connection"
 import type { AcpProcess } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
+import type { PermissionGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
 import { AcpTransport, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
@@ -364,27 +365,21 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
-  it("setApprovalHandler / getApprovalHandler are nullable", async () => {
-    let spawnCount = 0
-    const opts = spawnOpts({
-      spawnProcess: () => {
-        spawnCount += 1
-        return createFakeAgy("catalog")
-      },
-    })
+  it("routes permission requests through the provided permission gateway", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
     const transport = new AcpTransport({
-      config: { ...opts, idleMs: 5000, permissionFallback: "deny" },
-      cwd: opts.cwd,
-      spawnProcess: opts.spawnProcess,
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("tool-allow"),
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
     })
-    expect(transport.getApprovalHandler()).toBe(null)
-    const handler = async (title: string, options: AcpPermissionOption[]) => ({
-      optionId: "allow",
-    })
-    transport.setApprovalHandler(handler)
-    expect(transport.getApprovalHandler()).toBe(handler)
-    transport.setApprovalHandler(null)
-    expect(transport.getApprovalHandler()).toBe(null)
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
+    expect(res.status).toBe(200)
+    expect(gatewayRequest).toHaveBeenCalledTimes(1)
+    const request = gatewayRequest.mock.calls[0]![0]!
+    expect(request.agySessionID).toBeDefined()
+    expect(request.toolName).toBe("run_command")
+    expect(request.args?.CommandLine).toBe("echo test")
     await transport.dispose()
   })
 
@@ -464,22 +459,19 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
-  it("tool turn with approval handler set receives narration and handler's answer is sent", async () => {
-    let handlerAnswer: { optionId: string } | undefined
+  it("tool turn with permission gateway returns allow and the tool runs", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("tool-allow"),
-    })
-    transport.setApprovalHandler(async (title, options) => {
-      handlerAnswer = { optionId: options[0]?.optionId ?? "allow" }
-      return { optionId: "allow" }
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
     })
     const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
     expect(res.status).toBe(200)
     const text = await res.text()
     expect(text).toContain("echo test")
-    expect(handlerAnswer).toBeDefined()
+    expect(gatewayRequest).toHaveBeenCalledTimes(1)
     await transport.dispose()
   })
 
@@ -604,12 +596,13 @@ describe("AcpTransport", () => {
   })
 
   it("mid-turn fs/read_text_file server request answered method-not-found, turn completes", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("tool-allow", { sendFsRequest: true }),
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
     })
-    transport.setApprovalHandler(async () => ({ optionId: "allow" }))
     const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
     expect(res.status).toBe(200)
     await transport.dispose()
@@ -1014,6 +1007,7 @@ describe("AcpTransport", () => {
 
     it("answers a permission request with the ACP outcome shape", async () => {
       let fake: ReturnType<typeof createFakeAgy> | undefined
+      const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
       const transport = new AcpTransport({
         config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
         cwd: "/tmp/agy-acp-transport-test",
@@ -1021,13 +1015,13 @@ describe("AcpTransport", () => {
           fake = createFakeAgy("tool-allow")
           return fake
         },
+        permission: { request: gatewayRequest } as unknown as PermissionGateway,
       })
-      transport.setApprovalHandler(async () => ({ optionId: "allow-once" }))
       await transport.ensureConnection()
       const writeSpy = vi.spyOn(fake!.stdin, "write")
       // The tool turn is irrelevant to this assertion; only the permission
-      // answer frame matters. The fake denies because "allow-once" is not its
-      // "allow" option, so the turn ends without executing the tool.
+      // answer frame matters. The gateway answers allow, so agy answers with
+      // the schema-shaped selected outcome (never the flat optionId shape).
       await post(transport, "gemini-4-neon-high", { contents: contents("run echo") }).catch(
         () => undefined,
       )
