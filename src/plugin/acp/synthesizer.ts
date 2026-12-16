@@ -141,7 +141,7 @@ export class SseSynthesizer {
         promptTokenCount: resolved.inputTokens,
         candidatesTokenCount: resolved.outputTokens,
         totalTokenCount: resolved.totalTokens,
-        thoughtsTokenCount: result.usage?.thoughtTokens ?? 0,
+        thoughtsTokenCount: resolved.thoughtTokens,
       },
     }
     this.frames.push(`data: ${JSON.stringify(frame)}\n\n`)
