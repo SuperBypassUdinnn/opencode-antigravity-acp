@@ -309,6 +309,24 @@ describe("acp mcp config", () => {
   })
 });
 
+describe("acp_thought_level config", () => {
+  it("defaults acp_thought_level to high, agy's own reasoning-effort default", () => {
+    const parsed = AntigravityConfigSchema.parse({})
+    expect(parsed.acp_thought_level).toBe("high")
+    expect(DEFAULT_CONFIG).toHaveProperty("acp_thought_level", "high")
+  })
+
+  it("accepts every thought level member", () => {
+    for (const level of ["low", "medium", "high", "xhigh"]) {
+      expect(AntigravityConfigSchema.parse({ acp_thought_level: level }).acp_thought_level).toBe(level)
+    }
+  })
+
+  it("rejects a thought level outside the enum", () => {
+    expect(() => AntigravityConfigSchema.parse({ acp_thought_level: "maximum" })).toThrow()
+  })
+})
+
 describe("managedGeminiDir", () => {
   it("resolves XDG_DATA_HOME/opencode/antigravity-acp/gemini", () => {
     const expected = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "opencode", "antigravity-acp", "gemini")

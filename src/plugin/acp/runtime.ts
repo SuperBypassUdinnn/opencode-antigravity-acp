@@ -14,10 +14,11 @@
  *
  * Data & Logic Flow:
  *     startTurn() -> establishAndDispatch() (ensureConnection, planTurn,
- *     establishFreshSession/loadSession/forkSession, setModel) ->
- *     beginActivity() -> conn.prompt() runs in the background with every
- *     update pushed to the sink -> startTurn resolves at dispatch. On prompt
- *     completion, commitTurn() commits the session map and persists the
+ *     establishFreshSession/loadSession/forkSession, setModel,
+ *     setConfigOption(thought_level)) -> beginActivity() -> conn.prompt()
+ *     runs in the background with every update pushed to the sink ->
+ *     startTurn resolves at dispatch. On prompt completion, commitTurn()
+ *     commits the session map and persists the
  *     record, then doneResolve settles handle.done. On prompt or commit
  *     failure, enrichTurnFailure() and doneReject settle handle.done. Idle
  *     accounting: beginActivity()/endActivity() span the background prompt so
@@ -109,6 +110,10 @@ export interface AcpRuntimeOptions {
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   permission: PermissionGateway
   forms?: FormGateway
+  // Reasoning effort applied to every freshly created agy session
+  // (`low`, `medium`, `high`, `xhigh`); undefined leaves agy's default in
+  // place and never sends `session/set_config_option`.
+  thoughtLevel?: "low" | "medium" | "high" | "xhigh"
 }
 
 export interface AcpTurnInput {
@@ -199,6 +204,7 @@ export class AcpRuntime {
   private systemPromptDegraded = false
   private isolatedDir: string | null = null
   private readonly onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  private readonly thoughtLevel: "low" | "medium" | "high" | "xhigh" | undefined
 
   constructor(opts: AcpRuntimeOptions) {
     this.config = opts.config
@@ -209,6 +215,7 @@ export class AcpRuntime {
     this.mcp = opts.mcp
     this.permission = opts.permission
     this.forms = opts.forms
+    this.thoughtLevel = opts.thoughtLevel
     this.permissionWaitMs = opts.config.permissionWaitMs ?? PERMISSION_WAIT_MS
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
@@ -605,6 +612,7 @@ export class AcpRuntime {
         const forked = await conn.forkSession(plan.forkFrom, this.cwd, mcpServers)
         sessionId = forked.sessionId
         await conn.setModel(sessionId, input.modelId, forked.models.availableModels)
+        await this.applyThoughtLevel(conn, sessionId)
         this.sessionMap.commitFresh(
           key,
           forked.sessionId,
@@ -621,6 +629,7 @@ export class AcpRuntime {
         )
         sessionId = info.sessionId
         await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+        await this.applyThoughtLevel(conn, sessionId)
         if (plan.prefixBlocks.length > 0) {
           let replayNotice: string | null = null
           await conn.prompt(info.sessionId, plan.prefixBlocks, (update) => {
@@ -672,6 +681,7 @@ export class AcpRuntime {
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+            await this.applyThoughtLevel(conn, sessionId)
           } catch (err) {
             // An identity-level notice (tos, verification, auth) carried by
             // session/load is surfaced to the caller via enrichTurnFailure;
@@ -697,6 +707,7 @@ export class AcpRuntime {
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+            await this.applyThoughtLevel(conn, sessionId)
             newDeltaModelId = info.models.currentModelId
             if (contents.length > 0) {
               let replayNotice: string | null = null
@@ -734,6 +745,7 @@ export class AcpRuntime {
           )
           sessionId = info.sessionId
           await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+          await this.applyThoughtLevel(conn, sessionId)
           newDeltaModelId = info.models.currentModelId
         }
       }
@@ -1151,6 +1163,29 @@ export class AcpRuntime {
     }
     const appeal = notice.kind === "tos_disabled" && notice.appealUrl ? ` ${notice.appealUrl}` : ""
     return new Error(`${message}${appeal}`)
+  }
+
+  /**
+   * Apply the configured reasoning effort (`thought_level`) to a freshly
+   * created agy session, right after `session/set_model` so the model
+   * selection cannot override it. A rejection is logged as a warning and
+   * swallowed: agy's default effort applies and the turn stays alive.
+   * Sessions reused without respawn are never touched here.
+   */
+  private async applyThoughtLevel(
+    conn: AcpConnection,
+    sessionId: string,
+  ): Promise<void> {
+    if (this.thoughtLevel === undefined) return
+    try {
+      await conn.setConfigOption(sessionId, "thought_level", this.thoughtLevel)
+    } catch (error) {
+      this.onDiagnostic(
+        "warn",
+        "ACP: failed to apply thought_level to agy session; agy's default effort applies",
+        { agySessionID: sessionId, error: String(error) },
+      )
+    }
   }
 
   /**

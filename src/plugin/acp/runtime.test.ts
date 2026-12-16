@@ -78,6 +78,7 @@ function buildRuntime(
   fake: ReturnType<typeof createFakeAgy>,
   overrides: Partial<{
     onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+    thoughtLevel: "low" | "medium" | "high" | "xhigh"
     store: SessionStore
     identity: SessionIdentity
     spawnProcess: SpawnAcpProcess
@@ -89,6 +90,7 @@ function buildRuntime(
   return new AcpRuntime({
     config: { ...engineConfig(), onDiagnostic: overrides.onDiagnostic },
     cwd: "/tmp/agy-acp-runtime-test",
+    thoughtLevel: overrides.thoughtLevel,
     spawnProcess: overrides.spawnProcess ?? (() => fake),
     store: overrides.store ?? memoryStore(),
     identity: overrides.identity ?? identity,
@@ -581,11 +583,126 @@ describe("AcpRuntime", () => {
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
       await (await runtime.startTurn({ key, modelId, contents }, sink)).done
-      // The session stays in default mode: the runtime never switches agy mode.
+      // The session stays in default mode: the runtime never switches agy mode
+      // and, with no thoughtLevel configured, never applies a config option.
       expect(methodCount("session/set_mode")).toBe(0)
       expect(methodCount("session/set_config_option")).toBe(0)
     } finally {
       await runtime.dispose()
+    }
+  })
+
+  it("applies the thought level after every session creation path", async () => {
+    const sharedConfigOptionCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, {
+      thoughtLevel: "medium",
+      // Each (re)spawn gets its own fake, mirroring real child restarts; all
+      // of them record into the shared call list so assertions span respawns.
+      spawnProcess: () => createFakeAgy("pong", { setConfigOptionCalls: sharedConfigOptionCalls }),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      // Turn 1: first turn creates a fresh agy session via session/new.
+      const first = await (await runtime.startTurn(
+        { key, modelId, contents: [{ role: "user", parts: [{ text: "u1" }] }, { role: "user", parts: [{ text: "u2" }] }] },
+        sink,
+      )).done
+      expect(typeof first.sessionId).toBe("string")
+
+      // Turn 2: contents diverge from the stored tail -> forkAndContinue,
+      // which creates a forked agy session via session/fork.
+      const second = await (await runtime.startTurn(
+        { key, modelId, contents: [{ role: "user", parts: [{ text: "u1" }] }, { role: "user", parts: [{ text: "u3" }] }] },
+        sink,
+      )).done
+      expect(typeof second.sessionId).toBe("string")
+      expect(second.sessionId).not.toBe(first.sessionId)
+
+      // A config option was applied after each creation, with the configured
+      // value.
+      let calls = sharedConfigOptionCalls
+      expect(calls).toHaveLength(2)
+      expect(calls[0]!.sessionId).toBe(first.sessionId)
+      expect(calls[1]!.sessionId).toBe(second.sessionId)
+      for (const call of calls) {
+        expect(call.configId).toBe("thought_level")
+        expect(call.value).toBe("medium")
+      }
+
+      // Reuse the mapped session without respawn (delta, appending u4): no
+      // new config option call.
+      await (await runtime.startTurn(
+        {
+          key,
+          modelId,
+          contents: [
+            { role: "user", parts: [{ text: "u1" }] },
+            { role: "user", parts: [{ text: "u3" }] },
+            { role: "user", parts: [{ text: "u4" }] },
+          ],
+        },
+        sink,
+      )).done
+      expect(sharedConfigOptionCalls).toHaveLength(2)
+
+      // Simulate a child respawn: the next turn re-plans as delta over the
+      // stored mapping (appended u5 keeps contents longer than the stored
+      // fingerprints, so replayFresh does not win), the else branch takes
+      // session/load (wasRespawned), which is the third creation path and
+      // receives the option.
+      const conn = await runtime.ensureConnection()
+      conn.process.kill()
+      await conn.process.exited()
+      const third = await (await runtime.startTurn(
+        {
+          key,
+          modelId,
+          contents: [
+            { role: "user", parts: [{ text: "u1" }] },
+            { role: "user", parts: [{ text: "u3" }] },
+            { role: "user", parts: [{ text: "u4" }] },
+            { role: "user", parts: [{ text: "u5" }] },
+          ],
+        },
+        sink,
+      )).done
+      expect(typeof third.sessionId).toBe("string")
+
+      calls = sharedConfigOptionCalls
+      expect(calls).toHaveLength(3)
+      expect(calls[2]!.sessionId).toBe(second.sessionId)
+      expect(calls[2]!.configId).toBe("thought_level")
+      expect(calls[2]!.value).toBe("medium")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("keeps the turn alive when the option is rejected", async () => {
+    const warns: Array<{ level: string; message: string }> = []
+    const { fake, writeSpy, methodCount } = spawnSpy("pong", { rejectConfigOption: true })
+    const runtime = buildRuntime(fake, {
+      thoughtLevel: "medium",
+      onDiagnostic: (level, message) => warns.push({ level, message }),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      // The option was sent, agy rejected it, and the turn still succeeded.
+      const calls = fake.setConfigOptionCalls
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.sessionId).toBe(outcome.sessionId)
+      expect(calls[0]!.configId).toBe("thought_level")
+      expect(calls[0]!.value).toBe("medium")
+      expect(methodCount("session/prompt")).toBe(1)
+      const warning = warns.find((w) => w.level === "warn" && w.message.includes("thought_level"))
+      expect(warning).toBeDefined()
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
     }
   })
 

@@ -13,6 +13,7 @@ export type FakeAgyScenario =
 export type FakeAgy = AcpProcess & {
   releasePrompt(): void
   readonly setModelCalls: string[]
+  readonly setConfigOptionCalls: Array<{ sessionId: string; configId: string; value: string }>
   readonly permissionResults: unknown[]
   readonly elicitationResults: unknown[]
 }
@@ -36,8 +37,12 @@ interface FakeOpts {
   rejectSessionMeta?: boolean
   /** When set, session/set_model replies with a JSON-RPC error (to exercise the swallow path). */
   rejectSetModel?: boolean
+  /** When set, session/set_config_option replies with a JSON-RPC error (to exercise the swallow path). */
+  rejectConfigOption?: boolean
   /** Records the modelId values received on session/set_model, in call order. */
   setModelCalls?: string[]
+  /** Records the { sessionId, configId, value } triples received on session/set_config_option, in call order. */
+  setConfigOptionCalls?: Array<{ sessionId: string; configId: string; value: string }>
   /** Session id echoed in the session/request_permission params; defaults to the created agy session id. */
   permissionSessionId?: string
 }
@@ -54,6 +59,7 @@ export function createFakeAgy(
   ]
   const sessionCount = opts.sessionCount ?? 1
   const setModelCalls = opts.setModelCalls ?? []
+  const setConfigOptionCalls = opts.setConfigOptionCalls ?? []
   const sendFsRequest = opts.sendFsRequest ?? false
   const permissionResults: unknown[] = []
   const elicitationResults: unknown[] = []
@@ -450,6 +456,33 @@ export function createFakeAgy(
         }
         break
       }
+
+      case "session/set_config_option": {
+        const configParams = params as Json | undefined
+        if (
+          configParams !== null &&
+          typeof configParams === "object" &&
+          typeof configParams.sessionId === "string" &&
+          typeof configParams.configId === "string" &&
+          typeof configParams.value === "string"
+        ) {
+          setConfigOptionCalls.push({
+            sessionId: configParams.sessionId,
+            configId: configParams.configId,
+            value: configParams.value,
+          })
+        }
+        if (opts.rejectConfigOption) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: "config option not accepted" },
+          })
+        } else {
+          reply(id as number | string, {})
+        }
+        break
+      }
     }
   }
 
@@ -489,6 +522,9 @@ export function createFakeAgy(
     },
     get setModelCalls() {
       return setModelCalls
+    },
+    get setConfigOptionCalls() {
+      return setConfigOptionCalls
     },
     get permissionResults() {
       return permissionResults

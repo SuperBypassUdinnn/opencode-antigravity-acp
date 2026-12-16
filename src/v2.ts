@@ -472,6 +472,7 @@ export const AntigravityV2Plugin = Plugin.define({
       geminiDir: acpConfig.acp_gemini_dir,
       disableTelemetry: true,
       maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
+      thoughtLevel: acpConfig.acp_thought_level,
       onDiagnostic,
     }
     const acpRuntime = new AcpRuntime({

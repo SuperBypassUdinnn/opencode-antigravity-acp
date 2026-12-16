@@ -292,6 +292,18 @@ export const AntigravityConfigSchema = z.object({
    */
   acp_max_concurrent_children: z.number().int().min(1).default(4),
 
+  /**
+   * The reasoning effort (`thought_level`) applied to every agy ACP session:
+   * `low`, `medium`, `high` (agy's own default), or `xhigh`. The option is
+   * applied after `session/new`, `session/load`, and `session/fork`, right
+   * after `session/set_model` so the model selection cannot override it.
+   * A rejection of the option never fails the turn: agy's default effort
+   * applies instead.
+   * Env override: none (config file only)
+   * @default "high"
+   */
+  acp_thought_level: z.enum(["low", "medium", "high", "xhigh"]).default("high"),
+
   // =========================================================================
   // Thinking Blocks
   // =========================================================================
@@ -750,6 +762,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   acp_mcp_include: [],
   acp_mcp_exclude: [],
   acp_max_concurrent_children: 4,
+  acp_thought_level: "high",
   signature_cache: {
     enabled: true,
     memory_ttl_seconds: 3600,
