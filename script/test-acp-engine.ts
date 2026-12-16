@@ -350,17 +350,22 @@ async function checkQuestionBridge(): Promise<CheckResult> {
     permission: allowGateway(),
   })
   try {
+    const promptText =
+      "You MUST ask the user a question using your question tool exactly once: ask whether to pick option A or option B. Wait for the answer, then reply with just the chosen letter. Do not choose on your own."
     const { body } = await runTurn(
       transport,
-      [
-        "You MUST ask the user a question using your question tool exactly once: ask whether to pick option A or option B. Wait for the answer, then reply with just the chosen letter. Do not choose on your own.",
-      ],
+      [promptText],
       { "x-opencode-client": "opencode-run-probe" },
     )
     const questioned = /\[tool\] .*\bask_question\b/i.test(body)
     const completed = /\[tool\] .*\bask_question\b completed/i.test(body)
-    // The stub accepts the first option ("A"), so an answered turn reports A.
-    const answered = body.includes("A") && !body.includes("B")
+    // Strip the prompt text so the accepted option can only match the model's
+    // own output, not the request itself (the same stripping the mcp check
+    // applies). The stub accepts the first option whose label is "A", so an
+    // answered turn reports "A" in the model's output. Matching the quoted
+    // single letter avoids matching "ask_question" narration.
+    const bodyWithoutPrompt = body.replace(promptText, "")
+    const answered = bodyWithoutPrompt.includes('"A"') && !bodyWithoutPrompt.includes('"B"')
     if (questioned && completed && answered) {
       return {
         name: "question",

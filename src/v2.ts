@@ -985,18 +985,12 @@ export const AntigravityV2Plugin = Plugin.define({
         void refreshModels({ force: !validCache }).catch(error => log.warn("Model discovery unavailable; using cached or fallback models", { error: String(error) }))
       }
       void refreshAntigravityVersion().catch(error => log.warn("Version refresh unavailable; using fallback version", { error: String(error) }))
-      // Session disposal: forget agy-side state and cancel pending forms when
-      // an OpenCode session is deleted.
+      // Session disposal: forget agy-side state when an OpenCode session is
+      // deleted. forgetSession cancels pending forms via the form gateway.
       void (async () => {
         for await (const event of ctx.event.subscribe({ signal: lifetime.signal })) {
           if (event.type === "session.archived" && typeof event.data?.sessionID === "string") {
             acpTransport.forgetSession(event.data.sessionID)
-            await formGateway.cancelAll(event.data.sessionID).catch((error) => {
-              log.warn("ACP: failed to cancel pending forms", {
-                sessionID: event.data.sessionID,
-                error: String(error),
-              })
-            })
           }
         }
       })().catch(() => undefined)

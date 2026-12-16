@@ -120,21 +120,30 @@ export function createOpencodeFormGateway(options: {
     }
     pending.set(formID, { sessionID: meta.openCodeSessionID, formID })
 
-    const settled = await waitForFormSettled(events, formID)
-    pending.delete(formID)
-
-    if (settled.type === "timeout") {
+    // The pending-form entry is cleared on every exit path of request, so an
+    // abandoned form (stream ended mid-wait) is cancelled rather than left
+    // behind for dispose or forgetSession to clean up.
+    let settled: SettledForm | undefined
+    try {
+      settled = await waitForFormSettled(events, formID)
+    } catch {
+      settled = undefined
+    }
+    let result: AcpElicitationResult
+    if (settled === undefined) {
+      // The form event stream ended before the form settled: abandon and cancel.
       await cancelForm(meta.openCodeSessionID, formID)
-      return {
-        action: "error",
-        message: "the request for input timed out",
-      }
+      result = { action: "error", message: "the form request was abandoned" }
+    } else if (settled.type === "timeout") {
+      await cancelForm(meta.openCodeSessionID, formID)
+      result = { action: "error", message: "the request for input timed out" }
+    } else if (settled.type === "cancelled") {
+      result = { action: "cancel" }
+    } else {
+      result = { action: "accept", content: mapFormAnswer(fields, settled.answer ?? {}) }
     }
-    if (settled.type === "cancelled") {
-      return { action: "cancel" }
-    }
-    const answer = settled.answer ?? {}
-    return { action: "accept", content: mapFormAnswer(fields, answer) }
+    pending.delete(formID)
+    return result
   }
 
   async function cancelAll(openCodeSessionID: string): Promise<void> {

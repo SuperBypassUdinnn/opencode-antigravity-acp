@@ -13,16 +13,19 @@ type FormEvent = {
 function eventStream(): {
   stream: AsyncIterable<FormEvent>
   emit(event: FormEvent): void
+  end(): void
 } {
   const queue: FormEvent[] = []
   let ready: ((value: void) => void) | null = null
+  let closed = false
   const stream = (async function* (): AsyncGenerator<FormEvent> {
     let idx = 0
-    while (true) {
+    while (!closed) {
       if (idx < queue.length) {
         yield queue[idx++]!
         continue
       }
+      if (closed) break
       await new Promise<void>((resolve) => {
         ready = resolve
       })
@@ -35,7 +38,14 @@ function eventStream(): {
       ready = null
     }
   }
-  return { stream, emit }
+  const end = (): void => {
+    closed = true
+    if (ready) {
+      ready()
+      ready = null
+    }
+  }
+  return { stream, emit, end }
 }
 
 function elicitationRequest(overrides: {
@@ -71,6 +81,11 @@ function elicitationRequest(overrides: {
 function buildGateway(overrides: {
   assert?: () => Promise<void>
   create?: () => Promise<{ id: string }>
+  form?: {
+    create: (input: { sessionID: string; title: string; metadata?: Record<string, unknown>; fields: unknown[] }) => Promise<{ id: string }>
+    get: (input: { sessionID: string; formID: string }) => Promise<{ state: { status: string; answer?: Record<string, unknown> } }>
+    cancel: (input: { sessionID: string; formID: string; message?: string }) => Promise<void>
+  }
   stream: AsyncIterable<FormEvent>
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }): {
@@ -83,7 +98,7 @@ function buildGateway(overrides: {
     // noop: allowed by default
   })
   const g = createOpencodeFormGateway({
-    form: {
+    form: overrides.form ?? {
       create: overrides.create ?? createSpy,
       get: async () => ({ state: { status: "pending" } }),
       cancel: async () => undefined,
@@ -135,6 +150,32 @@ describe("createOpencodeFormGateway", () => {
     emit({ type: "form.cancelled", data: { formID: "frm_1" } })
     const result = await promise
     expect(result).toEqual({ action: "cancel" })
+  })
+
+  it("cancels and clears the pending form when the stream ends before settlement", async () => {
+    const { stream, end } = eventStream()
+    const cancelSpy = vi.fn(async () => undefined)
+    const { gateway, createSpy } = buildGateway({
+      stream,
+      form: {
+        create: async () => ({ id: "frm_1" }),
+        get: async () => ({ state: { status: "pending" } }),
+        cancel: cancelSpy,
+      },
+    })
+    const { request, meta } = elicitationRequest()
+
+    const promise = gateway.request(request, meta)
+    // End the event stream before the form settles: the request must not
+    // reject and the pending form must be cancelled and cleared.
+    end()
+    const result = await promise
+    expect(result).toEqual({ action: "error", message: "the form request was abandoned" })
+    expect(cancelSpy).toHaveBeenCalledWith({
+      sessionID: "ses_1",
+      formID: "frm_1",
+      message: expect.any(String),
+    })
   })
 
   it("returns an error when the question permission is denied", async () => {
