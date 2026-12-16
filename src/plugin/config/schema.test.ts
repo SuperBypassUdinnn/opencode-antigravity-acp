@@ -316,7 +316,13 @@ describe("managedGeminiDir", () => {
   })
 
   it("falls back to ~/.local/share/opencode/antigravity-acp/gemini", () => {
-    const expected = join(homedir(), ".local", "share", "opencode", "antigravity-acp", "gemini")
-    expect(managedGeminiDir()).toBe(expected)
+    const previous = process.env.XDG_DATA_HOME
+    delete process.env.XDG_DATA_HOME
+    try {
+      const expected = join(homedir(), ".local", "share", "opencode", "antigravity-acp", "gemini")
+      expect(managedGeminiDir()).toBe(expected)
+    } finally {
+      process.env.XDG_DATA_HOME = previous
+    }
   })
 });

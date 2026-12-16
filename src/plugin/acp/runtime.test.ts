@@ -274,6 +274,72 @@ describe("AcpRuntime", () => {
     }
   })
 
+  it("catalog-failure warning carries the elapsed time and does not fail the turn", async () => {
+    const diagnostics: { level: string; message: string; fields?: Record<string, unknown> }[] = []
+    const mcp: McpCatalog = {
+      list: async () => {
+        throw new Error("catalog down")
+      },
+      signature: () => "",
+    }
+    const saveSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: saveSpy,
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, {
+      store,
+      mcp,
+      onDiagnostic: (level, message, fields) => diagnostics.push({ level, message, fields }),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(saveSpy).toHaveBeenCalledTimes(1)
+      const warning = diagnostics.find((d) => d.level === "warn" && d.message.includes("failed to resolve MCP servers"))
+      expect(warning).toBeDefined()
+      expect(typeof warning!.fields!.elapsedMs).toBe("number")
+      expect(warning!.fields!.elapsedMs).toBeGreaterThanOrEqual(0)
+      expect(warning!.fields!.source).toBe("catalog")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("system-prompt degradation retry still sends the MCP list", async () => {
+    const diagnostics: string[] = []
+    const mcp: McpCatalog = {
+      list: async () => [
+        { name: "mcp-server", command: "node", args: ["server.mjs"], env: [] },
+      ],
+      signature: mcpSignature,
+    }
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const { fake } = spawnSpy("pong", { rejectSessionMeta: true })
+    const runtime = buildRuntime(fake, {
+      mcp,
+      onDiagnostic: (_level, message) => diagnostics.push(message),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn(
+        { key, modelId, contents, systemPrompt: "system instructions" },
+        sink,
+      )
+      expect(typeof outcome.sessionId).toBe("string")
+      // First call with _meta rejected; the degraded retry must still carry mcpServers.
+      expect(newSessionSpy).toHaveBeenCalledTimes(2)
+      const retry = newSessionSpy.mock.calls[newSessionSpy.mock.calls.length - 1]!
+      expect(retry[2]).toEqual([{ name: "mcp-server", command: "node", args: ["server.mjs"], env: [] }])
+    } finally {
+      await runtime.dispose()
+      newSessionSpy.mockRestore()
+    }
+  })
+
   it("replays the visible transcript when session/load fails", async () => {
     const stored = new Map<string, AcpSessionRecord>()
     const store: SessionStore = {

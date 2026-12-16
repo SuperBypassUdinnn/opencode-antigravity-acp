@@ -572,12 +572,16 @@ export class AcpRuntime {
    */
   private async resolvedMcpServers(): Promise<AcpMcpServer[]> {
     if (this.mcpServersCache !== null) return this.mcpServersCache
+    const start = Date.now()
     let servers: AcpMcpServer[]
     try {
       servers = await this.mcp.list()
     } catch (error) {
+      const elapsed = Date.now() - start
       this.onDiagnostic("warn", "ACP: failed to resolve MCP servers from the catalog", {
+        source: "catalog",
         error: String(error),
+        elapsedMs: elapsed,
       })
       servers = []
     }
@@ -843,7 +847,7 @@ export class AcpRuntime {
         console.warn(
           "ACP: systemPrompt.append rejected by agy; degrading to no-append for this conversation",
         )
-        return await conn.newSession(cwd)
+        return await conn.newSession(cwd, undefined, mcpServers)
       }
       throw err
     }

@@ -192,25 +192,25 @@ let buf = ""
 process.stdin.setEncoding("utf8")
 process.stdin.on("data", (chunk) => {
   buf += typeof chunk === "string" ? chunk : String(chunk)
-  let idx: number
+  let idx
   while ((idx = buf.indexOf("\\n")) !== -1) {
     const line = buf.slice(0, idx)
     buf = buf.slice(idx + 1)
     handle(line)
   }
 })
-function handle(line: string): void {
-  let msg: unknown
+function handle(line) {
+  let msg
   try {
     msg = JSON.parse(line)
   } catch {
     return
   }
-  const m = msg as { id?: unknown; method?: string; params?: unknown }
-  const id = m.id
-  const method = m.method
-  const params = m.params as { arguments?: { text?: string } } | undefined
-  const send = (obj: unknown): void => {
+  const m = msg
+  const id = m && m.id
+  const method = m && m.method
+  const params = m && m.params
+  const send = (obj) => {
     process.stdout.write(JSON.stringify(obj) + "\\n")
   }
   if (method === "initialize") {
@@ -228,7 +228,7 @@ function handle(line: string): void {
       },
     })
   } else if (method === "tools/call") {
-    const text = params?.arguments?.text ?? ""
+    const text = (params && params.arguments && params.arguments.text) || ""
     send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } })
   } else if (id !== undefined) {
     send({ jsonrpc: "2.0", id, error: { code: -32601, message: "method not found" } })
@@ -262,7 +262,7 @@ async function checkMcpMirror(): Promise<CheckResult> {
   const transport = new AcpTransport({
     config: {
       ...engineConfig(root),
-      mcpScope: "inherit",
+      mcpScope: "isolated",
       mcp: catalog,
     },
     cwd: work,
@@ -272,17 +272,39 @@ async function checkMcpMirror(): Promise<CheckResult> {
     return { optionId: allow?.optionId ?? "" }
   })
   try {
-    const { body } = await runTurn(
-      transport,
-      ["Use the echo-mcp MCP tool to echo exactly the text acp-mcp-ok and report the result. Do not use any other tool."],
-    )
-    const echoed = body.includes("acp-mcp-ok")
+    const promptText =
+      "Use the echo-mcp MCP tool to echo exactly the text acp-mcp-ok and report the result. Do not use any other tool."
+    const { body } = await runTurn(transport, [promptText])
+    // Strip the prompt text so the echoed value can only match a tool result,
+    // not the request itself.
+    const bodyWithoutPrompt = body.replace(promptText, "")
+    const toolCompleted = /\[tool\][^\[]*completed/i.test(body)
+    const echoed = bodyWithoutPrompt.includes("acp-mcp-ok")
+    const reached = toolCompleted && echoed
+    const mcpUnavailable =
+      /not available|not registered|no MCP tools|not exposed/i.test(body)
+    if (reached) {
+      return {
+        name: "mcp",
+        status: "PASS",
+        detail: "the echo MCP tool completed through agy's call_mcp_tool and its result reached the stream",
+      }
+    }
+    // agy only exposes call_mcp_tool for MCP servers registered in its own
+    // config; in isolated scope (no user config mirrored) it never declares the
+    // tool, so the environment cannot run this flow. Report NOT PERFORMED,
+    // never a false PASS.
+    if (mcpUnavailable) {
+      return {
+        name: "mcp",
+        status: "NOT PERFORMED",
+        detail: `agy did not expose call_mcp_tool for the mirrored stdio server in isolated scope; MCP servers must be registered in agy's config, which this check must not touch`,
+      }
+    }
     return {
       name: "mcp",
-      status: echoed ? "PASS" : "FAIL",
-      detail: echoed
-        ? "the echo MCP server was reached through agy's call_mcp_tool"
-        : "the echo MCP tool result did not reach the stream",
+      status: "FAIL",
+      detail: `the echo MCP tool did not complete (toolCompleted=${toolCompleted}, echoed=${echoed})`,
     }
   } catch (error) {
     // Any environment that cannot run the live flow (no agy login, no model
