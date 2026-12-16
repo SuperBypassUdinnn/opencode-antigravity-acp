@@ -6,7 +6,7 @@ export type FakeAgyScenario =
   | "catalog" | "pong" | "tool-allow" | "tool-deny" | "fork"
   | "load-replay" | "tos-notice" | "tos-notice-mid-stream"
   | "verification-notice" | "quota-notice" | "auth-failure"
-  | "security-warning" | "crash-mid-turn"
+  | "security-warning" | "crash-mid-turn" | "elicit-accept"
 
 interface FakeOpts {
   catalog?: AcpModelInfo[]
@@ -43,6 +43,7 @@ export function createFakeAgy(
   const setModelCalls = opts.setModelCalls ?? []
   const sendFsRequest = opts.sendFsRequest ?? false
   const permissionResults: unknown[] = []
+  const elicitationResults: unknown[] = []
 
   const incoming = new PassThrough()
   const outgoing = new PassThrough()
@@ -332,6 +333,29 @@ export function createFakeAgy(
           }
           break
         }
+        if (scenario === "elicit-accept") {
+          const reqId = "elicit-1"
+          serverRequest(reqId, "elicitation/create", {
+            sessionId,
+            message: "Pick one option",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  oneOf: [{ const: "a", title: "A" }, { const: "b", title: "B" }],
+                },
+              },
+            },
+          })
+          pendingServer.set(reqId, (result) => {
+            elicitationResults.push(result)
+            // agy completes the question and ends the turn whether the
+            // answer was accepted or replaced by an error fallback.
+            reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+          })
+          break
+        }
         if (scenario === "tos-notice-mid-stream") {
           notify(sessionId, "agent_message_chunk", {
             content: { type: "text", text: "hello" },
@@ -432,6 +456,9 @@ export function createFakeAgy(
     },
     get permissionResults() {
       return permissionResults
+    },
+    get elicitationResults() {
+      return elicitationResults
     },
   } as AcpProcess
 }
