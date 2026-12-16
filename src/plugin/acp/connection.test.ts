@@ -724,6 +724,76 @@ describe("AcpConnection", () => {
         await connection.close()
       })
     })
+
+    it("responds to a permission request with the ACP outcome shape", async () => {
+      const { proc, stdin, stdout } = makeProc()
+      const handshake = AcpConnection.spawn({
+        command: "agy",
+        minVersion: "1.5.22",
+        cwd: "/tmp/agy-acp-test",
+        sandbox: false,
+        autoApprove: false,
+        disableTelemetry: false,
+        spawnProcess: () => proc,
+      })
+      const initLine = await waitLine(stdin)
+      const initId = JSON.parse(initLine).id
+      stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: initId,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: {},
+            agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+            authMethods: [],
+          },
+        }) + "\n",
+      )
+      const connection = await handshake
+      const writeSpy = vi.spyOn(connection.process.stdin, "write")
+      connection.respondPermissionSelected(7, "allow-once")
+      const frames = writeSpy.mock.calls.map((c) => String(c[0]))
+      expect(frames.join("")).toContain(
+        '{"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}',
+      )
+      await connection.close()
+    })
+
+    it("responds to a permission request with the cancelled outcome", async () => {
+      const { proc, stdin, stdout } = makeProc()
+      const handshake = AcpConnection.spawn({
+        command: "agy",
+        minVersion: "1.5.22",
+        cwd: "/tmp/agy-acp-test",
+        sandbox: false,
+        autoApprove: false,
+        disableTelemetry: false,
+        spawnProcess: () => proc,
+      })
+      const initLine = await waitLine(stdin)
+      const initId = JSON.parse(initLine).id
+      stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: initId,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: {},
+            agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+            authMethods: [],
+          },
+        }) + "\n",
+      )
+      const connection = await handshake
+      const writeSpy = vi.spyOn(connection.process.stdin, "write")
+      connection.respondPermissionCancelled(8)
+      const frames = writeSpy.mock.calls.map((c) => String(c[0]))
+      expect(frames.join("")).toContain(
+        '{"jsonrpc":"2.0","id":8,"result":{"outcome":{"outcome":"cancelled"}}}',
+      )
+      await connection.close()
+    })
   })
 })
 

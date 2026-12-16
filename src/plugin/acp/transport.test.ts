@@ -937,6 +937,34 @@ describe("AcpTransport", () => {
       await transport.dispose()
       expect(calls.length).toBeGreaterThan(callsAfterTurn1)
     })
+
+    it("answers a permission request with the ACP outcome shape", async () => {
+      let fake: ReturnType<typeof createFakeAgy> | undefined
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => {
+          fake = createFakeAgy("tool-allow")
+          return fake
+        },
+      })
+      transport.setApprovalHandler(async () => ({ optionId: "allow-once" }))
+      await transport.ensureConnection()
+      const writeSpy = vi.spyOn(fake!.stdin, "write")
+      // The tool turn is irrelevant to this assertion; only the permission
+      // answer frame matters. The fake denies because "allow-once" is not its
+      // "allow" option, so the turn ends without executing the tool.
+      await post(transport, "gemini-4-neon-high", { contents: contents("run echo") }).catch(
+        () => undefined,
+      )
+      const answer = writeSpy.mock.calls
+        .map((c) => String(c[0]))
+        .find((frame) => frame.includes("result") && frame.includes("outcome"))
+      expect(answer).toBeDefined()
+      expect(answer!).toContain('"outcome":{"outcome":"selected"')
+      expect(answer!).not.toContain('"result":{"optionId"')
+      await transport.dispose()
+    })
   })
 })
 

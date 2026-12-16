@@ -185,6 +185,14 @@ export class AcpConnection {
     this.process.stdin.write(`${payload}\n`)
   }
 
+  respondPermissionSelected(requestId: number | string, optionId: string): void {
+    this.respondToServerRequest(requestId, { outcome: { outcome: "selected", optionId } })
+  }
+
+  respondPermissionCancelled(requestId: number | string): void {
+    this.respondToServerRequest(requestId, { outcome: { outcome: "cancelled" } })
+  }
+
   failServerRequest(id: number | string, message: string): void {
     const payload = JSON.stringify({
       jsonrpc: "2.0",

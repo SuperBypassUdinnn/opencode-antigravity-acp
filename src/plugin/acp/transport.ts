@@ -215,7 +215,11 @@ export class AcpTransport {
         const chosen = fallback === "allow" ? mapped.allow : mapped.deny
         answer = { optionId: chosen?.optionId ?? "deny" }
       }
-      conn.respondToServerRequest(req.id, answer)
+      if (mapped.allow !== undefined || mapped.deny !== undefined) {
+        conn.respondPermissionSelected(req.id, answer.optionId)
+      } else {
+        conn.respondPermissionCancelled(req.id)
+      }
     } else {
       conn.failServerRequest(req.id, "method not found")
     }
