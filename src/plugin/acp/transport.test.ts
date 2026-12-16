@@ -11,6 +11,7 @@ import { AcpTransport, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
+import { managedGeminiDir } from "../config/schema"
 
 vi.mock("./child-monitor", () => ({
   countDescendants: vi.fn(() => 0),
@@ -1037,6 +1038,33 @@ describe("AcpTransport", () => {
       expect(answer!).toContain('"outcome":{"outcome":"selected"')
       expect(answer!).not.toContain('"result":{"optionId"')
       await transport.dispose()
+    })
+
+    it("managed creates the gemini dir, passes --gemini-dir, and keeps it on dispose", async () => {
+      const root = mkdtempSync(join(tmpdir(), "agy-acp-managed-"))
+      const previous = process.env.XDG_DATA_HOME
+      process.env.XDG_DATA_HOME = root
+      try {
+        let capturedDir: string | undefined
+        const transport = new AcpTransport({
+          config: { ...spawnOpts(), mcpScope: "managed", geminiDir: "" },
+          cwd: "/tmp/agy-acp-transport-test",
+          spawnProcess: (opts) => {
+            capturedDir = opts.args[opts.args.indexOf("--gemini-dir") + 1]
+            return createFakeAgy("catalog")
+          },
+        })
+        await transport.ensureConnection()
+        const expected = managedGeminiDir()
+        expect(capturedDir).toBe(expected)
+        expect(fsExists(capturedDir!)).toBe(true)
+        await transport.dispose()
+        // The managed directory is never deleted on dispose.
+        expect(fsExists(capturedDir!)).toBe(true)
+      } finally {
+        process.env.XDG_DATA_HOME = previous
+        rmSync(root, { recursive: true, force: true })
+      }
     })
   })
 })

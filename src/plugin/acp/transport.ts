@@ -5,7 +5,7 @@ import type { AcpConnection, SpawnAcpProcess } from "./connection"
 import { SseSynthesizer } from "./synthesizer"
 import type { GeminiContent } from "./session-map"
 import { createOpencodeSessionIdentity, requestKindFromHeader } from "./host/opencode-session-identity"
-import type { AcpSessionRecord, SessionIdentity, SessionStore } from "./ports"
+import type { AcpSessionRecord, McpCatalog, SessionIdentity, SessionStore } from "./ports"
 
 /**
  * Extract the system prompt text from a Gemini `systemInstruction` value,
@@ -50,10 +50,11 @@ export interface AcpTransportConfig {
   idleMs: number
   permissionFallback: "deny" | "allow"
   autoApprove: boolean
-  mcpScope: "isolated" | "inherit" | "custom"
+  mcpScope: "managed" | "isolated" | "inherit" | "custom"
   geminiDir: string
   disableTelemetry: boolean
   maxConcurrentChildren: number
+  mcp?: McpCatalog
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
@@ -84,6 +85,7 @@ export class AcpTransport {
       cwd: opts.cwd,
       identity: this.identity,
       store: this.store,
+      mcp: opts.config.mcp ?? emptyMcpCatalog,
       spawnProcess: opts.spawnProcess,
       registry: opts.registry,
       onDiagnostic: opts.config.onDiagnostic,
@@ -224,6 +226,16 @@ function createMemorySessionStore(): SessionStore {
       records.delete(openCodeSessionID)
     },
   }
+}
+
+/**
+ * A catalog that mirrors no MCP servers. Used as the default when the
+ * transport is constructed without one; the runtime then runs turns without
+ * MCP servers instead of failing.
+ */
+const emptyMcpCatalog: McpCatalog = {
+  list: async () => [],
+  signature: () => "",
 }
 
 /**

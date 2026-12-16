@@ -486,6 +486,34 @@ describe("AcpConnection", () => {
       await connection.close()
     })
 
+    it("sends mcpServers on new, load, and fork", async () => {
+      const mcpServers = [
+        { name: "mcp", command: "node", args: ["server.mjs"], env: [{ name: "TOKEN", value: "secret" }] },
+      ]
+      const connection = await AcpConnection.spawn(spawnOpts({ scenario: "catalog" }))
+      const writeSpy = vi.spyOn(connection.process.stdin, "write")
+      const frames = (): string[] => writeSpy.mock.calls.map((call) => String(call[0]))
+
+      await connection.newSession("/tmp/agy-acp-test", undefined, mcpServers)
+      await connection.loadSession("fake-session-1", "/tmp/agy-acp-test", undefined, mcpServers)
+      await connection.forkSession("fake-session-1", "/tmp/agy-acp-test", mcpServers)
+
+      const newFrame = frames().find((f) => f.includes('"session/new"'))
+      const loadFrame = frames().find((f) => f.includes('"session/load"'))
+      const forkFrame = frames().find((f) => f.includes('"session/fork"'))
+      expect(newFrame).toBeDefined()
+      expect(loadFrame).toBeDefined()
+      expect(forkFrame).toBeDefined()
+      for (const frame of [newFrame, loadFrame, forkFrame]) {
+        expect(frame!).toContain('"mcpServers"')
+        expect(frame!).toContain('"name":"mcp"')
+        expect(frame!).toContain('"command":"node"')
+        expect(frame!).toContain('"value":"secret"')
+      }
+      await connection.close()
+      writeSpy.mockRestore()
+    })
+
     it("prompt delivers a text update then resolves end_turn with usage", async () => {
       const connection = await AcpConnection.spawn(spawnOpts({ scenario: "pong" }))
       await connection.newSession("/tmp/agy-acp-test")

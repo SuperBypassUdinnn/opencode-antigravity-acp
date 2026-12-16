@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { AntigravityConfigSchema, DEFAULT_CONFIG } from "./schema";
+import { AntigravityConfigSchema, DEFAULT_CONFIG, managedGeminiDir } from "./schema";
 
 describe("removed Gemini CLI config options", () => {
   it("no longer exposes quota_fallback or cli_first", () => {
@@ -279,5 +281,42 @@ describe("acp transport config", () => {
 
   it("rejects a non-positive acp_idle_ms", () => {
     expect(() => AntigravityConfigSchema.parse({ acp_idle_ms: 0 })).toThrow()
+  })
+});
+
+describe("acp mcp config", () => {
+  it("defaults acp_mcp_scope to managed so agy conversation state persists", () => {
+    const parsed = AntigravityConfigSchema.parse({})
+    expect(parsed.acp_mcp_scope).toBe("managed")
+    expect(DEFAULT_CONFIG).toHaveProperty("acp_mcp_scope", "managed")
+  })
+
+  it("defaults acp_mcp_include and acp_mcp_exclude to empty arrays", () => {
+    const parsed = AntigravityConfigSchema.parse({})
+    expect(parsed.acp_mcp_include).toEqual([])
+    expect(parsed.acp_mcp_exclude).toEqual([])
+    expect(DEFAULT_CONFIG).toHaveProperty("acp_mcp_include", [])
+    expect(DEFAULT_CONFIG).toHaveProperty("acp_mcp_exclude", [])
+  })
+
+  it("accepts the managed scope member", () => {
+    expect(() => AntigravityConfigSchema.parse({ acp_mcp_scope: "managed" })).not.toThrow()
+    expect(AntigravityConfigSchema.parse({ acp_mcp_scope: "managed" }).acp_mcp_scope).toBe("managed")
+  })
+
+  it("rejects a scope outside the enum", () => {
+    expect(() => AntigravityConfigSchema.parse({ acp_mcp_scope: "legacy" })).toThrow()
+  })
+});
+
+describe("managedGeminiDir", () => {
+  it("resolves XDG_DATA_HOME/opencode/antigravity-acp/gemini", () => {
+    const expected = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "opencode", "antigravity-acp", "gemini")
+    expect(managedGeminiDir()).toBe(expected)
+  })
+
+  it("falls back to ~/.local/share/opencode/antigravity-acp/gemini", () => {
+    const expected = join(homedir(), ".local", "share", "opencode", "antigravity-acp", "gemini")
+    expect(managedGeminiDir()).toBe(expected)
   })
 });

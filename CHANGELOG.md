@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- MCP mirror: each `agy acp` session receives the OpenCode MCP servers enabled for the location, mapped to the agy stdio (`env: [{ name, value }]`) and http shapes; remote servers carrying headers are skipped with reason `unsupported headers`.
+- Config keys `acp_mcp_include` and `acp_mcp_exclude` (string arrays, default `[]`); exclude always wins over include.
+- `acp_mcp_scope` gains `managed` as the default, pointing at `$XDG_DATA_HOME/opencode/antigravity-acp/gemini` (fallback `~/.local/share/opencode/antigravity-acp/gemini`); the directory is created with `mkdirSync(recursive)` and never deleted on dispose. Users who need the old ephemeral behaviour select `isolated` explicitly.
+
+### Changed
+- `acp_mcp_scope` default changes from `isolated` to `managed`.
+- The ACP permission bridge now answers `session/request_permission` through OpenCode's permission rules; an allow answer grants execution in agy. The session stays in `default` mode, and the ACP answer no longer answers the handshake only.
+
 ## [2.5.0] - 2026-12-14
 
 ### Added

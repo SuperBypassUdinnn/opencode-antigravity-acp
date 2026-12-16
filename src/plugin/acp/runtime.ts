@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type {
@@ -16,8 +16,10 @@ import type { GeminiContent } from "./session-map"
 import { classifyNoticeText, mapPermissionOptions } from "./dialect"
 import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
 import type { AcpTransportConfig } from "./transport"
-import type { AcpSessionKey, AcpSessionRecord, SessionIdentity, SessionStore } from "./ports"
+import type { AcpMcpServer, AcpSessionKey, AcpSessionRecord, McpCatalog, SessionIdentity, SessionStore } from "./ports"
 import { isPrimaryKey, sessionKeyId } from "./ports"
+import { mcpSignature } from "./mcp-mirror"
+import { managedGeminiDir } from "../config/schema"
 
 /**
  * Extract the notice-relevant text from a session/update notification:
@@ -49,6 +51,7 @@ export interface AcpRuntimeOptions {
   cwd: string
   identity: SessionIdentity
   store: SessionStore
+  mcp: McpCatalog
   spawnProcess?: SpawnAcpProcess
   registry?: ChildRegistry
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
@@ -98,6 +101,7 @@ export class AcpRuntime {
   // invalidation can drop the persisted records as well as the in-memory map.
   private readonly sessionOpenCodeIDs = new Map<string, string>()
   private readonly spawnProcess: SpawnAcpProcess | undefined
+  private readonly mcp: McpCatalog
   private readonly registry: ChildRegistry
   private connection: AcpConnection | null = null
   private slot: Slot | null = null
@@ -105,6 +109,9 @@ export class AcpRuntime {
   private disposed = false
   private activityCount = 0
   private spawnPromise: Promise<AcpConnection> | null = null
+  // The MCP list resolved once per agy session (per connection). Reset when
+  // the child respawns so the new session re-resolves from the current catalog.
+  private mcpServersCache: AcpMcpServer[] | null = null
   private approvalHandler: ((
     title: string,
     options: AcpPermissionOption[],
@@ -131,6 +138,7 @@ export class AcpRuntime {
     this.identity = opts.identity
     this.store = opts.store
     this.spawnProcess = opts.spawnProcess
+    this.mcp = opts.mcp
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
   }
@@ -266,9 +274,11 @@ export class AcpRuntime {
     // Restore the persisted record for primary keys so the plan uses the
     // stored fingerprints and agy session id instead of the in-memory map
     // alone. A storage failure degrades to a warning and the in-memory state.
+    let persisted: AcpSessionRecord | undefined
     if (isPrimaryKey(input.key)) {
       try {
         const record = await this.store.load(input.key.openCodeSessionID)
+        persisted = record
         if (record) {
           this.sessionMap.restore(key, record.agySessionID, record.modelID, record.fingerprints)
         }
@@ -281,6 +291,9 @@ export class AcpRuntime {
     }
 
     const plan = this.sessionMap.planTurn(key, input.contents)
+    // Resolve the MCP list once per agy session; every session establishment
+    // path in this turn reuses the same resolved list.
+    const mcpServers = await this.resolvedMcpServers()
 
     let sessionId: string
     let newDeltaModelId = ""
@@ -288,7 +301,7 @@ export class AcpRuntime {
     let committed = false
     try {
       if (plan.kind === "forkAndContinue") {
-        const forked = await conn.forkSession(plan.forkFrom, this.cwd)
+        const forked = await conn.forkSession(plan.forkFrom, this.cwd, mcpServers)
         sessionId = forked.sessionId
         await conn.setModel(sessionId, input.modelId, forked.models.availableModels)
         this.sessionMap.commitFresh(
@@ -303,6 +316,7 @@ export class AcpRuntime {
           this.cwd,
           input.systemPrompt,
           systemPromptSupported,
+          mcpServers,
         )
         sessionId = info.sessionId
         await conn.setModel(sessionId, input.modelId, info.models.availableModels)
@@ -337,6 +351,9 @@ export class AcpRuntime {
         if (mapped && !wasRespawned) {
           sessionId = mapped.agySessionId
         } else if (mapped && wasRespawned) {
+          // Rebuild the MCP list from the recorded server names against the
+          // current catalog so a reload never re-sends stale definitions.
+          const loadServers = await this.rebuiltMcpServers(persisted)
           try {
             const info = await conn.loadSession(
               mapped.agySessionId,
@@ -355,6 +372,7 @@ export class AcpRuntime {
                     : notice.message,
                 )
               },
+              loadServers,
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
@@ -379,6 +397,7 @@ export class AcpRuntime {
               this.cwd,
               input.systemPrompt,
               systemPromptSupported,
+              mcpServers,
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
@@ -415,6 +434,7 @@ export class AcpRuntime {
             this.cwd,
             input.systemPrompt,
             systemPromptSupported,
+            mcpServers,
           )
           sessionId = info.sessionId
           await conn.setModel(sessionId, input.modelId, info.models.availableModels)
@@ -494,8 +514,10 @@ export class AcpRuntime {
           agySessionID: mapped.agySessionId,
           modelID: mapped.modelId,
           fingerprints: [...mapped.fingerprints],
-          mcpServers: [],
-          mcpSignature: "",
+          // Only server names and the signature are persisted: environment
+          // values, headers, and URLs never reach plugin storage.
+          mcpServers: mcpServers.map((server) => server.name),
+          mcpSignature: mcpSignature(mcpServers),
           updatedAt: new Date().toISOString(),
         }
         try {
@@ -540,6 +562,51 @@ export class AcpRuntime {
       })
     }
     this.sessionOpenCodeIDs.clear()
+  }
+
+  /**
+   * Resolve the MCP server list once per agy session (per connection). The
+   * result is cached until the child respawns. A catalog failure must not
+   * fail the turn: a warning is logged and an empty list is used, so the turn
+   * proceeds without MCP servers.
+   */
+  private async resolvedMcpServers(): Promise<AcpMcpServer[]> {
+    if (this.mcpServersCache !== null) return this.mcpServersCache
+    let servers: AcpMcpServer[]
+    try {
+      servers = await this.mcp.list()
+    } catch (error) {
+      this.onDiagnostic("warn", "ACP: failed to resolve MCP servers from the catalog", {
+        error: String(error),
+      })
+      servers = []
+    }
+    this.mcpServersCache = servers
+    return servers
+  }
+
+  /**
+   * Rebuild the MCP list for `session/load` from the recorded server names
+   * against the current catalog. Logs a warning for a recorded name that no
+   * longer exists and when the rebuilt signature differs from the recorded
+   * one. Environment values, headers and URLs are never logged.
+   */
+  private async rebuiltMcpServers(record: AcpSessionRecord | undefined): Promise<AcpMcpServer[]> {
+    const all = await this.resolvedMcpServers()
+    const names = record?.mcpServers ?? []
+    const servers = all.filter((server) => names.includes(server.name))
+    for (const name of names) {
+      if (!servers.some((server) => server.name === name)) {
+        this.onDiagnostic(
+          "warn",
+          `ACP: recorded MCP server "${name}" is no longer in the catalog; omitting it`,
+        )
+      }
+    }
+    if (record && mcpSignature(servers) !== record.mcpSignature) {
+      this.onDiagnostic("warn", "ACP: rebuilt MCP server list differs from the persisted signature")
+    }
+    return servers
   }
 
   /**
@@ -662,6 +729,14 @@ export class AcpRuntime {
     try {
       let geminiDir: string | undefined
       switch (this.config.mcpScope) {
+        case "managed":
+          geminiDir = managedGeminiDir()
+          // The managed directory is persistent: it is created on spawn and is
+          // never deleted on dispose or idle close, so agy conversation state
+          // and the mirrored MCP registry survive across sessions.
+          mkdirSync(geminiDir, { recursive: true })
+          this.onDiagnostic("debug", `ACP managed gemini dir: ${geminiDir}`)
+          break
         case "inherit":
           geminiDir = undefined
           break
@@ -702,6 +777,7 @@ export class AcpRuntime {
       }
       this.connection = connection
       this.connectionJustRespawned = true
+      this.mcpServersCache = null
       this.activityCount = 0
       this.armIdleTimer()
       connection.process.exited().then(() => {
@@ -753,13 +829,14 @@ export class AcpRuntime {
     cwd: string,
     systemPrompt: string | undefined,
     systemPromptSupported: boolean,
+    mcpServers: AcpMcpServer[],
   ): Promise<AcpSessionInfo> {
     const meta =
       systemPromptSupported && systemPrompt !== undefined && !this.systemPromptDegraded
         ? { antigravity: { systemPrompt: { append: systemPrompt } } }
         : undefined
     try {
-      return await conn.newSession(cwd, meta)
+      return await conn.newSession(cwd, meta, mcpServers)
     } catch (err) {
       if (meta !== undefined && !this.systemPromptDegraded) {
         this.systemPromptDegraded = true

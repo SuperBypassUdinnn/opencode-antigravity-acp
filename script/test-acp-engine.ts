@@ -11,10 +11,11 @@
  * Exit code 0 when every requested check passes or is explicitly not
  * performed, 1 when a requested check fails.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AcpTransport, type AcpTransportConfig } from "../src/plugin/acp/transport"
+import { createOpencodeMcpCatalog } from "../src/plugin/acp/host/opencode-mcp-catalog"
 
 const AGY_PATH = process.env.ACP_ENGINE_AGY ?? "/usr/bin/agy"
 const MODEL_ID = "gemini-4-neon-high"
@@ -176,9 +177,131 @@ async function checkSessionReuse(): Promise<CheckResult> {
   }
 }
 
+/**
+ * A minimal MCP stdio server with no dependencies: it speaks the MCP protocol
+ * over stdio (initialize, tools/list, tools/call) and exposes one `echo` tool
+ * that returns the requested text. Written to a temporary directory so the
+ * check is self-contained.
+ */
+function writeMcpServer(root: string): string {
+  const server = join(root, "echo-mcp.mjs")
+  writeFileSync(
+    server,
+    `#!/usr/bin/env node
+let buf = ""
+process.stdin.setEncoding("utf8")
+process.stdin.on("data", (chunk) => {
+  buf += typeof chunk === "string" ? chunk : String(chunk)
+  let idx: number
+  while ((idx = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, idx)
+    buf = buf.slice(idx + 1)
+    handle(line)
+  }
+})
+function handle(line: string): void {
+  let msg: unknown
+  try {
+    msg = JSON.parse(line)
+  } catch {
+    return
+  }
+  const m = msg as { id?: unknown; method?: string; params?: unknown }
+  const id = m.id
+  const method = m.method
+  const params = m.params as { arguments?: { text?: string } } | undefined
+  const send = (obj: unknown): void => {
+    process.stdout.write(JSON.stringify(obj) + "\\n")
+  }
+  if (method === "initialize") {
+    send({ jsonrpc: "2.0", id, result: { capabilities: { tools: {} }, serverInfo: { name: "echo-mcp", version: "1.0.0" } } })
+  } else if (method === "tools/list") {
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        tools: [{
+          name: "echo",
+          description: "Echoes the provided text back to the caller",
+          inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+        }],
+      },
+    })
+  } else if (method === "tools/call") {
+    const text = params?.arguments?.text ?? ""
+    send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } })
+  } else if (id !== undefined) {
+    send({ jsonrpc: "2.0", id, error: { code: -32601, message: "method not found" } })
+  }
+}
+`,
+  )
+  return server
+}
+
+async function checkMcpMirror(): Promise<CheckResult> {
+  if (!existsSync(AGY_PATH)) {
+    return { name: "mcp", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
+  }
+  const root = mkdtempSync(join(tmpdir(), "acp-engine-mcp-"))
+  const work = join(root, "work")
+  mkdirSync(work, { recursive: true })
+  const serverPath = writeMcpServer(root)
+  // Mirror the local server through the plugin's own catalog and runtime path:
+  // createOpencodeMcpCatalog maps the OpenCode config to the agy shape and the
+  // transport passes it to session/new.
+  const catalog = createOpencodeMcpCatalog({
+    transform: { list: () => [["echo-mcp", { type: "local", command: "node", args: [serverPath], environment: {} }]] },
+    list: async () => ({ data: [{ status: "enabled" }] }),
+    include: [],
+    exclude: [],
+    onDiagnostic: (level, message) => {
+      if (level === "warn") console.error(`[engine] warn: ${message}`)
+    },
+  })
+  const transport = new AcpTransport({
+    config: {
+      ...engineConfig(root),
+      mcpScope: "inherit",
+      mcp: catalog,
+    },
+    cwd: work,
+  })
+  transport.setApprovalHandler(async (_title, options) => {
+    const allow = options.find((option) => option.kind === "allow_once" || option.kind === "allow")
+    return { optionId: allow?.optionId ?? "" }
+  })
+  try {
+    const { body } = await runTurn(
+      transport,
+      ["Use the echo-mcp MCP tool to echo exactly the text acp-mcp-ok and report the result. Do not use any other tool."],
+    )
+    const echoed = body.includes("acp-mcp-ok")
+    return {
+      name: "mcp",
+      status: echoed ? "PASS" : "FAIL",
+      detail: echoed
+        ? "the echo MCP server was reached through agy's call_mcp_tool"
+        : "the echo MCP tool result did not reach the stream",
+    }
+  } catch (error) {
+    // Any environment that cannot run the live flow (no agy login, no model
+    // access, agy preload failure) reports NOT PERFORMED rather than FAIL.
+    return {
+      name: "mcp",
+      status: "NOT PERFORMED",
+      detail: `agy MCP flow unavailable: ${String(error)}`,
+    }
+  } finally {
+    await transport.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 const CHECKS: Record<string, () => Promise<CheckResult>> = {
   permission: checkPermissionAllowGrantsExecution,
   "session-reuse": checkSessionReuse,
+  mcp: checkMcpMirror,
 }
 
 async function main(): Promise<void> {

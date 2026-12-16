@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
-import type { AcpSessionKey, AcpSessionRecord, SessionIdentity, SessionStore } from "./ports"
+import type { AcpMcpServer, AcpSessionKey, AcpSessionRecord, McpCatalog, SessionIdentity, SessionStore } from "./ports"
 import type { AcpUpdate } from "./types"
 import type { GeminiContent } from "./session-map"
 import { AcpConnection, type SpawnAcpProcess } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import { AcpRuntime } from "./runtime"
+import { mcpSignature } from "./mcp-mirror"
 
 const key: AcpSessionKey = { kind: "primary", openCodeSessionID: "ses_1" }
 const modelId = "gemini-4-neon-high"
@@ -29,7 +30,7 @@ function engineConfig(): {
   idleMs: number
   permissionFallback: "deny" | "allow"
   autoApprove: boolean
-  mcpScope: "isolated" | "inherit" | "custom"
+  mcpScope: "managed" | "isolated" | "inherit" | "custom"
   geminiDir: string
   disableTelemetry: boolean
   maxConcurrentChildren: number
@@ -57,6 +58,10 @@ function spawnSpy(scenario: Parameters<typeof createFakeAgy>[0], opts: Parameter
   return { fake, writeSpy, writes, methodCount }
 }
 
+function emptyCatalog(): McpCatalog {
+  return { list: async () => [], signature: () => "" }
+}
+
 function buildRuntime(
   fake: ReturnType<typeof createFakeAgy>,
   overrides: Partial<{
@@ -64,6 +69,7 @@ function buildRuntime(
     store: SessionStore
     identity: SessionIdentity
     spawnProcess: SpawnAcpProcess
+    mcp: McpCatalog
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
@@ -72,6 +78,7 @@ function buildRuntime(
     spawnProcess: overrides.spawnProcess ?? (() => fake),
     store: overrides.store ?? memoryStore(),
     identity: overrides.identity ?? identity,
+    mcp: overrides.mcp ?? emptyCatalog(),
     onDiagnostic: overrides.onDiagnostic,
   })
 }
@@ -181,9 +188,10 @@ describe("AcpRuntime", () => {
 
       const second = await runtime.turn({ key, modelId, contents: secondContents }, sink)
       expect(second.sessionId).toBe(first.sessionId)
-      // The respawned turn restores through session/load with the first id.
+      // The respawned turn restores through session/load with the first id
+      // and the (empty) MCP list from the catalog.
       expect(loadSpy).toHaveBeenCalledTimes(1)
-      expect(loadSpy).toHaveBeenCalledWith(first.sessionId, expect.any(String), expect.any(Function))
+      expect(loadSpy).toHaveBeenCalledWith(first.sessionId, expect.any(String), expect.any(Function), [])
       expect(newSessionSpy).toHaveBeenCalledTimes(1)
     } finally {
       await runtime.dispose()
@@ -213,11 +221,54 @@ describe("AcpRuntime", () => {
         agySessionID: outcome.sessionId,
         modelID: "gemini-4-neon-high",
         mcpServers: [],
-        mcpSignature: "",
       })
+      expect(typeof record.mcpSignature).toBe("string")
+      expect(record.mcpSignature.length).toBeGreaterThan(0)
       expect(record.fingerprints).toHaveLength(1)
       expect(typeof record.updatedAt).toBe("string")
       expect(new Date(record.updatedAt).toISOString()).toBe(record.updatedAt)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("persists only MCP server names", async () => {
+    const diagnostics: string[] = []
+    const mcp: McpCatalog = {
+      list: async () => [
+        {
+          name: "mcp-server",
+          command: "node",
+          args: ["server.mjs"],
+          env: [{ name: "TOKEN", value: "secret-value" }],
+        },
+      ],
+      signature: mcpSignature,
+    }
+    const saveSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: saveSpy,
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, {
+      store,
+      mcp,
+      onDiagnostic: (_level, message) => diagnostics.push(message),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(saveSpy).toHaveBeenCalledTimes(1)
+      const record = saveSpy.mock.calls[0]![0]!
+      expect(record.mcpServers).toEqual(["mcp-server"])
+      expect(typeof record.mcpSignature).toBe("string")
+      expect(record.mcpSignature.length).toBeGreaterThan(0)
+      // Environment values must never reach the persisted record.
+      expect(JSON.stringify(record)).not.toContain("secret-value")
+      expect(diagnostics.every((message) => !message.includes("secret-value"))).toBe(true)
     } finally {
       await runtime.dispose()
     }
