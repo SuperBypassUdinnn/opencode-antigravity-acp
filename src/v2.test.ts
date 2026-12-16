@@ -261,6 +261,18 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
         return registration()
       },
     },
+    session: {
+      hook: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })),
+    },
+    permission: {
+      assert: vi.fn(async () => undefined),
+    },
+    mcp: {
+      transform: {
+        list: vi.fn((): [string, unknown][] => []),
+      },
+      list: vi.fn(async () => ({ data: [] })),
+    },
   } as unknown as Plugin.Context
   const cleanup = await AntigravityV2Plugin.setup(ctx)
   if (cleanup) cleanups.push(cleanup)
@@ -549,6 +561,24 @@ describe("OpenCode V2 adapter", () => {
     expect(adapter.models.has("gemini-4-neon-high")).toBe(true)
     expect(adapter.models.get("gemini-4-neon-high")?.enabled).toBe(true)
     expect(adapter.models.has("claude-opus-5-5-high")).toBe(true)
+  })
+
+  it("registers the ACP session and context hooks", async () => {
+    const adapter = await host()
+    type HookCall = [name: string, callback: unknown, options?: { providerID?: string }]
+    const calls = vi.mocked(adapter.ctx.session.hook).mock.calls as unknown as HookCall[]
+    const modelRequest = calls.find(([name]) => name === "model.request")
+    expect(modelRequest).toBeDefined()
+    expect(modelRequest?.[2]?.providerID).toBe("antigravity-acp")
+    const context = calls.find(([name]) => name === "context")
+    expect(context).toBeDefined()
+    expect(context?.[2]?.providerID).toBe("antigravity-acp")
+    // The ACP session hooks are scoped to antigravity-acp; no ACP handler targets
+    // the native Google provider.
+    const nativeHook = calls.find(
+      ([name, , scope]) => name === "context" && scope?.providerID === "google",
+    )
+    expect(nativeHook).toBeUndefined()
   })
 
   it("uses enabled saved accounts without a V2 connection and preserves the pool on disconnect", async () => {

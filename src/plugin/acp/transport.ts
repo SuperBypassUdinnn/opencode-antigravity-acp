@@ -84,6 +84,7 @@ export class AcpTransport {
   constructor(opts: {
     config: AcpTransportConfig
     cwd: string
+    runtime?: AcpRuntime
     identity?: SessionIdentity
     store?: SessionStore
     spawnProcess?: SpawnAcpProcess
@@ -93,25 +94,26 @@ export class AcpTransport {
   }) {
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
     this.store = opts.store ?? createMemorySessionStore()
-    const permission = opts.permission ?? createOpencodePermissionGateway({
-      assert: async () => {
-        throw new Error("ACP permission bridge is not wired to ctx.permission.assert")
-      },
-      fallback: opts.config.permissionFallback,
-      onDiagnostic: opts.config.onDiagnostic ?? (() => {}),
-    })
-    this.runtime = new AcpRuntime({
-      config: opts.config,
-      cwd: opts.cwd,
-      identity: this.identity,
-      store: this.store,
-      mcp: opts.config.mcp ?? emptyMcpCatalog,
-      forms: opts.forms,
-      spawnProcess: opts.spawnProcess,
-      registry: opts.registry,
-      onDiagnostic: opts.config.onDiagnostic,
-      permission,
-    })
+    this.runtime =
+      opts.runtime ??
+      new AcpRuntime({
+        config: opts.config,
+        cwd: opts.cwd,
+        identity: this.identity,
+        store: this.store,
+        mcp: opts.config.mcp ?? emptyMcpCatalog,
+        forms: opts.forms,
+        spawnProcess: opts.spawnProcess,
+        registry: opts.registry,
+        onDiagnostic: opts.config.onDiagnostic,
+        permission: opts.permission ?? createOpencodePermissionGateway({
+          assert: async () => {
+            throw new Error("ACP permission bridge is not wired to ctx.permission.assert")
+          },
+          fallback: opts.config.permissionFallback,
+          onDiagnostic: opts.config.onDiagnostic ?? (() => {}),
+        }),
+      })
   }
 
   ensureConnection(): Promise<AcpConnection> {

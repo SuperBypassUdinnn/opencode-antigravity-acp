@@ -6,6 +6,10 @@
 - MCP mirror: each `agy acp` session receives the OpenCode MCP servers enabled for the location, mapped to the agy stdio (`env: [{ name, value }]`) and http shapes; remote servers carrying headers are skipped with reason `unsupported headers`.
 - Config keys `acp_mcp_include` and `acp_mcp_exclude` (string arrays, default `[]`); exclude always wins over include.
 - `acp_mcp_scope` gains `managed` as the default, pointing at `$XDG_DATA_HOME/opencode/antigravity-acp/gemini` (fallback `~/.local/share/opencode/antigravity-acp/gemini`); the directory is created with `mkdirSync(recursive)` and never deleted on dispose. Users who need the old ephemeral behaviour select `isolated` explicitly.
+- Persistent ACP sessions: one OpenCode session maps to one agy session for its whole life; the record (agy session id, model, fingerprints, MCP server names) is persisted through `ctx.storage` under `acp/session/<openCodeSessionID>`, restored with `session/load`, and removed when the OpenCode session is deleted or archived.
+- Thinking frames: native Gemini `{ text, thought: true }` streaming with `thoughtsTokenCount` in final usage; reasoning is filtered from outgoing prompts and fingerprints and never replayed to agy.
+- Question bridge: agy `elicitation/create` maps to an OpenCode form (single-select, multi-select, free text), with a headless fallback to the numbered text question.
+- Prompt policy: OpenCode-only guidance is trimmed from the agy system prompt and the agy overlay is appended; the `context` hook is registered per provider with `providerID: "antigravity-acp"` and a failed trim degrades to the untrimmed prompt with a warning.
 
 ### Changed
 - `acp_mcp_scope` default changes from `isolated` to `managed`.
