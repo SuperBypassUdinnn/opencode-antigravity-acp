@@ -15,6 +15,10 @@ interface FakeOpts {
   sendFsRequest?: boolean
   /** When set, session/prompt rejects with this error message (after session/new succeeded). */
   failPromptWith?: string
+  /** When set, the first session/prompt is held: notifications are sent but the
+   *  end_turn reply is not sent until releasePrompt() is called. Used to observe
+   *  start-turn-before-completion and turn serialisation. */
+  holdPrompt?: boolean
   /** Emit the probe-exact TOS notice on the Nth session/prompt call (1-based). */
   noticeOnPrompt?: number
   /** When set, session/load emits the probe-exact TOS notice via onUpdate before replying. */
@@ -54,6 +58,11 @@ export function createFakeAgy(
   let closed = false
   let sessionsAccepted = 0
   let promptCalls = 0
+  // The held end_turn reply when holdPrompt is set: the first session/prompt is
+  // notified but not answered until releasePrompt() is called. Only the first
+  // prompt is held; subsequent prompts reply normally.
+  let heldPrompt: { id: number | string; sessionId: string; result: unknown } | null = null
+  let firstPromptHeld = false
   let exitedResolve!: () => void
   const exited = new Promise<void>((resolve) => {
     exitedResolve = resolve
@@ -87,6 +96,17 @@ export function createFakeAgy(
 
   const reply = (id: number | string, result: unknown): void => {
     send({ jsonrpc: "2.0", id, result })
+  }
+
+  // Reply with a turn result, holding the first reply when holdPrompt is set so
+  // callers can observe a turn that has been dispatched but not yet completed.
+  const endTurn = (id: number | string, sessionId: string, result: unknown): void => {
+    if (opts.holdPrompt && heldPrompt === null && !firstPromptHeld) {
+      firstPromptHeld = true
+      heldPrompt = { id, sessionId, result }
+      return
+    }
+    reply(id, result)
   }
 
   const notify = (
@@ -266,21 +286,21 @@ export function createFakeAgy(
                 "Submit Appeal: https://antigravity.google.com/appeal",
             },
           })
-          reply(id as number | string, { stopReason: "end_turn" })
+          endTurn(id as number | string, sessionId, { stopReason: "end_turn" })
           break
         }
         if (scenario === "tos-notice") {
           notify(sessionId, "tos_disable", {
             notice: "Terms of service disabled this account",
           })
-          reply(id as number | string, { stopReason: "end_turn" })
+          endTurn(id as number | string, sessionId, { stopReason: "end_turn" })
           break
         }
         if (scenario === "pong") {
           notify(sessionId, "agent_message_chunk", {
             content: { type: "text", text: "PONG" },
           })
-          reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+          endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
           break
         }
         if (scenario === "tool-allow" || scenario === "tool-deny") {
@@ -318,7 +338,7 @@ export function createFakeAgy(
                 id: "call_1",
                 status: "completed",
               })
-              reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+              endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
             } else {
               reply(id as number | string, { stopReason: "permission_denied" })
             }
@@ -352,7 +372,7 @@ export function createFakeAgy(
             elicitationResults.push(result)
             // agy completes the question and ends the turn whether the
             // answer was accepted or replaced by an error fallback.
-            reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+            endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
           })
           break
         }
@@ -367,7 +387,7 @@ export function createFakeAgy(
           break
         }
         // catalog / default: plain turn result
-        reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+        endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
         break
       }
 
@@ -444,6 +464,13 @@ export function createFakeAgy(
     stderr,
     kill() {
       end()
+    },
+    releasePrompt(): void {
+      if (heldPrompt !== null) {
+        const { id, sessionId, result } = heldPrompt
+        heldPrompt = null
+        reply(id, result)
+      }
     },
     exited() {
       return exited

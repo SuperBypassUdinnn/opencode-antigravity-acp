@@ -12,7 +12,7 @@ import type {
 import { AcpConnection, type AcpConnectionOptions } from "./connection"
 import type { SpawnAcpProcess } from "./connection"
 import { AcpSessionMap, geminiPartsToAcpBlocks } from "./session-map"
-import type { GeminiContent } from "./session-map"
+import type { GeminiContent, TurnPlan } from "./session-map"
 import { classifyNoticeText } from "./dialect"
 import { selectPermissionOption } from "./permission-map"
 import { filterReasoningParts } from "./prompt-policy"
@@ -93,6 +93,10 @@ export interface AcpTurnInput {
 
 export interface AcpTurnSink {
   onUpdate(update: AcpUpdate): void
+}
+
+export interface AcpTurnHandle {
+  done: Promise<AcpTurnOutcome>
 }
 
 export interface AcpTurnOutcome {
@@ -418,7 +422,21 @@ export class AcpRuntime {
    * different sessions stay concurrent. The queue entry is released in a
    * finally block so a failed turn never blocks later turns of the session.
    */
-  async turn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnOutcome> {
+  /**
+   * Start a turn and return a handle whose `done` promise settles when the
+   * turn ends. Session establishment is awaited, so `startTurn` rejects when
+   * the agy session cannot be established. The prompt is dispatched in the
+   * background: `startTurn` resolves as soon as the session is established and
+   * `conn.prompt` has been called, not when the turn completes. Every update
+   * is pushed to `sink.onUpdate` as it arrives.
+   *
+   * Turns for the same OpenCode session id are serialised through a
+   * per-session queue: the next turn waits for the previous turn's `done`, so
+   * two prompts for one session never interleave inside a single agy session.
+   * `beginActivity`/`endActivity` span the background prompt, so the idle
+   * timer does not fire while a turn is streaming.
+   */
+  async startTurn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnHandle> {
     const flags = this.getFlags()
     if (flags.tosDisabled) {
       throw new Error(`${this.noticeMessage}${this.noticeAppealUrl ? " " + this.noticeAppealUrl : ""}`.trim())
@@ -429,16 +447,69 @@ export class AcpRuntime {
 
     const queueKey = input.key.openCodeSessionID
     let previous = this.sessionQueues.get(queueKey) ?? Promise.resolve()
-    const next = previous.then(() => this.runTurn(input, sink)).finally(() => {
+
+    let doneResolve!: (value: AcpTurnOutcome) => void
+    let doneReject!: (reason: unknown) => void
+    const done: Promise<AcpTurnOutcome> = new Promise((resolve, reject) => {
+      doneResolve = resolve
+      doneReject = reject
+    })
+
+    const started = previous.then(async () => {
+      const dispatch = await this.establishAndDispatch(input, sink)
+      // Wire the background prompt's completion to the handle's `done`
+      // promise without awaiting it here: `startTurn` resolves at dispatch,
+      // not at completion.
+      dispatch.promptPromise.then(
+        async (result) => {
+          await this.commitTurn(
+            input,
+            dispatch.plan,
+            dispatch.committed,
+            dispatch.newDeltaModelId,
+            dispatch.sessionId,
+            result,
+            dispatch.contents,
+            dispatch.mcpServers,
+          )
+          doneResolve({ sessionId: dispatch.sessionId, modelId: input.modelId, result })
+        },
+        (err) => doneReject(this.enrichTurnFailure(err)),
+      )
+    })
+
+    const next = started.then(() => done)
+    this.sessionQueues.set(queueKey, next)
+    void next.finally(() => {
       if (this.sessionQueues.get(queueKey) === next) {
         this.sessionQueues.delete(queueKey)
       }
     })
-    this.sessionQueues.set(queueKey, next)
-    return next
+
+    await started
+    return { done }
   }
 
-  private async runTurn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnOutcome> {
+  /**
+   * Establish (or reuse) the agy session and dispatch the prompt without
+   * awaiting its completion. Returns everything the caller needs to wire the
+   * handle's `done` promise, plus the completion bookkeeping inputs.
+   * `beginActivity` is called here and `endActivity` is called when the
+   * returned `promptPromise` settles, so the idle timer is held off for the
+   * whole background prompt.
+   */
+  private async establishAndDispatch(
+    input: AcpTurnInput,
+    sink: AcpTurnSink,
+  ): Promise<{
+    sessionId: string
+    plan: TurnPlan
+    committed: boolean
+    newDeltaModelId: string
+    contents: GeminiContent[]
+    mcpServers: AcpMcpServer[]
+    promptPromise: Promise<AcpTurnResult>
+  }> {
     const conn = await this.ensureConnection()
     const wasRespawned = this.connectionJustRespawned
     this.connectionJustRespawned = false
@@ -652,9 +723,8 @@ export class AcpRuntime {
     this.beginActivity()
     this.headlessByAgySession.set(sessionId, input.headless === true)
     let failure: Error | null = null
-    let result: AcpTurnResult | undefined
-    try {
-      result = await conn.prompt(sessionId, promptBlocks, (update) => {
+    const promptPromise = (async (): Promise<AcpTurnResult> => {
+      const result = await conn.prompt(sessionId, promptBlocks, (update) => {
         if (failure !== null) return
         const noticeText = noticeTextFromUpdate(update)
         if (noticeText !== undefined) {
@@ -684,14 +754,31 @@ export class AcpRuntime {
         }
         sink.onUpdate(update)
       })
-    } catch (err) {
-      throw this.enrichTurnFailure(err)
-    } finally {
       this.headlessByAgySession.delete(sessionId)
       this.endActivity()
-    }
-    if (failure !== null) throw failure
+      if (failure !== null) throw failure
+      return result
+    })()
 
+    return { sessionId, plan, committed, newDeltaModelId, contents, mcpServers, promptPromise }
+  }
+
+  /**
+   * Commit the session map and persist the record after a background prompt
+   * completes successfully. Mirrors the post-prompt bookkeeping of the former
+   * synchronous `turn` entry point.
+   */
+  private async commitTurn(
+    input: AcpTurnInput,
+    plan: TurnPlan,
+    committed: boolean,
+    newDeltaModelId: string,
+    sessionId: string,
+    result: AcpTurnResult,
+    contents: GeminiContent[],
+    mcpServers: AcpMcpServer[],
+  ): Promise<void> {
+    const key = sessionKeyId(input.key)
     if (plan.kind === "delta" && !committed) {
       const mapped = this.sessionMap.get(key)
       if (mapped) {
@@ -729,8 +816,6 @@ export class AcpRuntime {
         }
       }
     }
-
-    return { sessionId, modelId: input.modelId, result }
   }
 
   forgetSession(openCodeSessionID: string): void {

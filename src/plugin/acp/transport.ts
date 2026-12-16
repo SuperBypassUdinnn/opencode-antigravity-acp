@@ -192,17 +192,23 @@ export class AcpTransport {
     const synthesizer = new SseSynthesizer({ modelId })
     synthesizer.start()
 
-    const { result } = await this.runtime.turn(
+    const handle = await this.runtime.startTurn(
       { key, modelId, contents, systemPrompt, headless },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
-    synthesizer.onTurnDone(result ?? { stopReason: "end_turn" })
+    handle.done.then((outcome) => {
+      synthesizer.onTurnDone(outcome.result ?? { stopReason: "end_turn" })
+    }).catch((error) => {
+      synthesizer.fail(error)
+    })
 
     if (stream) {
       return new Response(synthesizer.stream(), {
         headers: { "content-type": "text/event-stream" },
       })
     }
+    const outcome = await handle.done
+    synthesizer.onTurnDone(outcome.result ?? { stopReason: "end_turn" })
     const chunks = synthesizer.chunks()
     let text = ""
     for (const chunk of chunks) {

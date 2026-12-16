@@ -198,4 +198,42 @@ describe("SseSynthesizer", () => {
     expect(text).toBe("PONG")
     expect(finishReason).toEqual({ unified: "stop", raw: "STOP" })
   })
+
+  it("delivers frames pushed after the stream was created", async () => {
+    const s = synth()
+    s.onUpdate(messageChunk("first"))
+    const stream = s.stream()
+    const reader = stream.getReader()
+    const first = await reader.read()
+    expect(first.done).toBe(false)
+    expect(new TextDecoder().decode(first.value!)).toContain('"text":"first"')
+    s.onUpdate(messageChunk("second"))
+    const second = await reader.read()
+    expect(second.done).toBe(false)
+    expect(new TextDecoder().decode(second.value!)).toContain('"text":"second"')
+    // The stream must stay open: no close frame has been pushed yet.
+    const notClosed = await Promise.race([
+      reader.read(),
+      new Promise<{ done: boolean }>((resolve) => setTimeout(() => resolve({ done: false }), 30)),
+    ])
+    expect(notClosed.done).toBe(false)
+    reader.releaseLock()
+  })
+
+  it("closes the stream with an error frame", async () => {
+    const s = synth()
+    const stream = s.stream()
+    const reader = stream.getReader()
+    s.fail(new Error("boom"))
+    const frames: string[] = []
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) frames.push(new TextDecoder().decode(value))
+    }
+    const last = frames[frames.length - 1]!
+    const payload = JSON.parse(last.slice(5).slice(0, -2))
+    expect(payload.candidates[0].finishReason).toBe("STOP")
+    expect(payload.candidates[0].content.parts[0].text).toBe("boom")
+  })
 })

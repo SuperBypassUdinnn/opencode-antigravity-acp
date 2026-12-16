@@ -12,9 +12,13 @@ import { formatToolNarration } from "./dialect"
 // the new text, because agy agent_message_chunk notifications are deltas and
 // the SDK concatenates parts. Only the final onTurnDone frame carries
 // finishReason "STOP" plus usageMetadata; it has no content so the full turn
-// text is not appended twice. The stream ends after the final frame (no
-// [DONE] line), matching what OpenCode consumes.
-
+// text is not appended twice.
+//
+// Mid-turn failures: the @ai-sdk/google stream parser cannot surface a
+// mid-stream error payload as an error part (an {"error": ...} data line is
+// silently parsed as an empty chunk). A failure is therefore delivered as a
+// final text part whose text is the error message and whose finishReason is
+// "STOP", with a warning logged. The stream is closed after the frame.
 const CANDIDATE_INDEX = 0
 const CONTENT_ROLE = "model"
 
@@ -57,6 +61,13 @@ export class SseSynthesizer {
   private usage: AccumulatedUsage = { ...EMPTY_USAGE }
   private lastTitle: string | undefined
   private lastStatus: string | undefined
+  // The ReadableStream controller, attached once stream() is called. Frames
+  // pushed before the controller exists are buffered by frames[] and flushed
+  // when the stream starts; frames pushed afterwards are enqueued directly.
+  private controller: ReadableStreamDefaultController<Uint8Array> | null = null
+  // Once true, onTurnDone() and fail() push their final frame and close the
+  // stream. Guards against a double close.
+  private finished = false
 
   constructor(opts: { modelId: string }) {
     this.modelId = opts.modelId
@@ -69,6 +80,8 @@ export class SseSynthesizer {
     this.usage = { ...EMPTY_USAGE }
     this.lastTitle = undefined
     this.lastStatus = undefined
+    this.finished = false
+    this.controller = null
   }
 
   onUpdate(u: AcpUpdate): void {
@@ -127,6 +140,8 @@ export class SseSynthesizer {
   }
 
   onTurnDone(result: AcpTurnResult): void {
+    if (this.finished) return
+    this.finished = true
     const resolved = result.usage ?? this.usage
     // Gemini closes a stream with a finish-only chunk; repeating the turn text
     // here would make the SDK append the whole message a second time.
@@ -144,7 +159,33 @@ export class SseSynthesizer {
         thoughtsTokenCount: resolved.thoughtTokens,
       },
     }
-    this.frames.push(`data: ${JSON.stringify(frame)}\n\n`)
+    this.enqueue(`data: ${JSON.stringify(frame)}\n\n`)
+    this.close()
+  }
+
+  /**
+   * Deliver a mid-turn failure inside the stream and close it. The error is
+   * emitted as a final text part with finishReason "STOP" because the
+   * @ai-sdk/google stream parser cannot represent a mid-stream error payload.
+   * A warning is logged so the failure is observable outside the stream.
+   */
+  fail(error: Error): void {
+    if (this.finished) return
+    this.finished = true
+    const message = String(error.message ?? error)
+    this.enqueue(
+      `data: ${JSON.stringify({
+        candidates: [
+          {
+            index: CANDIDATE_INDEX,
+            content: { role: CONTENT_ROLE, parts: [{ text: message }] },
+            finishReason: "STOP",
+          },
+        ],
+      })}\n\n`,
+    )
+    console.warn(`ACP: turn failed; delivering error in stream: ${message}`)
+    this.close()
   }
 
   chunks(): string[] {
@@ -155,16 +196,36 @@ export class SseSynthesizer {
     const self = this
     return new ReadableStream<Uint8Array>({
       start(controller): void {
+        self.controller = controller
+        // Frames pushed before the stream was created are buffered; flush
+        // them now. Frames pushed afterwards are enqueued directly by
+        // enqueue(). The stream stays open until onTurnDone() or fail()
+        // closes it.
         for (const chunk of self.frames) {
           controller.enqueue(new TextEncoder().encode(chunk))
         }
-        controller.close()
+        if (self.finished) {
+          controller.close()
+        }
       },
     })
   }
 
+  private enqueue(frame: string): void {
+    this.frames.push(frame)
+    if (this.controller !== null) {
+      this.controller.enqueue(new TextEncoder().encode(frame))
+    }
+  }
+
+  private close(): void {
+    if (this.controller !== null) {
+      this.controller.close()
+    }
+  }
+
   private enqueueTextDelta(text: string): void {
-    this.frames.push(`data: ${JSON.stringify({
+    this.enqueue(`data: ${JSON.stringify({
       candidates: [
         {
           index: CANDIDATE_INDEX,
@@ -175,7 +236,7 @@ export class SseSynthesizer {
   }
 
   private enqueueThinkingDelta(thinking: string): void {
-    this.frames.push(`data: ${JSON.stringify({
+    this.enqueue(`data: ${JSON.stringify({
       candidates: [
         {
           index: CANDIDATE_INDEX,
