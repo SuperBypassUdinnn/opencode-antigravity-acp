@@ -15,6 +15,7 @@ import { AcpSessionMap, geminiPartsToAcpBlocks } from "./session-map"
 import type { GeminiContent } from "./session-map"
 import { classifyNoticeText } from "./dialect"
 import { selectPermissionOption } from "./permission-map"
+import { filterReasoningParts } from "./prompt-policy"
 import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
 import type { AcpTransportConfig } from "./transport"
 import type {
@@ -444,6 +445,11 @@ export class AcpRuntime {
       this.sessionOpenCodeIDs.set(key, input.key.openCodeSessionID)
     }
 
+    // Reasoning is stored in OpenCode and never replayed to agy: filter
+    // reasoning parts from the outgoing contents before planning the turn and
+    // before any fingerprint is computed (spec D7, 10).
+    const contents = filterReasoningParts(input.contents)
+
     // Restore the persisted record for primary keys so the plan uses the
     // stored fingerprints and agy session id instead of the in-memory map
     // alone. A storage failure degrades to a warning and the in-memory state.
@@ -463,7 +469,7 @@ export class AcpRuntime {
       }
     }
 
-    const plan = this.sessionMap.planTurn(key, input.contents)
+    const plan = this.sessionMap.planTurn(key, contents)
     // Resolve the MCP list once per agy session; every session establishment
     // path in this turn reuses the same resolved list.
     const mcpServers = await this.resolvedMcpServers()
@@ -481,7 +487,7 @@ export class AcpRuntime {
           key,
           forked.sessionId,
           forked.models.currentModelId,
-          input.contents,
+          contents,
         )
       } else if (plan.kind === "replayFresh") {
         const info = await this.establishFreshSession(
@@ -513,12 +519,7 @@ export class AcpRuntime {
             throw new Error(replayNotice)
           }
         }
-        this.sessionMap.commitFresh(
-          key,
-          info.sessionId,
-          info.models.currentModelId,
-          input.contents,
-        )
+        this.sessionMap.commitFresh(key, info.sessionId, info.models.currentModelId, contents)
       } else {
         const mapped = this.sessionMap.get(key)
         if (mapped && !wasRespawned) {
@@ -575,11 +576,11 @@ export class AcpRuntime {
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
             newDeltaModelId = info.models.currentModelId
-            if (input.contents.length > 0) {
+            if (contents.length > 0) {
               let replayNotice: string | null = null
               await conn.prompt(
                 sessionId,
-                geminiPartsToAcpBlocks(input.contents.slice(0, -1).flatMap((content) => content.parts)),
+                geminiPartsToAcpBlocks(contents.slice(0, -1).flatMap((content) => content.parts)),
                 (update) => {
                   if (replayNotice !== null) return
                   const noticeText = noticeTextFromUpdate(update)
@@ -596,9 +597,9 @@ export class AcpRuntime {
                 throw new Error(replayNotice)
               }
             }
-            const last = input.contents[input.contents.length - 1]
+            const last = contents[contents.length - 1]
             promptBlocks = last ? geminiPartsToAcpBlocks(last.parts) : []
-            this.sessionMap.commitFresh(key, sessionId, info.models.currentModelId, input.contents)
+            this.sessionMap.commitFresh(key, sessionId, info.models.currentModelId, contents)
             committed = true
           }
         } else {
@@ -675,9 +676,9 @@ export class AcpRuntime {
       const mapped = this.sessionMap.get(key)
       if (mapped) {
         const sentCount = (plan as { sentCount: number }).sentCount
-        this.sessionMap.commitDelta(key, mapped, input.contents.slice(sentCount))
+        this.sessionMap.commitDelta(key, mapped, contents.slice(sentCount))
       } else {
-        this.sessionMap.commitFresh(key, sessionId, newDeltaModelId, input.contents)
+        this.sessionMap.commitFresh(key, sessionId, newDeltaModelId, contents)
       }
     }
 

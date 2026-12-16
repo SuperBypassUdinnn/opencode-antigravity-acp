@@ -3,6 +3,8 @@ import type { AcpContentBlock } from "./types"
 export interface GeminiPart {
   text?: string
   inlineData?: { mimeType: string; data: string }
+  thought?: boolean
+  thoughtSignature?: string
 }
 
 export interface GeminiContent {
