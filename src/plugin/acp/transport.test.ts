@@ -367,11 +367,12 @@ describe("AcpTransport", () => {
 
   it("routes permission requests through the provided permission gateway", async () => {
     const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+    const permission: PermissionGateway = { request: gatewayRequest }
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("tool-allow"),
-      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+      permission,
     })
     const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
     expect(res.status).toBe(200)
@@ -461,17 +462,34 @@ describe("AcpTransport", () => {
 
   it("tool turn with permission gateway returns allow and the tool runs", async () => {
     const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+    const permission: PermissionGateway = { request: gatewayRequest }
+    let fake: ReturnType<typeof createFakeAgy> | undefined
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
-      spawnProcess: () => createFakeAgy("tool-allow"),
-      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+      spawnProcess: () => {
+        fake = createFakeAgy("tool-allow")
+        return fake
+      },
+      permission,
     })
     const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
     expect(res.status).toBe(200)
     const text = await res.text()
     expect(text).toContain("echo test")
     expect(gatewayRequest).toHaveBeenCalledTimes(1)
+    const request = gatewayRequest.mock.calls[0]![0]!
+    expect(request.agySessionID).toBeDefined()
+    expect(request.toolName).toBe("run_command")
+    expect(request.args?.CommandLine).toBe("echo test")
+    // The fake agy observed the client's ACP-shape answer: selected allow.
+    const results = (fake as unknown as { permissionResults: unknown[] }).permissionResults
+    expect(results).toHaveLength(1)
+    const observed = results[0]! as { outcome: { outcome: string; optionId: string } }
+    expect(observed.outcome.outcome).toBe("selected")
+    expect(observed.outcome.optionId).toBe("allow")
+    // The turn ended in the allowed outcome, not permission_denied.
+    expect(text).not.toContain("permission_denied")
     await transport.dispose()
   })
 

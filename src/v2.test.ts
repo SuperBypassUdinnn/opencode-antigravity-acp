@@ -125,7 +125,6 @@ vi.mock("./plugin/acp/transport.ts", () => ({
       }),
       ensureConnection: vi.fn(async () => ({})),
       getFlags: vi.fn(() => ({ tosDisabled: false, verificationRequired: false })),
-      setApprovalHandler: vi.fn(),
       forgetSession: vi.fn(),
       dispose: vi.fn(async () => undefined),
     }
@@ -2599,6 +2598,9 @@ describe("ACP transport registration", () => {
     await host()
     const transportInstance = vi.mocked(AcpTransport).mock.results[0]?.value
     expect(transportInstance).toBeDefined()
-    expect(vi.mocked(transportInstance.setApprovalHandler)).not.toHaveBeenCalled()
+    // The removed setApprovalHandler surface must not exist on the transport;
+    // permission is handled by the permission gateway (defaulting to
+    // acp_permission_fallback) instead.
+    expect(transportInstance.setApprovalHandler).toBeUndefined()
   })
 })

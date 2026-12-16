@@ -276,7 +276,14 @@ export class AcpRuntime {
       return await Promise.race([
         this.permission.request(request),
         new Promise<AcpPermissionDecision>((resolve) => {
-          this.permissionTimer = setTimeout(() => resolve("cancel"), this.permissionWaitMs)
+          this.permissionTimer = setTimeout(() => {
+            this.onDiagnostic("warn", "ACP: permission wait bound exceeded; answering cancelled", {
+              agySessionID: request.agySessionID,
+              toolName: request.toolName,
+              waitMs: this.permissionWaitMs,
+            })
+            resolve("cancel")
+          }, this.permissionWaitMs)
         }),
       ])
     } finally {

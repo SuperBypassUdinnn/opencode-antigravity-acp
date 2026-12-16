@@ -3,10 +3,8 @@ import {
   classifyNoticeText,
   formatToolNarration,
   isAccountIdentitySignal,
-  mapPermissionOptions,
 } from "./dialect"
 import type { AcpNotice, AcpNoticeKind } from "./dialect"
-import type { AcpPermissionOption } from "./types"
 
 const TOS_TEXT =
   "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product. Submit Appeal: https://antigravity.google.com/appeal"
@@ -72,47 +70,6 @@ describe("classifyNoticeText", () => {
 
   it("is case-insensitive", () => {
     expectNotice(classifyNoticeText("VIOLATION OF TERMS OF SERVICE"), "tos_disabled")
-  })
-})
-
-describe("mapPermissionOptions", () => {
-  const probeOptions: AcpPermissionOption[] = [
-    { optionId: "allow", kind: "allow_once" },
-    { optionId: "deny", kind: "reject_once" },
-  ]
-
-  it("maps the probe allow/deny pair", () => {
-    const result = mapPermissionOptions(probeOptions)
-    expect(result.allow?.optionId).toBe("allow")
-    expect(result.allow?.kind).toBe("allow_once")
-    expect(result.deny?.optionId).toBe("deny")
-    expect(result.deny?.kind).toBe("reject_once")
-  })
-
-  it("picks the first matching option of each kind", () => {
-    const options: AcpPermissionOption[] = [
-      { optionId: "deny-a", kind: "reject_once" },
-      { optionId: "allow-a", kind: "allow_once" },
-      { optionId: "allow-b", kind: "allow_once" },
-    ]
-    const result = mapPermissionOptions(options)
-    expect(result.allow?.optionId).toBe("allow-a")
-    expect(result.deny?.optionId).toBe("deny-a")
-  })
-
-  it("falls back to names 'Allow' and 'Deny' when names are missing", () => {
-    const options: AcpPermissionOption[] = [
-      { optionId: "allow", kind: "allow_once" },
-      { optionId: "deny", kind: "reject_once" },
-    ]
-    const result = mapPermissionOptions(options)
-    expect(result.allow?.name).toBe("Allow")
-    expect(result.deny?.name).toBe("Deny")
-  })
-
-  it("returns empty result for no matching options", () => {
-    const result = mapPermissionOptions([{ optionId: "other", kind: "other" }])
-    expect(result).toEqual({})
   })
 })
 

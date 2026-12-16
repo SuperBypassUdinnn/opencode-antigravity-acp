@@ -42,6 +42,7 @@ export function createFakeAgy(
   const sessionCount = opts.sessionCount ?? 1
   const setModelCalls = opts.setModelCalls ?? []
   const sendFsRequest = opts.sendFsRequest ?? false
+  const permissionResults: unknown[] = []
 
   const incoming = new PassThrough()
   const outgoing = new PassThrough()
@@ -136,7 +137,8 @@ export function createFakeAgy(
     const method = m["method"]
     const params = m["params"]
 
-    // Response to a server-to-client request we sent.
+    // Response to a server-to-client request we sent. The answer payload is in
+    // the JSON-RPC `result` field, not `params`.
     if (
       id !== undefined &&
       method === undefined &&
@@ -144,7 +146,7 @@ export function createFakeAgy(
     ) {
       const cont = pendingServer.get(id)!
       pendingServer.delete(id)
-      cont(params)
+      cont(m["result"])
       return
     }
 
@@ -301,11 +303,19 @@ export function createFakeAgy(
             ],
           })
           pendingServer.set(reqId, (result: unknown) => {
-            const optionId = (result as Json | undefined)?.optionId
+            permissionResults.push(result)
+            // The client answers with the ACP schema shape:
+            // { outcome: { outcome: "selected", optionId } }. Tolerate the
+            // legacy flat { optionId } shape only if it costs nothing.
+            const outcome = (result as Json | undefined)?.outcome as Json | undefined
+            const optionId =
+              outcome && outcome.outcome === "selected"
+                ? String(outcome.optionId ?? "")
+                : (result as Json | undefined)?.optionId ?? ""
             if (scenario === "tool-allow" && optionId === "allow") {
               notify(sessionId, "tool_call_update", {
                 id: "call_1",
-                status: "execute",
+                status: "completed",
               })
               reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
             } else {
@@ -419,6 +429,9 @@ export function createFakeAgy(
     },
     get setModelCalls() {
       return setModelCalls
+    },
+    get permissionResults() {
+      return permissionResults
     },
   } as AcpProcess
 }

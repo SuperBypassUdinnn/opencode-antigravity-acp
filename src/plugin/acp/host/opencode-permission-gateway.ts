@@ -43,8 +43,12 @@ export function createOpencodePermissionGateway(options: {
         return "allow"
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        // A user rejection is signalled by a denial in the error message.
-        if (message.toLowerCase().includes("denied")) {
+        // A user rejection is signalled by a denial marker in the error
+        // message, case-insensitively. Every other rejection keeps the
+        // configured fallback: there is no implicit allow.
+        const lowered = message.toLowerCase()
+        const isDenial = DENIAL_MARKERS.some((marker) => lowered.includes(marker))
+        if (isDenial) {
           return "deny"
         }
         // Any other assertion failure applies the fallback and is logged.
@@ -59,3 +63,6 @@ export function createOpencodePermissionGateway(options: {
     },
   }
 }
+
+/** Messages that signal a user denial of the permission request. */
+const DENIAL_MARKERS = ["denied", "deny", "rejected", "declined"]
