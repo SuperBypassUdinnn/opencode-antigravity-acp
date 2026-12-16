@@ -491,7 +491,7 @@ describe("AcpRuntime", () => {
     }
   })
 
-  it("keeps storage failures from failing the turn", async () => {
+  it("fails the turn when the session record cannot be persisted", async () => {
     const warnings: Array<{ level: string; message: string }> = []
     const store: SessionStore = {
       load: vi.fn().mockResolvedValue(undefined),
@@ -504,8 +504,11 @@ describe("AcpRuntime", () => {
     } })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
-      expect(typeof outcome.sessionId).toBe("string")
+      // A persist failure fails the turn: handle.done rejects while startTurn
+      // had already resolved, and a warning is logged.
+      await expect(
+        (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      ).rejects.toThrow(/disk full/)
       expect(
         warnings.filter(
           (warning) => warning.level === "warn" && warning.message === "ACP: failed to persist session record",
@@ -614,7 +617,7 @@ describe("AcpRuntime", () => {
         },
       })
       expect(meta).toEqual({ openCodeSessionID: "ses_1", headless: false })
-      const answers = (fake as unknown as { elicitationResults: unknown[] }).elicitationResults
+      const answers = fake.elicitationResults
       expect(answers).toHaveLength(1)
       expect(answers[0]).toEqual({ action: "accept", content: { q1: "a" } })
     } finally {
@@ -633,7 +636,7 @@ describe("AcpRuntime", () => {
       const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       expect(formRequest).toHaveBeenCalledTimes(1)
-      const results = (fake as unknown as { elicitationResults: unknown[] }).elicitationResults
+      const results = fake.elicitationResults
       expect(results).toHaveLength(1)
       expect(results[0]).toEqual({ action: "cancel" })
     } finally {
@@ -678,8 +681,7 @@ describe("AcpRuntime", () => {
         updates.filter((update) => String(update.update["sessionUpdate"]) === "agent_message_chunk"),
       ).toHaveLength(1)
       // Release the held turn so it can complete and the test can tear down.
-      const held = fake as unknown as { releasePrompt(): void }
-      held.releasePrompt()
+      fake.releasePrompt()
       await handle.done
     } finally {
       await runtime.dispose()
@@ -704,13 +706,42 @@ describe("AcpRuntime", () => {
       // The fake agy has only received the first prompt so far.
       expect(methodCount("session/prompt")).toBe(1)
       // Release the first turn: it completes, then the second is dispatched.
-      const held = fake as unknown as { releasePrompt(): void }
-      held.releasePrompt()
+      fake.releasePrompt()
       await handle1.done
       const handle2 = await handle2Promise
       await handle2.done
       // The second prompt was sent only after the first ended.
       expect(methodCount("session/prompt")).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("settles handle.done when commitTurn fails and does not deadlock the queue", async () => {
+    let saveCalls = 0
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: async (): Promise<void> => {
+        saveCalls += 1
+        if (saveCalls === 1) {
+          throw new Error("disk full")
+        }
+      },
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake } = spawnSpy("pong", { sessionCount: 2 })
+    const runtime = buildRuntime(fake, { store })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      // startTurn resolves at dispatch, before commitTurn runs.
+      const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+      // commitTurn persists after the prompt completes; save throws once, so
+      // handle.done rejects while startTurn had already resolved.
+      await expect(handle.done).rejects.toThrow(/disk full/)
+      // The queue released: the next turn for the same session still proceeds.
+      const next = await runtime.startTurn({ key, modelId, contents }, sink)
+      await expect(next.done).resolves.toMatchObject({ sessionId: expect.any(String) })
+      expect(saveCalls).toBe(2)
     } finally {
       await runtime.dispose()
     }

@@ -8,6 +8,15 @@ export type FakeAgyScenario =
   | "verification-notice" | "quota-notice" | "auth-failure"
   | "security-warning" | "crash-mid-turn" | "elicit-accept"
 
+/** The in-process agy test double returned by `createFakeAgy`, including the
+ *  test-only helpers that real agy processes do not expose. */
+export type FakeAgy = AcpProcess & {
+  releasePrompt(): void
+  readonly setModelCalls: string[]
+  readonly permissionResults: unknown[]
+  readonly elicitationResults: unknown[]
+}
+
 interface FakeOpts {
   catalog?: AcpModelInfo[]
   version?: string
@@ -38,7 +47,7 @@ type Json = Record<string, unknown>
 export function createFakeAgy(
   scenario: FakeAgyScenario,
   opts: FakeOpts = {},
-): AcpProcess {
+): FakeAgy {
   const version = opts.version ?? "1.5.29"
   const catalog: AcpModelInfo[] = opts.catalog ?? [
     { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
@@ -487,5 +496,5 @@ export function createFakeAgy(
     get elicitationResults() {
       return elicitationResults
     },
-  } as AcpProcess
+  } as FakeAgy
 }

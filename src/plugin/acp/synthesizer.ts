@@ -1,3 +1,31 @@
+/**
+ * Incremental SSE frame synthesis for ACP turns.
+ *
+ * Purpose:
+ *     Convert AcpUpdate notifications and the AcpTurnResult into native
+ *     generativelanguage SSE `data: ...` frames (@ai-sdk/google parses
+ *     `{"candidates":[...]}` at the top level) and deliver them
+ *     progressively. `stream()` returns a ReadableStream that flushes frames
+ *     buffered before the stream was created and delivers frames pushed
+ *     afterwards as they arrive, staying open until onTurnDone() or fail()
+ *     closes it. `fail(error)` delivers a mid-turn failure inside the stream
+ *     as a final text part with finishReason "STOP" plus a warning log,
+ *     because the @ai-sdk/google stream parser cannot surface a mid-stream
+ *     error envelope.
+ *
+ * Data & Logic Flow:
+ *     onUpdate() accumulates text/thought/narration/usage and enqueues one
+ *     frame per notification into the shared buffer and, once a controller is
+ *     attached by stream(), directly to the controller. onTurnDone(result)
+ *     appends the final finishReason "STOP" frame carrying turn-result usage
+ *     and closes the stream. fail(error) appends a final error text part,
+ *     logs a warning, and closes the stream. chunks() returns the buffered
+ *     frames for the non-streaming :generateContent path.
+ *
+ * Key Components:
+ *     SseSynthesizer class, start()/onUpdate()/onTurnDone()/fail()/stream()
+ *     /chunks(), the frame buffer, the attached ReadableStream controller.
+ */
 import type { AcpTurnResult, AcpUpdate } from "./types"
 import { formatToolNarration } from "./dialect"
 

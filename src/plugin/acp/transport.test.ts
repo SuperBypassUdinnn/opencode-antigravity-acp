@@ -436,8 +436,7 @@ describe("AcpTransport", () => {
     expect(new TextDecoder().decode(value!)).toContain("PONG")
     reader.releaseLock()
     // Release the held turn so the stream can close and the test can tear down.
-    const held = fake as unknown as { releasePrompt(): void }
-    held.releasePrompt()
+    fake.releasePrompt()
     await transport.dispose()
   })
 
@@ -510,7 +509,7 @@ describe("AcpTransport", () => {
     expect(request.toolName).toBe("run_command")
     expect(request.args?.CommandLine).toBe("echo test")
     // The fake agy observed the client's ACP-shape answer: selected allow.
-    const results = (fake as unknown as { permissionResults: unknown[] }).permissionResults
+    const results = fake!.permissionResults
     expect(results).toHaveLength(1)
     const observed = results[0]! as { outcome: { outcome: string; optionId: string } }
     expect(observed.outcome.outcome).toBe("selected")

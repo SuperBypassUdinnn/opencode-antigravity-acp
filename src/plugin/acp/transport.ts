@@ -1,3 +1,37 @@
+/**
+ * HTTP fetch interceptor for ACP model requests: request parsing, SSE/JSON
+ * assembly, and early response return.
+ *
+ * Purpose:
+ *     Parse an incoming `models/<id>:streamGenerateContent` (or
+ *     `:generateContent`) request, resolve the OpenCode session key from the
+ *     `x-opencode-session-id` / `x-opencode-acp-kind` headers, delegate turn
+ *     execution to `AcpRuntime.startTurn`, and return
+ *     `new Response(synthesizer.stream(), { "content-type":
+ *     "text/event-stream" })` as soon as the turn handle is available --
+ *     before the turn completes. `handle.done` then runs
+ *     `synthesizer.onTurnDone(result)` (final `finishReason: "STOP"` frame
+ *     carrying agy's turn-result usage) or `synthesizer.fail(error)` on
+ *     failure, so a mid-turn failure is delivered inside the stream and the
+ *     stream closes. The non-streaming `:generateContent` path awaits
+ *     `handle.done` and assembles the buffered `chunks()` into one JSON
+ *     response. Runtime and protocol modules never import
+ *     `@opencode/plugin` or `@opencode/schema`.
+ *
+ * Data & Logic Flow:
+ *     fetch() -> parse path/body/headers -> identity.resolve({ sessionID,
+ *     requestKind }) -> build SseSynthesizer -> startTurn(input, { onUpdate:
+ *     synthesizer.onUpdate }) -> return stream Response immediately ->
+ *     background prompt streams frames into the sink -> handle.done resolves
+ *     with onTurnDone (close) or rejects with fail (error frame + close).
+ *     Failure before the first byte rejects the fetch; failure after the
+ *     first byte is delivered inside the stream so the client never hangs on
+ *     an open stream.
+ *
+ * Key Components:
+ *     AcpTransport class, AcpTransportConfig, fetch(), systemPromptText(),
+ *     createMemorySessionStore(), emptyMcpCatalog.
+ */
 import { AcpRuntime } from "./runtime"
 import type { ChildRegistry } from "./child-registry"
 import type { AcpConnection, SpawnAcpProcess } from "./connection"

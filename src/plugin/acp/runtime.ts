@@ -1,3 +1,33 @@
+/**
+ * Turn execution for the ACP transport: session establishment, planning,
+ * prompt delivery, notice classification, and session-map commitment.
+ *
+ * Purpose:
+ *     Own the per-turn lifecycle against the agy ACP child: establish (or
+ *     reuse) a session, dispatch the prompt in the background, and surface
+ *     every update through a caller-supplied sink. `startTurn` resolves once
+ *     the session is established and the prompt is dispatched, not when the
+ *     turn completes; the returned `handle.done` settles when the turn ends.
+ *     Turns for one OpenCode session are serialised through a per-session
+ *     queue that releases on turn completion, so two turns for the same
+ *     session never interleave inside a single agy session.
+ *
+ * Data & Logic Flow:
+ *     startTurn() -> establishAndDispatch() (ensureConnection, planTurn,
+ *     establishFreshSession/loadSession/forkSession, setModel) ->
+ *     beginActivity() -> conn.prompt() runs in the background with every
+ *     update pushed to the sink -> startTurn resolves at dispatch. On prompt
+ *     completion, commitTurn() commits the session map and persists the
+ *     record, then doneResolve settles handle.done. On prompt or commit
+ *     failure, enrichTurnFailure() and doneReject settle handle.done. Idle
+ *     accounting: beginActivity()/endActivity() span the background prompt so
+ *     the idle timer does not fire mid-stream; onIdle() closes the connection.
+ *
+ * Key Components:
+ *     AcpRuntime class, AcpTurnInput, AcpTurnSink, AcpTurnHandle,
+ *     AcpTurnOutcome, sessionQueues (per-session serialisation),
+ *     beginActivity()/endActivity() (idle accounting), AcpSessionMap planner.
+ */
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -475,7 +505,7 @@ export class AcpRuntime {
           doneResolve({ sessionId: dispatch.sessionId, modelId: input.modelId, result })
         },
         (err) => doneReject(this.enrichTurnFailure(err)),
-      )
+      ).catch((err) => doneReject(this.enrichTurnFailure(err)))
     })
 
     const next = started.then(() => done)
@@ -813,6 +843,7 @@ export class AcpRuntime {
             openCodeSessionID: input.key.openCodeSessionID,
             error: String(error),
           })
+          throw error
         }
       }
     }
