@@ -86,6 +86,26 @@ async function runTurn(
 }
 
 /**
+ * Parse the SSE frames of one turn body into the JSON objects they carry.
+ * Malformed lines are skipped; the caller decides what absence means.
+ */
+function parseSseFrames(body: string): unknown[] {
+  const frames: unknown[] = []
+  for (const line of body.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith("data:")) continue
+    const json = trimmed.slice(5).trim()
+    if (!json) continue
+    try {
+      frames.push(JSON.parse(json))
+    } catch {
+      // ignore malformed frames
+    }
+  }
+  return frames
+}
+
+/**
  * A permission answer must actually let the tool run. agy rejects the flat
  * `{ optionId }` shape and only honours the ACP schema shape
  * `{ outcome: { outcome: "selected", optionId } }`.
@@ -393,6 +413,80 @@ async function checkQuestionBridge(): Promise<CheckResult> {
 }
 
 /**
+ * Checks that when agy emits a thought chunk it is streamed as a native
+ * Gemini thought part `{ text, thought: true }`, and that the final usage
+ * frame carries `thoughtsTokenCount`. agy's thought chunks are intermittent:
+ * when a turn emits no thought chunk at all the check reports NOT PERFORMED
+ * with that reason, never PASS and never FAIL.
+ */
+async function checkThinking(): Promise<CheckResult> {
+  if (!existsSync(AGY_PATH)) {
+    return { name: "thinking", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
+  }
+  const root = mkdtempSync(join(tmpdir(), "acp-engine-thinking-"))
+  const work = join(root, "work")
+  mkdirSync(work, { recursive: true })
+  const transport = new AcpTransport({ config: engineConfig(root), cwd: work, permission: allowGateway() })
+  try {
+    const { body, logPath } = await runTurn(
+      transport,
+      ["Think step by step and show your reasoning: what is 2 plus 2? Report the reasoning you used, then state the answer."],
+    )
+    const frames = parseSseFrames(body)
+    let thoughtEmitted = false
+    let thoughtPartIsNative = false
+    let thoughtsTokenCount: unknown
+    for (const frame of frames) {
+      const candidates = (frame as { candidates?: unknown[] })?.candidates
+      if (!Array.isArray(candidates)) continue
+      const candidate = candidates[0]
+      if (!candidate || typeof candidate !== "object") continue
+      const content = (candidate as { content?: unknown }).content
+      const parts =
+        content && typeof content === "object" && Array.isArray((content as { parts?: unknown }).parts)
+          ? (content as { parts: unknown[] }).parts
+          : []
+      for (const part of parts) {
+        if (part && typeof part === "object" && (part as { thought?: unknown }).thought === true) {
+          thoughtEmitted = true
+          if (typeof (part as { text?: unknown }).text === "string") thoughtPartIsNative = true
+        }
+      }
+      if ((candidate as { finishReason?: unknown }).finishReason === "STOP") {
+        thoughtsTokenCount = (candidate as { usageMetadata?: { thoughtsTokenCount?: unknown } }).usageMetadata
+          ?.thoughtsTokenCount
+      }
+    }
+    if (!thoughtEmitted) {
+      return {
+        name: "thinking",
+        status: "NOT PERFORMED",
+        detail: "agy emitted no thought chunk in this turn (thought chunks are intermittent)",
+        evidence: logPath,
+      }
+    }
+    const ok = thoughtPartIsNative && typeof thoughtsTokenCount === "number"
+    return {
+      name: "thinking",
+      status: ok ? "PASS" : "FAIL",
+      detail: ok
+        ? "thought streamed as a native part { text, thought: true } and the final usage frame carries thoughtsTokenCount"
+        : `thought part or usage frame malformed (nativePart=${thoughtPartIsNative}, thoughtsTokenCount=${JSON.stringify(thoughtsTokenCount)})`,
+      evidence: logPath,
+    }
+  } catch (error) {
+    return {
+      name: "thinking",
+      status: "NOT PERFORMED",
+      detail: `agy thinking flow unavailable: ${String(error)}`,
+    }
+  } finally {
+    await transport.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/**
  * Stub form gateway for the engine check: accepts the first option of the
  * first field, multi-select as all values.
  */
@@ -422,6 +516,7 @@ const CHECKS: Record<string, () => Promise<CheckResult>> = {
   "session-reuse": checkSessionReuse,
   mcp: checkMcpMirror,
   question: checkQuestionBridge,
+  thinking: checkThinking,
 }
 
 async function main(): Promise<void> {

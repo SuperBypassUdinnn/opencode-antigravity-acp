@@ -141,6 +141,7 @@ export class SseSynthesizer {
         promptTokenCount: resolved.inputTokens,
         candidatesTokenCount: resolved.outputTokens,
         totalTokenCount: resolved.totalTokens,
+        thoughtsTokenCount: result.usage?.thoughtTokens ?? 0,
       },
     }
     this.frames.push(`data: ${JSON.stringify(frame)}\n\n`)
@@ -178,7 +179,7 @@ export class SseSynthesizer {
       candidates: [
         {
           index: CANDIDATE_INDEX,
-          content: { role: CONTENT_ROLE, parts: [{ thinking }] },
+          content: { role: CONTENT_ROLE, parts: [{ text: thinking, thought: true }] },
         },
       ],
     })}\n\n`)

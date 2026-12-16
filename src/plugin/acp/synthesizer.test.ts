@@ -90,7 +90,7 @@ describe("SseSynthesizer", () => {
     s.onTurnDone(result)
     expect(s.chunks()).toEqual([
       `data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"PONG"}]}}]}\n\n`,
-      `data: {"candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":17}}\n\n`,
+      `data: {"candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":17,"thoughtsTokenCount":2}}\n\n`,
     ])
   })
 
@@ -104,12 +104,23 @@ describe("SseSynthesizer", () => {
     expect(s.chunks()[1]).not.toContain('"text":"PONG"')
   })
 
-  it("thought chunk emits a thinking-flagged part delta", () => {
+  it("emits thinking as a native thought part", () => {
     const s = synth()
     s.onUpdate(thoughtChunk("thinking text"))
     s.onTurnDone(result)
     const first = JSON.parse(s.chunks()[0]!.slice(5).slice(0, -2))
-    expect(first.candidates[0].content.parts).toEqual([{ thinking: "thinking text" }])
+    const parts = first.candidates[0].content.parts
+    expect(parts).toEqual([{ text: "thinking text", thought: true }])
+    expect(
+      parts.some((part: { text?: unknown; thought?: unknown }) => "thinking" in part),
+    ).toBe(false)
+  })
+
+  it("reports thought tokens in the usage frame", () => {
+    const s = synth()
+    s.onTurnDone({ stopReason: "end_turn", usage: { ...usage, thoughtTokens: 12 } })
+    const frame = JSON.parse(s.chunks()[0]!.slice(5).slice(0, -2))
+    expect(frame.usageMetadata.thoughtsTokenCount).toBe(12)
   })
 
   it("tool call with two status updates emits exactly ONE narration line", () => {
