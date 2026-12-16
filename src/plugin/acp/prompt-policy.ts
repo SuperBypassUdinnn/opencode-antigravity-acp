@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { AcpSystemPart, PromptPolicy } from "./ports"
-import type { GeminiContent } from "./session-map"
+import { contentFingerprint, type GeminiContent } from "./session-map"
 
 /**
  * OpenCode instruction keys that agy cannot use and that are dropped from the
@@ -56,18 +56,17 @@ export function filterReasoningParts(contents: GeminiContent[]): GeminiContent[]
 export function fingerprintContents(contents: GeminiContent[]): string {
   const hash = createHash("sha256")
   for (const content of filterReasoningParts(contents)) {
-    const textParts = content.parts
-      .filter((part): part is { text: string } => typeof part.text === "string")
-      .map((part) => part.text)
-    const images = content.parts
-      .filter(
-        (part): part is { inlineData: { mimeType: string; data: string } } => !!part.inlineData,
-      )
-      .map((part) => ({ mimeType: part.inlineData.mimeType, data: part.inlineData.data }))
     // A content whose parts were all filtered out (e.g. a reasoning-only
     // model message) contributes nothing to the fingerprint.
-    if (textParts.length === 0 && images.length === 0) continue
-    hash.update(JSON.stringify({ role: content.role, textParts, images }))
+    if (
+      content.parts.every((part) => typeof part.text !== "string" && !part.inlineData)
+    ) {
+      continue
+    }
+    // `contentFingerprint` is the single source of truth for the per-content
+    // hash shape; `fingerprintContents` only adds the reasoning filter and the
+    // empty-content skip before delegating to it.
+    hash.update(contentFingerprint(content))
   }
   return hash.digest("hex")
 }

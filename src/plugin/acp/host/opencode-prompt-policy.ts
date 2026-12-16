@@ -1,6 +1,5 @@
 import type { SystemPart } from "@opencode/ai"
 import type { AcpSystemPart, PromptPolicy } from "../ports"
-import { trimSystemParts } from "../prompt-policy"
 
 function instructionMeta(part: SystemPart): { key?: string; text?: string } {
   return (
@@ -31,23 +30,25 @@ export function toAcpSystemParts(system: SystemPart[]): AcpSystemPart[] {
  * are fresh objects, so OpenCode retains the identities of surviving parts.
  */
 export function applyPromptPolicy(system: SystemPart[], policy: PromptPolicy): void {
-  const trimmed = trimSystemParts(toAcpSystemParts(system))
   const originals = system.slice()
+  const acpParts = toAcpSystemParts(originals)
+  const trimmed = policy.systemParts(acpParts)
   system.length = 0
-  let originalIndex = 0
-  for (const part of trimmed) {
-    while (
-      originalIndex < originals.length &&
-      originals[originalIndex]?.text !== part.text
-    ) {
-      originalIndex++
+  let ti = 0
+  // Walk originals by index: a survivor keeps its own part object. Match by
+  // reference equality against the trimmed survivors (same object references as
+  // acpParts, order preserved), never by text, so a dropped part that shares
+  // its text with an earlier kept part is still removed and the kept part's
+  // object is never lost.
+  for (let i = 0; i < acpParts.length; i++) {
+    if (ti < trimmed.length && trimmed[ti] === acpParts[i]) {
+      system.push(originals[i]!)
+      ti++
     }
-    const original = originals[originalIndex]
-    if (original !== undefined) {
-      system.push(original)
-      originalIndex++
-    } else {
-      system.push({ type: "text", text: part.text })
-    }
+  }
+  // Any remaining trimmed entries are added parts (the agy overlay): fresh
+  // objects with no original counterpart.
+  for (; ti < trimmed.length; ti++) {
+    system.push({ type: "text", text: trimmed[ti]!.text })
   }
 }
