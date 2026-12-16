@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -12,13 +11,13 @@ import type {
 } from "./types"
 import { AcpConnection, type AcpConnectionOptions } from "./connection"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpSessionMap } from "./session-map"
+import { AcpSessionMap, geminiPartsToAcpBlocks } from "./session-map"
 import type { GeminiContent } from "./session-map"
 import { classifyNoticeText, mapPermissionOptions } from "./dialect"
 import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
 import type { AcpTransportConfig } from "./transport"
-import type { AcpSessionKey } from "./ports"
-import { sessionKeyId } from "./ports"
+import type { AcpSessionKey, AcpSessionRecord, SessionIdentity, SessionStore } from "./ports"
+import { isPrimaryKey, sessionKeyId } from "./ports"
 
 /**
  * Extract the notice-relevant text from a session/update notification:
@@ -48,6 +47,8 @@ function noticeTextFromUpdate(update: AcpUpdate): string | undefined {
 export interface AcpRuntimeOptions {
   config: AcpTransportConfig
   cwd: string
+  identity: SessionIdentity
+  store: SessionStore
   spawnProcess?: SpawnAcpProcess
   registry?: ChildRegistry
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
@@ -88,6 +89,14 @@ export interface AcpTurnOutcome {
 export class AcpRuntime {
   private readonly config: AcpTransportConfig
   private readonly cwd: string
+  private readonly identity: SessionIdentity
+  private readonly store: SessionStore
+  // One serialisation queue per OpenCode session id. Turns for the same
+  // session never interleave; turns for different sessions stay concurrent.
+  private readonly sessionQueues = new Map<string, Promise<unknown>>()
+  // OpenCode session id per mapped session key, so identity-level
+  // invalidation can drop the persisted records as well as the in-memory map.
+  private readonly sessionOpenCodeIDs = new Map<string, string>()
   private readonly spawnProcess: SpawnAcpProcess | undefined
   private readonly registry: ChildRegistry
   private connection: AcpConnection | null = null
@@ -119,6 +128,8 @@ export class AcpRuntime {
   constructor(opts: AcpRuntimeOptions) {
     this.config = opts.config
     this.cwd = opts.cwd
+    this.identity = opts.identity
+    this.store = opts.store
     this.spawnProcess = opts.spawnProcess
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
@@ -199,7 +210,11 @@ export class AcpRuntime {
   /**
    * Execute one turn: reject when the TOS or verification flags are set,
    * establish or reuse an agy session, deliver the prompt, classify any
-   * account notices, commit the session map, and return the session id.
+   * account notices, commit the session map, persist the record, and return
+   * the session id. Turns for the same OpenCode session id are serialised
+   * through a per-session queue so they never interleave; turns for
+   * different sessions stay concurrent. The queue entry is released in a
+   * finally block so a failed turn never blocks later turns of the session.
    */
   async turn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnOutcome> {
     const flags = this.getFlags()
@@ -210,6 +225,18 @@ export class AcpRuntime {
       throw new Error(this.noticeMessage)
     }
 
+    const queueKey = input.key.openCodeSessionID
+    let previous = this.sessionQueues.get(queueKey) ?? Promise.resolve()
+    const next = previous.then(() => this.runTurn(input, sink)).finally(() => {
+      if (this.sessionQueues.get(queueKey) === next) {
+        this.sessionQueues.delete(queueKey)
+      }
+    })
+    this.sessionQueues.set(queueKey, next)
+    return next
+  }
+
+  private async runTurn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnOutcome> {
     const conn = await this.ensureConnection()
     const wasRespawned = this.connectionJustRespawned
     this.connectionJustRespawned = false
@@ -232,10 +259,33 @@ export class AcpRuntime {
     }
 
     const key = sessionKeyId(input.key)
+    if (isPrimaryKey(input.key)) {
+      this.sessionOpenCodeIDs.set(key, input.key.openCodeSessionID)
+    }
+
+    // Restore the persisted record for primary keys so the plan uses the
+    // stored fingerprints and agy session id instead of the in-memory map
+    // alone. A storage failure degrades to a warning and the in-memory state.
+    if (isPrimaryKey(input.key)) {
+      try {
+        const record = await this.store.load(input.key.openCodeSessionID)
+        if (record) {
+          this.sessionMap.restore(key, record.agySessionID, record.modelID, record.fingerprints)
+        }
+      } catch (error) {
+        this.onDiagnostic("warn", "ACP: failed to load persisted session record", {
+          openCodeSessionID: input.key.openCodeSessionID,
+          error: String(error),
+        })
+      }
+    }
+
     const plan = this.sessionMap.planTurn(key, input.contents)
 
     let sessionId: string
     let newDeltaModelId = ""
+    let promptBlocks = plan.promptBlocks
+    let committed = false
     try {
       if (plan.kind === "forkAndContinue") {
         const forked = await conn.forkSession(plan.forkFrom, this.cwd)
@@ -284,8 +334,10 @@ export class AcpRuntime {
         )
       } else {
         const mapped = this.sessionMap.get(key)
-        if (mapped) {
-          if (wasRespawned) {
+        if (mapped && !wasRespawned) {
+          sessionId = mapped.agySessionId
+        } else if (mapped && wasRespawned) {
+          try {
             const info = await conn.loadSession(
               mapped.agySessionId,
               this.cwd,
@@ -306,8 +358,56 @@ export class AcpRuntime {
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
-          } else {
-            sessionId = mapped.agySessionId
+          } catch (err) {
+            // An identity-level notice (tos, verification, auth) carried by
+            // session/load is surfaced to the caller via enrichTurnFailure;
+            // anything else is a transient load failure: remove the persisted
+            // record, establish a fresh session, and replay the visible
+            // transcript through the existing replay path (spec 7.4).
+            if (classifyNoticeText(String(err)).kind !== "none") {
+              throw this.enrichTurnFailure(err)
+            }
+            await this.store.remove(input.key.openCodeSessionID).catch((removeError) => {
+              this.onDiagnostic(
+                "warn",
+                "ACP: failed to remove persisted session record after load failure",
+                { openCodeSessionID: input.key.openCodeSessionID, error: String(removeError) },
+              )
+            })
+            const info = await this.establishFreshSession(
+              conn,
+              this.cwd,
+              input.systemPrompt,
+              systemPromptSupported,
+            )
+            sessionId = info.sessionId
+            await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+            newDeltaModelId = info.models.currentModelId
+            if (input.contents.length > 0) {
+              let replayNotice: string | null = null
+              await conn.prompt(
+                sessionId,
+                geminiPartsToAcpBlocks(input.contents.slice(0, -1).flatMap((content) => content.parts)),
+                (update) => {
+                  if (replayNotice !== null) return
+                  const noticeText = noticeTextFromUpdate(update)
+                  if (noticeText === undefined) return
+                  const notice = classifyNoticeText(noticeText)
+                  if (notice.kind === "none" || notice.kind === "security_warning") return
+                  replayNotice =
+                    notice.kind === "tos_disabled" && notice.appealUrl
+                      ? `${notice.message} ${notice.appealUrl}`
+                      : notice.message
+                },
+              )
+              if (replayNotice !== null) {
+                throw new Error(replayNotice)
+              }
+            }
+            const last = input.contents[input.contents.length - 1]
+            promptBlocks = last ? geminiPartsToAcpBlocks(last.parts) : []
+            this.sessionMap.commitFresh(key, sessionId, info.models.currentModelId, input.contents)
+            committed = true
           }
         } else {
           const info = await this.establishFreshSession(
@@ -325,11 +425,18 @@ export class AcpRuntime {
       throw this.enrichTurnFailure(err)
     }
 
+    if (isPrimaryKey(input.key)) {
+      this.onDiagnostic("debug", "ACP session established", {
+        agySessionID: sessionId,
+        openCodeSessionID: input.key.openCodeSessionID,
+      })
+    }
+
     this.beginActivity()
     let failure: Error | null = null
     let result: AcpTurnResult | undefined
     try {
-      result = await conn.prompt(sessionId, plan.promptBlocks, (update) => {
+      result = await conn.prompt(sessionId, promptBlocks, (update) => {
         if (failure !== null) return
         const noticeText = noticeTextFromUpdate(update)
         if (noticeText !== undefined) {
@@ -342,12 +449,12 @@ export class AcpRuntime {
               this.markFlagged("tosDisabled")
               this.noticeMessage = notice.message
               this.noticeAppealUrl = notice.appealUrl ?? ""
-              this.sessionMap.invalidateAll()
+              this.invalidateAllSessions()
             } else if (notice.kind === "verification_required") {
               this.markFlagged("verificationRequired")
               this.noticeMessage = notice.message
             } else if (notice.kind === "auth_failure") {
-              this.sessionMap.invalidateAll()
+              this.invalidateAllSessions()
             }
             const msg =
               notice.kind === "tos_disabled" && notice.appealUrl
@@ -366,7 +473,7 @@ export class AcpRuntime {
     }
     if (failure !== null) throw failure
 
-    if (plan.kind === "delta") {
+    if (plan.kind === "delta" && !committed) {
       const mapped = this.sessionMap.get(key)
       if (mapped) {
         const sentCount = (plan as { sentCount: number }).sentCount
@@ -376,11 +483,63 @@ export class AcpRuntime {
       }
     }
 
+    // Persist the record after every successful primary turn. A storage
+    // failure degrades to a warning and keeps the in-memory state.
+    if (isPrimaryKey(input.key)) {
+      const mapped = this.sessionMap.get(key)
+      if (mapped) {
+        const record: AcpSessionRecord = {
+          v: 1,
+          openCodeSessionID: input.key.openCodeSessionID,
+          agySessionID: mapped.agySessionId,
+          modelID: mapped.modelId,
+          fingerprints: [...mapped.fingerprints],
+          mcpServers: [],
+          mcpSignature: "",
+          updatedAt: new Date().toISOString(),
+        }
+        try {
+          await this.store.save(record)
+        } catch (error) {
+          this.onDiagnostic("warn", "ACP: failed to persist session record", {
+            openCodeSessionID: input.key.openCodeSessionID,
+            error: String(error),
+          })
+        }
+      }
+    }
+
     return { sessionId, modelId: input.modelId, result }
   }
 
   forgetSession(openCodeSessionID: string): void {
     this.sessionMap.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
+    this.sessionOpenCodeIDs.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
+    void this.store.remove(openCodeSessionID).catch((error) => {
+      this.onDiagnostic("warn", "ACP: failed to remove persisted session record", {
+        openCodeSessionID,
+        error: String(error),
+      })
+    })
+  }
+
+  /**
+   * Invalidate every mapped session: identity-level notices (tos_disabled,
+   * auth_failure) mean no stale agy session may survive an account boundary,
+   * so the in-memory map and every persisted record are dropped. Record
+   * removal failures log a warning and are otherwise ignored.
+   */
+  private invalidateAllSessions(): void {
+    this.sessionMap.invalidateAll()
+    for (const openCodeSessionID of this.sessionOpenCodeIDs.values()) {
+      void this.store.remove(openCodeSessionID).catch((error) => {
+        this.onDiagnostic("warn", "ACP: failed to remove persisted session record after invalidation", {
+          openCodeSessionID,
+          error: String(error),
+        })
+      })
+    }
+    this.sessionOpenCodeIDs.clear()
   }
 
   /**
@@ -571,11 +730,11 @@ export class AcpRuntime {
     const notice = classifyNoticeText(message)
     if (notice.kind === "tos_disabled") {
       this.markFlagged("tosDisabled")
-      this.sessionMap.invalidateAll()
+      this.invalidateAllSessions()
     } else if (notice.kind === "verification_required") {
       this.markFlagged("verificationRequired")
     } else if (notice.kind === "auth_failure") {
-      this.sessionMap.invalidateAll()
+      this.invalidateAllSessions()
     }
     const appeal = notice.kind === "tos_disabled" && notice.appealUrl ? ` ${notice.appealUrl}` : ""
     return new Error(`${message}${appeal}`)

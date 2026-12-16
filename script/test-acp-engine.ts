@@ -46,7 +46,8 @@ function engineConfig(root: string): AcpTransportConfig {
 
 async function runTurn(
   transport: AcpTransport,
-  text: string,
+  texts: string[],
+  headers: Record<string, string> = {},
 ): Promise<{ body: string; logPath: string }> {
   const root = mkdtempSync(join(tmpdir(), "acp-engine-run-"))
   const work = join(root, "work")
@@ -56,9 +57,9 @@ async function runTurn(
     `https://antigravity-acp.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
     {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text }] }],
+        contents: texts.map((text) => ({ role: "user", parts: [{ text }] })),
       }),
     },
   )
@@ -88,7 +89,7 @@ async function checkPermissionAllowGrantsExecution(): Promise<CheckResult> {
   try {
     const { body, logPath } = await runTurn(
       transport,
-      "Use your shell/command tool to run exactly: echo acp-engine-ok. Then report the output. Do not use any other tool.",
+      ["Use your shell/command tool to run exactly: echo acp-engine-ok. Then report the output. Do not use any other tool."],
     )
     const toolFailed = /\[tool\][^"]* failed/.test(body)
     const toolCompleted = /\[tool\][^"]* completed/.test(body)
@@ -113,8 +114,71 @@ async function checkPermissionAllowGrantsExecution(): Promise<CheckResult> {
   }
 }
 
+async function checkSessionReuse(): Promise<CheckResult> {
+  if (!existsSync(AGY_PATH)) {
+    return { name: "session-reuse", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
+  }
+  const root = mkdtempSync(join(tmpdir(), "acp-engine-"))
+  const work = join(root, "work")
+  mkdirSync(work, { recursive: true })
+  // The runtime emits one debug diagnostic carrying the agy session id each
+  // time a primary session is established or reused. Two turns with the same
+  // x-opencode-session-id header must report the same id; a second agy
+  // session means the check fails.
+  const established: string[] = []
+  const transport = new AcpTransport({
+    config: {
+      ...engineConfig(root),
+      onDiagnostic: (level, message, fields) => {
+        if (level === "warn") console.error(`[engine] warn: ${message}`)
+        if (level === "debug" && message === "ACP session established" && fields?.agySessionID) {
+          established.push(String(fields.agySessionID))
+        }
+      },
+    },
+    cwd: work,
+  })
+  try {
+    // Turn 2 reopens with the same first message plus new content so the turn
+    // plans a delta on the existing session instead of forking it.
+    await runTurn(transport, ["hello world"], { "x-opencode-session-id": "ses_reuse" })
+    await runTurn(transport, ["hello world", "hello world and goodbye"], {
+      "x-opencode-session-id": "ses_reuse",
+    })
+    if (established.length !== 2) {
+      return {
+        name: "session-reuse",
+        status: "FAIL",
+        detail: `expected 2 session establishments/reuses, got ${established.length}`,
+      }
+    }
+    if (established[0] !== established[1]) {
+      return {
+        name: "session-reuse",
+        status: "FAIL",
+        detail: `a second agy session was created (${established[0]} vs ${established[1]})`,
+      }
+    }
+    return {
+      name: "session-reuse",
+      status: "PASS",
+      detail: "the same agy session was reused for both turns",
+    }
+  } catch (error) {
+    return {
+      name: "session-reuse",
+      status: "NOT PERFORMED",
+      detail: `agy session unavailable: ${String(error)}`,
+    }
+  } finally {
+    await transport.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 const CHECKS: Record<string, () => Promise<CheckResult>> = {
   permission: checkPermissionAllowGrantsExecution,
+  "session-reuse": checkSessionReuse,
 }
 
 async function main(): Promise<void> {

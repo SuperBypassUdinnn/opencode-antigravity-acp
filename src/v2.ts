@@ -7,6 +7,8 @@ import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plug
 
 import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
+import { createOpencodeSessionIdentity } from "./plugin/acp/host/opencode-session-identity.ts"
+import { createOpencodeSessionStore } from "./plugin/acp/host/opencode-session-store.ts"
 import { childRegistry } from "./plugin/acp/child-registry.ts"
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
 import { probeAgentPresence } from "./plugin/acp/agent-presence.ts"
@@ -194,6 +196,8 @@ export const AntigravityV2Plugin = Plugin.define({
           level === "warn" ? log.warn(message, fields) : log.debug(message, fields),
       },
       cwd: ctx.location.directory,
+      identity: createOpencodeSessionIdentity(),
+      store: createOpencodeSessionStore(ctx.storage),
     })
     const acpPresence = await probeAgentPresence({
       command: acpConfig.agy_path,

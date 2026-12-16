@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto"
 import type { AcpPermissionOption } from "./types"
 import { AcpRuntime } from "./runtime"
 import type { ChildRegistry } from "./child-registry"
 import type { AcpConnection, SpawnAcpProcess } from "./connection"
 import { SseSynthesizer } from "./synthesizer"
 import type { GeminiContent } from "./session-map"
-import { contentFingerprint } from "./session-map"
+import { createOpencodeSessionIdentity, requestKindFromHeader } from "./host/opencode-session-identity"
+import type { AcpSessionRecord, SessionIdentity, SessionStore } from "./ports"
 
 /**
  * Extract the system prompt text from a Gemini `systemInstruction` value,
@@ -30,24 +30,15 @@ function systemPromptText(systemInstruction: unknown): string | undefined {
 }
 
 /**
- * C1 session-identity ruling: no per-session identifier exists in the aisdk
- * hook event (`sdk: { model, package, options, sdk }`) or in the synthetic
- * fetch inputs (init.headers/body). The SessionMap key must therefore scope by
- * conversation, not by model alone — otherwise two OpenCode conversations
- * sharing a model share one fingerprint chain and contaminate each other's
- * history (spec 5.4). Key = `modelId + ":" + sha256(firstUserContentFingerprint)`,
- * falling back to `modelId` alone when there is no user content. The digest is
- * of the content fingerprint (text + role + images), never of raw user text.
- *
- * This is the legacy fingerprint key; Task 5 replaces it with the OpenCode
- * session identity. Until then the transport wraps it as
- * `{ kind: "primary", openCodeSessionID: key }`, which the runtime keys by
- * `sessionKeyId` = `primary:${key}`.
+ * Session identity is taken from the OpenCode request headers:
+ * `x-opencode-session-id`, falling back to `x-opencode-session`. A missing
+ * header yields no session id and the identity port falls back to an
+ * ephemeral key (callers outside OpenCode). The request kind comes from
+ * `x-opencode-acp-kind` via `requestKindFromHeader`; missing means primary.
+ * The transport builds the key with `identity.resolve` and hands it to the
+ * runtime, which keys persistence and the session map by the OpenCode session
+ * id.
  */
-function firstUserContentFingerprint(contents: GeminiContent[]): string | undefined {
-  const firstUser = contents.find((c) => c.role === "user")
-  return firstUser ? contentFingerprint(firstUser) : undefined
-}
 
 /**
  * Configuration for the ACP transport lazy singleton lifecycle.
@@ -75,16 +66,24 @@ export interface AcpTransportConfig {
  */
 export class AcpTransport {
   private readonly runtime: AcpRuntime
+  private readonly identity: SessionIdentity
+  private readonly store: SessionStore
 
   constructor(opts: {
     config: AcpTransportConfig
     cwd: string
+    identity?: SessionIdentity
+    store?: SessionStore
     spawnProcess?: SpawnAcpProcess
     registry?: ChildRegistry
   }) {
+    this.identity = opts.identity ?? createOpencodeSessionIdentity()
+    this.store = opts.store ?? createMemorySessionStore()
     this.runtime = new AcpRuntime({
       config: opts.config,
       cwd: opts.cwd,
+      identity: this.identity,
+      store: this.store,
       spawnProcess: opts.spawnProcess,
       registry: opts.registry,
       onDiagnostic: opts.config.onDiagnostic,
@@ -160,17 +159,21 @@ export class AcpTransport {
     const systemPrompt =
       systemInstruction !== undefined ? systemPromptText(systemInstruction) : undefined
 
-    const firstUserFp = firstUserContentFingerprint(contents)
-    const key =
-      firstUserFp !== undefined
-        ? `${modelId}:${createHash("sha256").update(firstUserFp).digest("hex")}`
-        : modelId
+    const headers =
+      input instanceof Request
+        ? input.headers
+        : init?.headers !== undefined
+          ? new Headers(init.headers)
+          : new Headers()
+    const sessionID = headers.get("x-opencode-session-id") ?? headers.get("x-opencode-session") ?? undefined
+    const requestKind = requestKindFromHeader(headers.get("x-opencode-acp-kind") ?? undefined)
+    const key = this.identity.resolve({ sessionID, requestKind })
 
     const synthesizer = new SseSynthesizer({ modelId })
     synthesizer.start()
 
     const { result } = await this.runtime.turn(
-      { key: { kind: "primary", openCodeSessionID: key }, modelId, contents, systemPrompt },
+      { key, modelId, contents, systemPrompt },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
     synthesizer.onTurnDone(result ?? { stopReason: "end_turn" })
@@ -206,6 +209,20 @@ export class AcpTransport {
       }),
       { headers: { "content-type": "application/json" } },
     )
+  }
+}
+
+function createMemorySessionStore(): SessionStore {
+  const records = new Map<string, AcpSessionRecord>()
+  return {
+    load: async (openCodeSessionID: string): Promise<AcpSessionRecord | undefined> =>
+      records.get(openCodeSessionID),
+    save: async (record: AcpSessionRecord): Promise<void> => {
+      records.set(record.openCodeSessionID, record)
+    },
+    remove: async (openCodeSessionID: string): Promise<void> => {
+      records.delete(openCodeSessionID)
+    },
   }
 }
 

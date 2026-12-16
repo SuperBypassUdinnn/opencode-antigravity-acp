@@ -21,11 +21,12 @@ async function post(
   modelId: string,
   body: unknown,
   stream = true,
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   const url = `https://antigravity-acp.invalid/v1beta/models/${modelId}:${
     stream ? "streamGenerateContent" : "generateContent"
   }`
-  return transport.fetch(url, { method: "POST", body: JSON.stringify(body) })
+  return transport.fetch(url, { method: "POST", headers, body: JSON.stringify(body) })
 }
 
 function contents(text: string): { role: string; parts: Array<{ text: string }> }[] {
@@ -518,9 +519,11 @@ describe("AcpTransport", () => {
     // Populate map with two-turn history
     await post(transport, "gemini-4-neon-high", {
       contents: contents("u1").concat(contents("a1")),
-    })
+    }, true, { "x-opencode-session-id": "ses_reg" })
     // Regenerate with just [u1] -> replayFresh, no fork
-    const res = await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
+      "x-opencode-session-id": "ses_reg",
+    })
     expect(res.status).toBe(200)
     expect(forkSpy.mock.calls.length).toBe(0)
     forkSpy.mockRestore()
@@ -550,21 +553,23 @@ describe("AcpTransport", () => {
       spawnProcess: () => createFakeAgy("pong", fakeOpts),
     })
     // Turn 1 succeeds and commits the mapping.
-    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
+      "x-opencode-session-id": "ses_inv",
+    })
     expect(newSessionSpy.mock.calls.length).toBe(1)
     // Turn 2's prompt fails with an auth failure (identity signal).
     fakeOpts.failPromptWith = "not logged in: run agy login"
     await expect(
       post(transport, "gemini-4-neon-high", {
         contents: contents("u1").concat(contents("u2")),
-      }),
+      }, true, { "x-opencode-session-id": "ses_inv" }),
     ).rejects.toThrow(/not logged in/)
     // The stale mapping must be invalidated: turn 3 establishes a fresh
     // session instead of reusing or forking from the failed one.
     fakeOpts.failPromptWith = undefined
     const res = await post(transport, "gemini-4-neon-high", {
       contents: contents("u1").concat(contents("u2")).concat(contents("u3")),
-    })
+    }, true, { "x-opencode-session-id": "ses_inv" })
     expect(res.status).toBe(200)
     expect(newSessionSpy.mock.calls.length).toBe(2)
     newSessionSpy.mockRestore()
@@ -579,13 +584,17 @@ describe("AcpTransport", () => {
       spawnProcess: () => createFakeAgy("pong"),
     })
     // First turn establishes the session
-    await post(transport, "gemini-4-neon-high", { contents: contents("ping") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("ping") }, true, {
+      "x-opencode-session-id": "ses_resume",
+    })
     expect(transport.isAlive()).toBe(true)
     // Idle shutdown
     vi.advanceTimersByTime(50)
     expect(transport.isAlive()).toBe(false)
     // Second turn: respawn + loadSession + delta
-    const res = await post(transport, "gemini-4-neon-high", { contents: contents("ping again") })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("ping again") }, true, {
+      "x-opencode-session-id": "ses_resume",
+    })
     expect(res.status).toBe(200)
     const text = await res.text()
     expect(text).toContain("PONG")
@@ -627,12 +636,43 @@ describe("AcpTransport", () => {
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("pong", { sessionCount: 2 }),
     })
-    await post(transport, "gemini-4-neon-high", { contents: contents("first turn") })
-    // Mapping exists for the model key
-    transport.forgetSession("gemini-4-neon-high")
+    await post(transport, "gemini-4-neon-high", { contents: contents("first turn") }, true, {
+      "x-opencode-session-id": "ses_forget",
+    })
+    // Mapping exists for the session key
+    transport.forgetSession("ses_forget")
     // Next turn starts fresh (new session, not delta)
-    const res = await post(transport, "gemini-4-neon-high", { contents: contents("second turn") })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("second turn") }, true, {
+      "x-opencode-session-id": "ses_forget",
+    })
     expect(res.status).toBe(200)
+    await transport.dispose()
+  })
+
+  it("uses the OpenCode session id as the session key", async () => {
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("pong", { sessionCount: 1 }),
+    })
+    // Two requests carrying the same x-opencode-session-id share one agy session.
+    await post(
+      transport,
+      "gemini-4-neon-high",
+      { contents: contents("first turn") },
+      true,
+      { "x-opencode-session-id": "ses_header" },
+    )
+    await post(
+      transport,
+      "gemini-4-neon-high",
+      { contents: contents("second turn") },
+      true,
+      { "x-opencode-session-id": "ses_header" },
+    )
+    expect(newSessionSpy.mock.calls.length).toBe(1)
+    newSessionSpy.mockRestore()
     await transport.dispose()
   })
 
@@ -662,12 +702,18 @@ describe("AcpTransport", () => {
       { role: "user", parts: [{ text: "u1" }] },
       { role: "user", parts: [{ text: "u2" }] },
     ]
-    await post(transport, "gemini-4-neon-high", { contents: [history[0]] })
-    await post(transport, "gemini-4-neon-high", { contents: history })
+    await post(transport, "gemini-4-neon-high", { contents: [history[0]] }, true, {
+      "x-opencode-session-id": "ses_replay",
+    })
+    await post(transport, "gemini-4-neon-high", { contents: history }, true, {
+      "x-opencode-session-id": "ses_replay",
+    })
     // Identical history -> replayFresh with a non-empty prefix.
-    await expect(post(transport, "gemini-4-neon-high", { contents: history })).rejects.toThrow(
-      /Terms of Service/,
-    )
+    await expect(
+      post(transport, "gemini-4-neon-high", { contents: history }, true, {
+        "x-opencode-session-id": "ses_replay",
+      }),
+    ).rejects.toThrow(/Terms of Service/)
     expect(transport.getFlags().tosDisabled).toBe(true)
     await transport.dispose()
   })
@@ -681,8 +727,12 @@ describe("AcpTransport", () => {
     })
     // Same model, different first-user content -> different session key ->
     // fresh session each turn (model-alone keying would reuse the mapping).
-    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
-    await post(transport, "gemini-4-neon-high", { contents: contents("u2") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
+      "x-opencode-session-id": "ses_c1_a",
+    })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u2") }, true, {
+      "x-opencode-session-id": "ses_c1_b",
+    })
     expect(newSessionSpy.mock.calls.length).toBe(2)
     newSessionSpy.mockRestore()
     await transport.dispose()
@@ -697,13 +747,15 @@ describe("AcpTransport", () => {
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("pong", fakeOpts),
     })
-    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
+      "x-opencode-session-id": "ses_i1",
+    })
     // Mid-turn auth failure on turn 2.
     fakeOpts.failPromptWith = "not logged in: run agy login"
     await expect(
       post(transport, "gemini-4-neon-high", {
         contents: contents("u1").concat(contents("u2")),
-      }),
+      }, true, { "x-opencode-session-id": "ses_i1" }),
     ).rejects.toThrow(/not logged in/)
     // No flag may be set for auth failure (I1).
     expect(transport.getFlags().tosDisabled).toBe(false)
@@ -712,7 +764,7 @@ describe("AcpTransport", () => {
     fakeOpts.failPromptWith = undefined
     const res = await post(transport, "gemini-4-neon-high", {
       contents: contents("u1").concat(contents("u2")).concat(contents("u3")),
-    })
+    }, true, { "x-opencode-session-id": "ses_i1" })
     expect(res.status).toBe(200)
     expect(transport.getFlags().tosDisabled).toBe(false)
     expect(transport.getFlags().verificationRequired).toBe(false)
@@ -728,17 +780,19 @@ describe("AcpTransport", () => {
         createFakeAgy("pong", { noticeOnLoad: true, sessionCount: 2 }),
     })
     // Turn 1 establishes the mapping (first user content "ping").
-    await post(transport, "gemini-4-neon-high", { contents: contents("ping") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("ping") }, true, {
+      "x-opencode-session-id": "ses_i2",
+    })
     expect(transport.isAlive()).toBe(true)
     // Idle shutdown -> respawn.
     vi.advanceTimersByTime(50)
     expect(transport.isAlive()).toBe(false)
-    // Turn 2: respawn + loadSession; same first-user content "ping" reuses the
-    // mapped session, so loadSession runs and the fake emits a TOS notice.
+    // Turn 2: respawn + loadSession; same session id reuses the mapped session,
+    // so loadSession runs and the fake emits a TOS notice.
     await expect(
       post(transport, "gemini-4-neon-high", {
         contents: contents("ping").concat(contents("again")),
-      }),
+      }, true, { "x-opencode-session-id": "ses_i2" }),
     ).rejects.toThrow(/Terms of Service/)
     expect(transport.getFlags().tosDisabled).toBe(true)
     vi.useRealTimers()
@@ -935,7 +989,9 @@ describe("AcpTransport", () => {
         spawnProcess: () => createFakeAgy("pong", { setModelCalls: calls }),
       })
       // Turn 1: fresh session, maps the key (same content reused on turn 2).
-      await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") })
+      await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") }, true, {
+        "x-opencode-session-id": "ses_sml",
+      })
       const callsAfterTurn1 = calls.length
       expect(callsAfterTurn1).toBeGreaterThan(0)
 
@@ -947,7 +1003,9 @@ describe("AcpTransport", () => {
 
       // Turn 2: identical content -> same key -> mapped session -> loadSession
       // path with wasRespawned=true -> set_model re-applied.
-      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") }, true, {
+        "x-opencode-session-id": "ses_sml",
+      })
       expect(res.status).toBe(200)
       await transport.dispose()
       expect(calls.length).toBeGreaterThan(callsAfterTurn1)

@@ -142,6 +142,7 @@ The only identity on the wire is the Hub User-Agent (`antigravity/hub/<version> 
 ## Helper Scripts
 
 - `scripts/measure-acp-processes.mjs` — Measures the ACP process footprint: the number of `agy acp` processes, their descendants, and the PSS of the `opencode serve` process tree. Reads `/proc` only (Node built-ins, no new dependencies). Run `node scripts/measure-acp-processes.mjs [--json]`; exits 0 always (measurement, not a gate). Field meanings and at-rest vs. loaded readings are documented in the "Measuring the ACP process footprint" recipe in `docs/ARCHITECTURE.md`.
+- `script/test-acp-engine.ts` — Live engine smoke suite for the ACP transport: drives the real `agy acp` child through the plugin's own code and asserts observable outcomes. Run `npx tsx script/test-acp-engine.ts [check ...]`; exit code 0 when every requested check passes or is explicitly not performed, 1 when a requested check fails. Checks: `permission` (an allowed tool actually executes in agy) and `session-reuse` (two turns with one `x-opencode-session-id` header share one agy session id). A check that cannot run (no `agy` binary or no session) reports NOT PERFORMED with the blocker instead of PASS.
 
 ## Documentation
 
