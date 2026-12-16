@@ -419,6 +419,21 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
+  it("final SSE frame carries usage from the turn result, not only accumulated deltas", async () => {
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("pong"),
+    })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("ping") })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    const frames = text.split("\n\n").filter((line) => line.length > 0)
+    const last = JSON.parse(frames[frames.length - 1]!.slice(5))
+    expect(last.usageMetadata.totalTokenCount).toBe(2)
+    await transport.dispose()
+  })
+
   it("TOS-flagged transport rejects before any turn with the stored notice + appeal URL", async () => {
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
