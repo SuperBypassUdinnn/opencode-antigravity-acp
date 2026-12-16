@@ -1,7 +1,7 @@
 # Feature Log: F-003 ACP Streaming, Model Limits, and Reasoning Effort
 
 - **Parent Plan**: [`.planning/03-acp-streaming-limits.md`](../../../.planning/03-acp-streaming-limits.md)
-- **Target Issue**: [#635](https://github.com/NoeFabris/opencode-antigravity-auth/issues/635)
+- **Target Issue**: [#28](https://github.com/SuperBypassUdinnn/opencode-antigravity-auth/issues/28)
 - **Status**: In Progress
 - **Author**: AI Agent / Developer
 

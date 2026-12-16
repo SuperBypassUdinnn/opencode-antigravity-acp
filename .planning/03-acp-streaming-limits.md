@@ -1,6 +1,6 @@
 # Plan 03: ACP Streaming, Model Limits, and Reasoning Effort
 
-- **Target Issues**: #635
+- **Target Issues**: #28 (fork tracker)
 - **Status**: In Progress
 - **Primary Stack**: TypeScript (OpenCode plugin), agy CLI over ACP
 
@@ -12,7 +12,7 @@ The `antigravity-acp` provider behaves differently from the native Antigravity p
 2. ACP models are registered with OpenCode's default limits, so the session compaction trigger collapses from 943718 to 180000 and compaction fires repeatedly on a session whose real context is around 300K.
 3. The reasoning effort of an ACP session is not configurable, and the user's own agy CLI settings never reach ACP sessions because the plugin always runs `agy acp --gemini-dir <managed dir>`.
 
-Tracking issue: [#635](https://github.com/NoeFabris/opencode-antigravity-auth/issues/635)
+Tracking issue: [#28](https://github.com/SuperBypassUdinnn/opencode-antigravity-auth/issues/28)
 Feature log: [`docs/backlog/features/F-003-acp-streaming-limits.md`](../docs/backlog/features/F-003-acp-streaming-limits.md)
 Parent plan: [`02-agy-acp-integration.md`](./02-agy-acp-integration.md)
 

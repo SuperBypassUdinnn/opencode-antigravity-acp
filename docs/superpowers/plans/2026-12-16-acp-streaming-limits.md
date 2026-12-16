@@ -9,7 +9,7 @@
 **Tech Stack:** TypeScript (strict, ESM, extensionless relative imports), Node 20+, Vitest, `@opencode/plugin` 2.x host APIs, agy CLI 1.5.30 over ACP.
 
 **Spec:** `.planning/03-acp-streaming-limits.md` and `docs/backlog/features/F-003-acp-streaming-limits.md`
-**Issue:** [#635](https://github.com/NoeFabris/opencode-antigravity-auth/issues/635)
+**Issue:** [#28](https://github.com/SuperBypassUdinnn/opencode-antigravity-auth/issues/28)
 
 ## Global Constraints
 
