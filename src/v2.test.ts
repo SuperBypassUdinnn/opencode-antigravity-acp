@@ -262,7 +262,13 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
       },
     },
     session: {
-      hook: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })),
+      hook: vi.fn(
+        async (
+          _name: string,
+          _callback: unknown,
+          _options?: { providerID?: string },
+        ) => ({ dispose: vi.fn(async () => undefined) }),
+      ),
     },
     permission: {
       assert: vi.fn(async () => undefined),
@@ -565,8 +571,8 @@ describe("OpenCode V2 adapter", () => {
 
   it("registers the ACP session and context hooks", async () => {
     const adapter = await host()
-    type HookCall = [name: string, callback: unknown, options?: { providerID?: string }]
-    const calls = vi.mocked(adapter.ctx.session.hook).mock.calls as unknown as HookCall[]
+    const calls: Array<[string, unknown, { providerID?: string }?]> =
+      vi.mocked(adapter.ctx.session.hook).mock.calls
     const modelRequest = calls.find(([name]) => name === "model.request")
     expect(modelRequest).toBeDefined()
     expect(modelRequest?.[2]?.providerID).toBe("antigravity-acp")

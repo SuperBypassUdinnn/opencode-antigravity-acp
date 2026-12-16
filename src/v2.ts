@@ -57,6 +57,10 @@ type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 // host type so no transitive schema package is imported directly.
 type AcpAssertInput = Parameters<Plugin.Context["permission"]["assert"]>[0]
 
+// True once the ACP credential source has been describe()d this process, so
+// repeated setup invocations (e.g. hot reloads) only surface the diagnostic once.
+let acpCredentialDescribed = false
+
 const ACP_PROVIDER_ID = "antigravity-acp"
 const ACP_API_KEY = "antigravity-acp-oauth"
 const ACP_DUMMY_BASE_URL = "https://antigravity-acp.invalid/v1beta"
@@ -437,8 +441,19 @@ export const AntigravityV2Plugin = Plugin.define({
       fallback: acpConfig.acp_permission_fallback,
       onDiagnostic,
     })
+    const acpMcpTransform = {
+      list(): readonly [string, unknown][] {
+        let entries: readonly [string, unknown][] = []
+        // `ctx.mcp.transform` invokes the callback synchronously with the MCP
+        // editor, whose `list()` returns the enabled server entries.
+        ctx.mcp.transform((editor) => {
+          entries = editor.list()
+        })
+        return entries
+      },
+    }
     const acpMcp = createOpencodeMcpCatalog({
-      transform: ctx.mcp.transform as unknown as { list(): readonly [string, unknown][] },
+      transform: acpMcpTransform,
       list: () => ctx.mcp.list(),
       include: acpConfig.acp_mcp_include,
       exclude: acpConfig.acp_mcp_exclude,
@@ -1070,7 +1085,6 @@ export const AntigravityV2Plugin = Plugin.define({
       // Credential seam: one account is delegated to agy login. Describe the
       // active account once per process and surface only its label in a debug
       // diagnostic; no credential value is logged or persisted.
-      let acpCredentialDescribed = false
       const acpCredentialSource: CredentialSource = {
         describe: async () => {
           const account = saved?.accounts.find(
