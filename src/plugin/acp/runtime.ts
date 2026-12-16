@@ -510,11 +510,12 @@ export class AcpRuntime {
 
     const next = started.then(() => done)
     this.sessionQueues.set(queueKey, next)
-    void next.finally(() => {
+    const clearQueue = (): void => {
       if (this.sessionQueues.get(queueKey) === next) {
         this.sessionQueues.delete(queueKey)
       }
-    })
+    }
+    next.then(clearQueue, clearQueue)
 
     await started
     return { done }
