@@ -43,28 +43,6 @@ function noticeTextFromUpdate(update: AcpUpdate): string | undefined {
 }
 
 /**
- * Extract the system prompt text from a Gemini `systemInstruction` value,
- * which may be a plain string or `{ parts: [{ text }] }`. Returns undefined
- * when no text is present.
- */
-function systemPromptText(systemInstruction: unknown): string | undefined {
-  if (typeof systemInstruction === "string") return systemInstruction
-  if (systemInstruction && typeof systemInstruction === "object") {
-    const parts = (systemInstruction as { parts?: unknown }).parts
-    if (Array.isArray(parts)) {
-      const texts = parts
-        .filter(
-          (p): p is { text: string } =>
-            typeof p === "object" && p !== null && typeof (p as { text?: unknown }).text === "string",
-        )
-        .map((p) => (p as { text: string }).text)
-      if (texts.length > 0) return texts.join("\n")
-    }
-  }
-  return undefined
-}
-
-/**
  * Configuration for the ACP runtime lazy singleton lifecycle.
  */
 export interface AcpRuntimeOptions {
@@ -89,6 +67,7 @@ export interface AcpTurnSink {
 export interface AcpTurnOutcome {
   sessionId: string
   modelId: string
+  result?: AcpTurnResult
 }
 
 /**
@@ -397,7 +376,11 @@ export class AcpRuntime {
       }
     }
 
-    return { sessionId, modelId: input.modelId }
+    return { sessionId, modelId: input.modelId, result }
+  }
+
+  forgetSession(openCodeSessionID: string): void {
+    this.sessionMap.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
   }
 
   /**
@@ -417,10 +400,6 @@ export class AcpRuntime {
     if (this.activityCount === 0) {
       this.armIdleTimer()
     }
-  }
-
-  forgetSession(openCodeSessionID: string): void {
-    this.sessionMap.delete(openCodeSessionID)
   }
 
   async close(): Promise<void> {

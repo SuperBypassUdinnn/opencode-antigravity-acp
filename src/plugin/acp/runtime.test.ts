@@ -102,4 +102,34 @@ describe("AcpRuntime", () => {
       await runtime.dispose()
     }
   })
+
+  it("returns the turn result usage from the fake agy", async () => {
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake)
+    const updatesSink: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updatesSink.push(update) } }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(outcome.result).toBeDefined()
+      expect(outcome.result!.usage?.totalTokens).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("forgetSession removes the session mapping so the next turn starts fresh", async () => {
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2 })
+    const runtime = buildRuntime(fake)
+    const updatesSink2: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updatesSink2.push(update) } }
+    try {
+      await runtime.turn({ key, modelId, contents }, sink)
+      expect(methodCount("session/new")).toBe(1)
+      runtime.forgetSession("ses_1")
+      await runtime.turn({ key, modelId, contents }, sink)
+      expect(methodCount("session/new")).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
 })

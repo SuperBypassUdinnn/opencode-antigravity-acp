@@ -169,11 +169,11 @@ export class AcpTransport {
     const synthesizer = new SseSynthesizer({ modelId })
     synthesizer.start()
 
-    await this.runtime.turn(
+    const { result } = await this.runtime.turn(
       { key: { kind: "primary", openCodeSessionID: key }, modelId, contents, systemPrompt },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
-    synthesizer.onTurnDone({ stopReason: "end_turn" })
+    synthesizer.onTurnDone(result ?? { stopReason: "end_turn" })
 
     if (stream) {
       return new Response(synthesizer.stream(), {
