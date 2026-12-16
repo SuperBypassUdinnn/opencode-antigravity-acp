@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import type { AcpMcpServer } from "./ports"
 import type {
   AcpContentBlock,
   AcpInitializeInfo,
@@ -110,6 +111,7 @@ export class AcpConnection {
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        elicitation: { form: {} },
       },
     })
 
@@ -185,6 +187,22 @@ export class AcpConnection {
     this.process.stdin.write(`${payload}\n`)
   }
 
+  respondPermissionSelected(requestId: number | string, optionId: string): void {
+    this.respondToServerRequest(requestId, { outcome: { outcome: "selected", optionId } })
+  }
+
+  respondPermissionCancelled(requestId: number | string): void {
+    this.respondToServerRequest(requestId, { outcome: { outcome: "cancelled" } })
+  }
+
+  respondElicitationAccept(requestId: number | string, content: Record<string, unknown>): void {
+    this.respondToServerRequest(requestId, { action: "accept", content })
+  }
+
+  respondElicitationCancelled(requestId: number | string): void {
+    this.respondToServerRequest(requestId, { action: "cancel" })
+  }
+
   failServerRequest(id: number | string, message: string): void {
     const payload = JSON.stringify({
       jsonrpc: "2.0",
@@ -204,8 +222,12 @@ export class AcpConnection {
     return this.process.exited()
   }
 
-  async newSession(cwd: string, meta?: unknown): Promise<AcpSessionInfo> {
-    const params: Record<string, unknown> = { cwd, mcpServers: [] }
+  async newSession(
+    cwd: string,
+    meta?: unknown,
+    mcpServers: AcpMcpServer[] = [],
+  ): Promise<AcpSessionInfo> {
+    const params: Record<string, unknown> = { cwd, mcpServers }
     if (meta !== undefined) {
       params._meta = meta
     }
@@ -233,13 +255,14 @@ export class AcpConnection {
     sessionId: string,
     cwd: string,
     onUpdate?: (update: AcpUpdate) => void,
+    mcpServers: AcpMcpServer[] = [],
   ): Promise<AcpSessionInfo> {
     const unsub = onUpdate ? this.subscribeUpdate(sessionId, onUpdate) : undefined
     try {
       const result = await this.request("session/load", {
         sessionId,
         cwd,
-        mcpServers: [],
+        mcpServers,
       })
       return result as AcpSessionInfo
     } finally {
@@ -247,8 +270,12 @@ export class AcpConnection {
     }
   }
 
-  async forkSession(sessionId: string, cwd: string): Promise<AcpSessionInfo> {
-    const result = await this.request("session/fork", { sessionId, cwd })
+  async forkSession(
+    sessionId: string,
+    cwd: string,
+    mcpServers: AcpMcpServer[] = [],
+  ): Promise<AcpSessionInfo> {
+    const result = await this.request("session/fork", { sessionId, cwd, mcpServers })
     return result as AcpSessionInfo
   }
 

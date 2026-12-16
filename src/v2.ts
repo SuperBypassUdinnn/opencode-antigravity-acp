@@ -7,9 +7,20 @@ import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plug
 
 import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
+import { AcpRuntime } from "./plugin/acp/runtime.ts"
+import { createOpencodeFormGateway } from "./plugin/acp/host/opencode-form-gateway.ts"
+import { createOpencodeMcpCatalog } from "./plugin/acp/host/opencode-mcp-catalog.ts"
+import { createOpencodePermissionGateway } from "./plugin/acp/host/opencode-permission-gateway.ts"
+import { applyPromptPolicy } from "./plugin/acp/host/opencode-prompt-policy.ts"
+import { createOpencodeSessionIdentity } from "./plugin/acp/host/opencode-session-identity.ts"
+import type { AcpFormField } from "./plugin/acp/elicitation.ts"
+import { createOpencodeSessionStore } from "./plugin/acp/host/opencode-session-store.ts"
 import { childRegistry } from "./plugin/acp/child-registry.ts"
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
 import { probeAgentPresence } from "./plugin/acp/agent-presence.ts"
+import type { CredentialSource } from "./plugin/acp/ports.ts"
+import { AGY_OVERLAY_TEXT } from "./plugin/acp/agy-overlay.ts"
+import { createPromptPolicy } from "./plugin/acp/prompt-policy.ts"
 import { ANTIGRAVITY_REDIRECT_URI } from "./constants.ts"
 import { createAntigravityPlugin } from "./plugin.ts"
 import { accessTokenExpired, formatRefreshParts, parseRefreshParts } from "./plugin/auth.ts"
@@ -42,6 +53,13 @@ const API_KEY_SENTINEL = "antigravity-oauth"
 const ownsModel = (id: string) => id.startsWith("antigravity-")
 type Registration = { dispose(): Promise<void> }
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+// The branded session id expected by ctx.permission.assert, derived from the
+// host type so no transitive schema package is imported directly.
+type AcpAssertInput = Parameters<Plugin.Context["permission"]["assert"]>[0]
+
+// True once the ACP credential source has been describe()d this process, so
+// repeated setup invocations (e.g. hot reloads) only surface the diagnostic once.
+let acpCredentialDescribed = false
 
 const ACP_PROVIDER_ID = "antigravity-acp"
 const ACP_API_KEY = "antigravity-acp-oauth"
@@ -175,26 +193,11 @@ export const AntigravityV2Plugin = Plugin.define({
     const saved = await loadManagedAccounts()
     let hasSavedAccounts = saved?.accounts.some((account) => account.enabled !== false && !!account.refreshToken)
     const log = createLogger("v2")
+    const onDiagnostic = (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) =>
+      level === "warn" ? log.warn(message, fields) : log.debug(message, fields)
     const acpConfig = loadConfig(ctx.location.directory)
     // Cap live agy acp children process-global across all host locations.
     childRegistry.setLimit(acpConfig.acp_max_concurrent_children)
-    const acpTransport = new AcpTransport({
-      config: {
-        agyPath: acpConfig.agy_path,
-        minVersion: acpConfig.acp_min_version,
-        sandbox: acpConfig.acp_sandbox,
-        autoApprove: acpConfig.acp_auto_approve,
-        idleMs: acpConfig.acp_idle_ms,
-        permissionFallback: acpConfig.acp_permission_fallback,
-        mcpScope: acpConfig.acp_mcp_scope,
-        geminiDir: acpConfig.acp_gemini_dir,
-        disableTelemetry: true,
-        maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
-        onDiagnostic: (level, message, fields) =>
-          level === "warn" ? log.warn(message, fields) : log.debug(message, fields),
-      },
-      cwd: ctx.location.directory,
-    })
     const acpPresence = await probeAgentPresence({
       command: acpConfig.agy_path,
       minVersion: acpConfig.acp_min_version,
@@ -372,6 +375,119 @@ export const AntigravityV2Plugin = Plugin.define({
     let modelReloadPending = false
     let connectionEvents: Promise<void> | undefined
     let modelAccessRefresh = Promise.resolve()
+    // The form bridge is host-side: `ctx.session.form` (create/get/cancel)
+    // and the form event stream from `ctx.event.subscribe`. The
+    // @opencode/plugin types pinned here do not declare `ctx.session.form`
+    // yet, so it is feature-detected at runtime: when the host lacks it,
+    // elicitation answers an error and agy falls back to the numbered text
+    // question. Credentials, tokens, and prompt bodies are never logged.
+    type AcpFormCreateInput = {
+      sessionID: string
+      title: string
+      metadata?: Record<string, unknown>
+      fields: AcpFormField[]
+    }
+    type AcpFormAPI = {
+      create: (input: AcpFormCreateInput) => Promise<{ id: string }>
+      get: (input: {
+        sessionID: string
+        formID: string
+      }) => Promise<{ state: { status: string; answer?: Record<string, unknown> } }>
+      cancel: (input: {
+        sessionID: string
+        formID: string
+        message?: string
+      }) => Promise<void>
+    }
+    const sessionForm = (ctx.session as unknown as { form?: unknown } | undefined)?.form
+    const formAPI: AcpFormAPI | undefined =
+      sessionForm !== null && typeof sessionForm === "object"
+        ? (sessionForm as AcpFormAPI)
+        : undefined
+    const formGateway = createOpencodeFormGateway({
+      form:
+        formAPI ?? {
+          create: async () => {
+            throw new Error("ACP form bridge is not available in this OpenCode version")
+          },
+          get: async () => {
+            throw new Error("ACP form bridge is not available in this OpenCode version")
+          },
+          cancel: async () => undefined,
+        },
+      events: ctx.event.subscribe({ signal: lifetime.signal }) as unknown as AsyncIterable<{
+        type: string
+        data?: { formID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
+      }>,
+      assert: async (input) => {
+        await ctx.permission.assert({
+          sessionID: input.sessionID,
+          action: input.action,
+          resources: input.resources,
+        })
+      },
+      onDiagnostic,
+    })
+    const acpIdentity = createOpencodeSessionIdentity()
+    const acpStore = createOpencodeSessionStore(ctx.storage)
+    const acpPermission = createOpencodePermissionGateway({
+      assert: (input) =>
+        ctx.permission.assert({
+          sessionID: input.sessionID as AcpAssertInput["sessionID"],
+          action: input.action,
+          resources: input.resources,
+          metadata: input.metadata,
+        }),
+      fallback: acpConfig.acp_permission_fallback,
+      onDiagnostic,
+    })
+    const acpMcpTransform = {
+      list(): readonly [string, unknown][] {
+        let entries: readonly [string, unknown][] = []
+        // `ctx.mcp.transform` invokes the callback synchronously with the MCP
+        // editor, whose `list()` returns the enabled server entries.
+        ctx.mcp.transform((editor) => {
+          entries = editor.list()
+        })
+        return entries
+      },
+    }
+    const acpMcp = createOpencodeMcpCatalog({
+      transform: acpMcpTransform,
+      list: () => ctx.mcp.list(),
+      include: acpConfig.acp_mcp_include,
+      exclude: acpConfig.acp_mcp_exclude,
+      onDiagnostic,
+    })
+    const acpPromptPolicy = createPromptPolicy({ overlay: AGY_OVERLAY_TEXT })
+    const acpTransportConfig = {
+      agyPath: acpConfig.agy_path,
+      minVersion: acpConfig.acp_min_version,
+      sandbox: acpConfig.acp_sandbox,
+      autoApprove: acpConfig.acp_auto_approve,
+      idleMs: acpConfig.acp_idle_ms,
+      permissionFallback: acpConfig.acp_permission_fallback,
+      mcpScope: acpConfig.acp_mcp_scope,
+      geminiDir: acpConfig.acp_gemini_dir,
+      disableTelemetry: true,
+      maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
+      onDiagnostic,
+    }
+    const acpRuntime = new AcpRuntime({
+      config: acpTransportConfig,
+      cwd: ctx.location.directory,
+      identity: acpIdentity,
+      store: acpStore,
+      permission: acpPermission,
+      mcp: acpMcp,
+      forms: formGateway,
+      onDiagnostic,
+    })
+    const acpTransport = new AcpTransport({
+      runtime: acpRuntime,
+      config: acpTransportConfig,
+      cwd: ctx.location.directory,
+    })
 
     type ResolvedAuth = { auth: OAuthAuthDetails; identity: string; select: boolean; accountID?: string }
     const observeAuth = (resolved: ResolvedAuth | undefined) => {
@@ -792,6 +908,31 @@ export const AntigravityV2Plugin = Plugin.define({
           })
         }
       }))
+      registrations.push(
+        await ctx.session.hook(
+          "model.request",
+          async (event) => {
+            event.headers["x-opencode-session-id"] = event.sessionID
+            event.headers["x-opencode-acp-kind"] = event.kind
+          },
+          { providerID: ACP_PROVIDER_ID },
+        ),
+      )
+      registrations.push(
+        await ctx.session.hook(
+          "context",
+          async (event) => {
+            try {
+              applyPromptPolicy(event.system, acpPromptPolicy)
+            } catch (error) {
+              onDiagnostic("warn", "ACP prompt policy failed; using the untrimmed prompt", {
+                error: String(error),
+              })
+            }
+          },
+          { providerID: ACP_PROVIDER_ID },
+        ),
+      )
 
       registrations.push(await ctx.model.transform((editor) => {
         for (const model of editor.list(ACP_PROVIDER_ID)) {
@@ -924,14 +1065,49 @@ export const AntigravityV2Plugin = Plugin.define({
         void refreshModels({ force: !validCache }).catch(error => log.warn("Model discovery unavailable; using cached or fallback models", { error: String(error) }))
       }
       void refreshAntigravityVersion().catch(error => log.warn("Version refresh unavailable; using fallback version", { error: String(error) }))
-      // Session disposal: forget agy-side state when an OpenCode session is deleted.
+      // Session disposal: forget agy-side state and cancel pending forms when an
+      // OpenCode session is deleted or archived.
       void (async () => {
         for await (const event of ctx.event.subscribe({ signal: lifetime.signal })) {
-          if (event.type === "session.archived" && typeof event.data?.sessionID === "string") {
-            acpTransport.forgetSession(event.data.sessionID)
-          }
+          if (event.type !== "session.deleted" && event.type !== "session.archived") continue
+          const sessionID = event.data?.sessionID
+          if (typeof sessionID !== "string") continue
+          acpRuntime.forgetSession(sessionID)
+          await formGateway.cancelAll(sessionID).catch((error) => {
+            onDiagnostic("warn", "ACP: failed to cancel pending forms", {
+              openCodeSessionID: sessionID,
+              error: String(error),
+            })
+          })
         }
       })().catch(() => undefined)
+
+      // Credential seam: one account is delegated to agy login. Describe the
+      // active account once per process and surface only its label in a debug
+      // diagnostic; no credential value is logged or persisted.
+      const acpCredentialSource: CredentialSource = {
+        describe: async () => {
+          const account = saved?.accounts.find(
+            (account) => account.enabled !== false && !!account.refreshToken,
+          )
+          return {
+            accountId: account ? accountID(account) : undefined,
+            label: account?.email,
+          }
+        },
+      }
+      if (!acpCredentialDescribed) {
+        acpCredentialDescribed = true
+        void acpCredentialSource
+          .describe()
+          .then((described) => {
+            onDiagnostic("debug", "ACP credential source: active account", {
+              label: described.label,
+            })
+          })
+          .catch(() => undefined)
+      }
+
       return cleanup
     } catch (error) {
       await cleanup()

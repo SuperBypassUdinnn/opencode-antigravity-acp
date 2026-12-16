@@ -10,6 +10,8 @@
  */
 
 import { z } from "zod";
+import { homedir } from "node:os"
+import { join } from "node:path"
 
 /**
  * Account selection strategy for distributing requests across accounts.
@@ -236,8 +238,14 @@ export const AntigravityConfigSchema = z.object({
   /**
    * Scope of the agy child's Gemini root (MCP registry location).
    *
-   * - `isolated` (default): a fresh temporary directory per connection,
-   *   passed as `agy acp --gemini-dir <dir>`. The child loads no MCP servers.
+   * - `managed` (default): a persistent shared directory at
+   *   `managedGeminiDir()` (`$XDG_DATA_HOME/opencode/antigravity-acp/gemini`,
+   *   falling back to `~/.local/share/opencode/antigravity-acp/gemini`).
+   *   The directory is created on spawn and is never deleted on dispose, so
+   *   agy conversation state and the mirrored MCP registry survive across
+   *   sessions. The child loads the MCP servers mirrored through the catalog.
+   * - `isolated`: a fresh temporary directory per connection, passed as
+   *   `agy acp --gemini-dir <dir>`. The child loads no MCP servers.
    *   Credentials live in `$HOME/.config/antigravity`, which `--gemini-dir`
    *   does not relocate, so authentication still works. `isolated` also drops
    *   personal customizations (`settings.json`, `skills.json`, agents); only
@@ -246,9 +254,9 @@ export const AntigravityConfigSchema = z.object({
    * - `custom`: a user-configured directory, used as-is. The directory must
    *   exist; a missing directory is rejected with an error naming the path.
    * Env override: none (config file only)
-   * @default "isolated"
+   * @default "managed"
    */
-  acp_mcp_scope: z.enum(["isolated", "inherit", "custom"]).default("isolated"),
+  acp_mcp_scope: z.enum(["managed", "isolated", "inherit", "custom"]).default("managed"),
 
   /**
    * Gemini root used when `acp_mcp_scope` is `custom`. The directory must
@@ -258,6 +266,22 @@ export const AntigravityConfigSchema = z.object({
    * @default ""
    */
   acp_gemini_dir: z.string().default(""),
+
+  /**
+   * MCP server names to include when mirroring OpenCode MCP servers into agy
+   * sessions. An empty list means every enabled server is mirrored.
+   * Env override: none (config file only)
+   * @default []
+   */
+  acp_mcp_include: z.array(z.string()).default([]),
+
+  /**
+   * MCP server names to exclude when mirroring OpenCode MCP servers into agy
+   * sessions. Exclude always wins over include.
+   * Env override: none (config file only)
+   * @default []
+   */
+  acp_mcp_exclude: z.array(z.string()).default([]),
 
   /**
    * Maximum number of concurrent `agy acp` child processes across all host
@@ -659,6 +683,18 @@ export type AntigravityConfig = z.infer<typeof AntigravityConfigSchema>;
 export type SignatureCacheConfig = z.infer<typeof SignatureCacheConfigSchema>;
 
 /**
+ * The persistent gemini root used when `acp_mcp_scope` is `managed`. It
+ * resolves `$XDG_DATA_HOME/opencode/antigravity-acp/gemini` with
+ * `~/.local/share/opencode/antigravity-acp/gemini` as the fallback. The
+ * directory is created by the transport on spawn and is never deleted on
+ * dispose, so agy conversation state survives across sessions.
+ */
+export function managedGeminiDir(): string {
+  const base = process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share")
+  return join(base, "opencode", "antigravity-acp", "gemini")
+}
+
+/**
  * Default configuration values.
  */
 export const DEFAULT_CONFIG: AntigravityConfig = {
@@ -709,8 +745,10 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   acp_idle_ms: 600000,
   acp_permission_fallback: "deny",
   acp_auto_approve: false,
-  acp_mcp_scope: "isolated",
+  acp_mcp_scope: "managed",
   acp_gemini_dir: "",
+  acp_mcp_include: [],
+  acp_mcp_exclude: [],
   acp_max_concurrent_children: 4,
   signature_cache: {
     enabled: true,

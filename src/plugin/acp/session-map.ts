@@ -3,6 +3,8 @@ import type { AcpContentBlock } from "./types"
 export interface GeminiPart {
   text?: string
   inlineData?: { mimeType: string; data: string }
+  thought?: boolean
+  thoughtSignature?: string
 }
 
 export interface GeminiContent {
@@ -106,6 +108,15 @@ export class AcpSessionMap {
 
   invalidateAll(): void {
     this.sessions.clear()
+  }
+
+  /**
+   * Restore a persisted record into the map so the next `planTurn` uses the
+   * stored fingerprints and agy session id instead of starting from scratch.
+   * Used after a persisted record is loaded from the session store.
+   */
+  restore(key: string, agySessionId: string, modelId: string, fingerprints: string[]): void {
+    this.sessions.set(key, { agySessionId, fingerprints: [...fingerprints], modelId })
   }
 
   get(key: string): MappedSession | undefined {

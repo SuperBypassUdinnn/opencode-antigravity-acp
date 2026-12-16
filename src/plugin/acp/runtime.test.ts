@@ -1,0 +1,657 @@
+import { describe, expect, it, vi } from "vitest"
+import type {
+  AcpElicitationRequest,
+  AcpElicitationResult,
+  AcpMcpServer,
+  AcpPermissionDecision,
+  AcpSessionKey,
+  AcpSessionRecord,
+  FormGateway,
+  McpCatalog,
+  PermissionGateway,
+  SessionIdentity,
+  SessionStore,
+} from "./ports"
+import type { AcpUpdate } from "./types"
+import type { GeminiContent } from "./session-map"
+import { AcpConnection, type SpawnAcpProcess } from "./connection"
+import { createFakeAgy } from "./testing/fake-agy"
+import { AcpRuntime } from "./runtime"
+import { mcpSignature } from "./mcp-mirror"
+
+const key: AcpSessionKey = { kind: "primary", openCodeSessionID: "ses_1" }
+const modelId = "gemini-4-neon-high"
+const contents: GeminiContent[] = [{ role: "user", parts: [{ text: "hello" }] }]
+
+function memoryStore(): SessionStore {
+  return {
+    load: vi.fn().mockResolvedValue(undefined),
+    save: vi.fn().mockResolvedValue(undefined),
+    remove: vi.fn().mockResolvedValue(undefined),
+  }
+}
+
+const identity: SessionIdentity = {
+  resolve: () => ({ kind: "primary", openCodeSessionID: "ses_1" }),
+}
+
+function engineConfig(): {
+  agyPath: string
+  minVersion: string
+  sandbox: boolean
+  idleMs: number
+  permissionFallback: "deny" | "allow"
+  autoApprove: boolean
+  mcpScope: "managed" | "isolated" | "inherit" | "custom"
+  geminiDir: string
+  disableTelemetry: boolean
+  maxConcurrentChildren: number
+} {
+  return {
+    agyPath: "agy",
+    minVersion: "1.5.22",
+    sandbox: false,
+    idleMs: 5000,
+    permissionFallback: "deny",
+    autoApprove: false,
+    mcpScope: "inherit",
+    geminiDir: "",
+    disableTelemetry: false,
+    maxConcurrentChildren: 4,
+  }
+}
+
+function spawnSpy(scenario: Parameters<typeof createFakeAgy>[0], opts: Parameters<typeof createFakeAgy>[1] = {}) {
+  const fake = createFakeAgy(scenario, opts)
+  const writeSpy = vi.spyOn(fake.stdin, "write")
+  const writes = (): string[] => writeSpy.mock.calls.map((call) => String(call[0]))
+  const methodCount = (method: string): number =>
+    writes().filter((line) => line.includes(`"${method}"`)).length
+  return { fake, writeSpy, writes, methodCount }
+}
+
+function emptyCatalog(): McpCatalog {
+  return { list: async () => [], signature: () => "" }
+}
+
+function buildRuntime(
+  fake: ReturnType<typeof createFakeAgy>,
+  overrides: Partial<{
+    onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+    store: SessionStore
+    identity: SessionIdentity
+    spawnProcess: SpawnAcpProcess
+    mcp: McpCatalog
+    permission: PermissionGateway
+    forms: FormGateway
+  }> = {},
+): AcpRuntime {
+  return new AcpRuntime({
+    config: { ...engineConfig(), onDiagnostic: overrides.onDiagnostic },
+    cwd: "/tmp/agy-acp-runtime-test",
+    spawnProcess: overrides.spawnProcess ?? (() => fake),
+    store: overrides.store ?? memoryStore(),
+    identity: overrides.identity ?? identity,
+    mcp: overrides.mcp ?? emptyCatalog(),
+    permission: overrides.permission ?? { request: async () => "deny" as const },
+    forms: overrides.forms ?? {
+      request: async (): Promise<AcpElicitationResult> => ({ action: "cancel" }),
+      cancelAll: async (): Promise<void> => undefined,
+    },
+    onDiagnostic: overrides.onDiagnostic,
+  })
+}
+
+describe("AcpRuntime", () => {
+  it("runs a turn through the fake agy and reports the session id", async () => {
+    const { fake, writeSpy, methodCount } = spawnSpy("pong")
+    const runtime = buildRuntime(fake)
+    const updates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updates.push(update) } }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(outcome.sessionId.length).toBeGreaterThan(0)
+      expect(outcome.modelId).toBe(modelId)
+      expect(methodCount("session/new")).toBe(1)
+      expect(methodCount("session/prompt")).toBe(1)
+      expect(
+        updates.filter((update) => String(update.update["sessionUpdate"]) === "agent_message_chunk"),
+      ).toHaveLength(1)
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
+    }
+  })
+
+  it("reuses one agy session across two turns", async () => {
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2 })
+    const runtime = buildRuntime(fake)
+    const updates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updates.push(update) } }
+    const firstContents: GeminiContent[] = [{ role: "user", parts: [{ text: "u1" }] }]
+    const secondContents: GeminiContent[] = [
+      { role: "user", parts: [{ text: "u1" }] },
+      { role: "user", parts: [{ text: "u2" }] },
+    ]
+    try {
+      const first = await runtime.turn({ key, modelId, contents: firstContents }, sink)
+      const second = await runtime.turn({ key, modelId, contents: secondContents }, sink)
+      expect(second.sessionId).toBe(first.sessionId)
+      expect(methodCount("session/new")).toBe(1)
+      expect(methodCount("session/prompt")).toBe(2)
+      expect(updates.filter((update) => String(update.update["sessionUpdate"]) === "agent_message_chunk")).toHaveLength(
+        2,
+      )
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("returns the turn result usage from the fake agy", async () => {
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake)
+    const updatesSink: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updatesSink.push(update) } }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(outcome.result).toBeDefined()
+      expect(outcome.result!.usage?.totalTokens).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("forgetSession removes the session mapping so the next turn starts fresh", async () => {
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2 })
+    const runtime = buildRuntime(fake)
+    const updatesSink2: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updatesSink2.push(update) } }
+    try {
+      await runtime.turn({ key, modelId, contents }, sink)
+      expect(methodCount("session/new")).toBe(1)
+      runtime.forgetSession("ses_1")
+      await runtime.turn({ key, modelId, contents }, sink)
+      expect(methodCount("session/new")).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("restores the agy session with session/load after a respawn", async () => {
+    const stored = new Map<string, AcpSessionRecord>()
+    const store: SessionStore = {
+      load: vi.fn().mockImplementation(async (openCodeSessionID: string) => stored.get(openCodeSessionID)),
+      save: vi.fn().mockImplementation(async (record: AcpSessionRecord) => { stored.set(record.openCodeSessionID, record) }),
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const loadSpy = vi.spyOn(AcpConnection.prototype, "loadSession")
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, { store, spawnProcess: () => createFakeAgy("pong", { sessionCount: 2 }) })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const firstContents: GeminiContent[] = [{ role: "user", parts: [{ text: "u1" }] }]
+      const secondContents: GeminiContent[] = [
+        { role: "user", parts: [{ text: "u1" }] },
+        { role: "user", parts: [{ text: "u2" }] },
+      ]
+      const first = await runtime.turn({ key, modelId, contents: firstContents }, sink)
+      expect(typeof first.sessionId).toBe("string")
+      expect(newSessionSpy).toHaveBeenCalledTimes(1)
+
+      // Simulate a child respawn: kill the connection and wait for exit.
+      const conn = await runtime.ensureConnection()
+      conn.process.kill()
+      await conn.process.exited()
+
+      const second = await runtime.turn({ key, modelId, contents: secondContents }, sink)
+      expect(second.sessionId).toBe(first.sessionId)
+      // The respawned turn restores through session/load with the first id
+      // and the (empty) MCP list from the catalog.
+      expect(loadSpy).toHaveBeenCalledTimes(1)
+      expect(loadSpy).toHaveBeenCalledWith(first.sessionId, expect.any(String), expect.any(Function), [])
+      expect(newSessionSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      await runtime.dispose()
+      newSessionSpy.mockRestore()
+      loadSpy.mockRestore()
+    }
+  })
+
+  it("persists the record after a turn", async () => {
+    const saveSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: saveSpy,
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, { store })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(saveSpy).toHaveBeenCalledTimes(1)
+      const record = saveSpy.mock.calls[0]![0]!
+      expect(record).toMatchObject({
+        v: 1,
+        openCodeSessionID: "ses_1",
+        agySessionID: outcome.sessionId,
+        modelID: "gemini-4-neon-high",
+        mcpServers: [],
+      })
+      expect(typeof record.mcpSignature).toBe("string")
+      expect(record.mcpSignature.length).toBeGreaterThan(0)
+      expect(record.fingerprints).toHaveLength(1)
+      expect(typeof record.updatedAt).toBe("string")
+      expect(new Date(record.updatedAt).toISOString()).toBe(record.updatedAt)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("persists only MCP server names", async () => {
+    const diagnostics: string[] = []
+    const mcp: McpCatalog = {
+      list: async () => [
+        {
+          name: "mcp-server",
+          command: "node",
+          args: ["server.mjs"],
+          env: [{ name: "TOKEN", value: "secret-value" }],
+        },
+      ],
+      signature: mcpSignature,
+    }
+    const saveSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: saveSpy,
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, {
+      store,
+      mcp,
+      onDiagnostic: (_level, message) => diagnostics.push(message),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(saveSpy).toHaveBeenCalledTimes(1)
+      const record = saveSpy.mock.calls[0]![0]!
+      expect(record.mcpServers).toEqual(["mcp-server"])
+      expect(typeof record.mcpSignature).toBe("string")
+      expect(record.mcpSignature.length).toBeGreaterThan(0)
+      // Environment values must never reach the persisted record.
+      expect(JSON.stringify(record)).not.toContain("secret-value")
+      expect(diagnostics.every((message) => !message.includes("secret-value"))).toBe(true)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("catalog-failure warning carries the elapsed time and does not fail the turn", async () => {
+    const diagnostics: { level: string; message: string; fields?: Record<string, unknown> }[] = []
+    const mcp: McpCatalog = {
+      list: async () => {
+        throw new Error("catalog down")
+      },
+      signature: () => "",
+    }
+    const saveSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: saveSpy,
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, {
+      store,
+      mcp,
+      onDiagnostic: (level, message, fields) => diagnostics.push({ level, message, fields }),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(saveSpy).toHaveBeenCalledTimes(1)
+      const warning = diagnostics.find((d) => d.level === "warn" && d.message.includes("failed to resolve MCP servers"))
+      expect(warning).toBeDefined()
+      expect(typeof warning!.fields!.elapsedMs).toBe("number")
+      expect(warning!.fields!.elapsedMs).toBeGreaterThanOrEqual(0)
+      expect(warning!.fields!.source).toBe("catalog")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("system-prompt degradation retry still sends the MCP list", async () => {
+    const diagnostics: string[] = []
+    const mcp: McpCatalog = {
+      list: async () => [
+        { name: "mcp-server", command: "node", args: ["server.mjs"], env: [] },
+      ],
+      signature: mcpSignature,
+    }
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const { fake } = spawnSpy("pong", { rejectSessionMeta: true })
+    const runtime = buildRuntime(fake, {
+      mcp,
+      onDiagnostic: (_level, message) => diagnostics.push(message),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn(
+        { key, modelId, contents, systemPrompt: "system instructions" },
+        sink,
+      )
+      expect(typeof outcome.sessionId).toBe("string")
+      // First call with _meta rejected; the degraded retry must still carry mcpServers.
+      expect(newSessionSpy).toHaveBeenCalledTimes(2)
+      const retry = newSessionSpy.mock.calls[newSessionSpy.mock.calls.length - 1]!
+      expect(retry[2]).toEqual([{ name: "mcp-server", command: "node", args: ["server.mjs"], env: [] }])
+    } finally {
+      await runtime.dispose()
+      newSessionSpy.mockRestore()
+    }
+  })
+
+  it("replays the visible transcript when session/load fails", async () => {
+    const stored = new Map<string, AcpSessionRecord>()
+    const store: SessionStore = {
+      load: vi.fn().mockImplementation(async (openCodeSessionID: string) => stored.get(openCodeSessionID)),
+      save: vi.fn().mockImplementation(async (record: AcpSessionRecord) => { stored.set(record.openCodeSessionID, record) }),
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const loadSpy = vi.spyOn(AcpConnection.prototype, "loadSession").mockRejectedValueOnce(new Error("session/load failed"))
+    const promptSpy = vi.spyOn(AcpConnection.prototype, "prompt")
+    const { fake } = spawnSpy("pong", { sessionCount: 2 })
+    const runtime = buildRuntime(fake, { store, spawnProcess: () => createFakeAgy("pong", { sessionCount: 2 }) })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await runtime.turn(
+        { key, modelId, contents: [{ role: "user", parts: [{ text: "u1" }] }] },
+        sink,
+      )
+      expect(newSessionSpy).toHaveBeenCalledTimes(1)
+
+      const conn = await runtime.ensureConnection()
+      conn.process.kill()
+      await conn.process.exited()
+
+      promptSpy.mockClear()
+      await runtime.turn(
+        {
+          key,
+          modelId,
+          contents: [
+            { role: "user", parts: [{ text: "u1" }] },
+            { role: "user", parts: [{ text: "u2" }] },
+          ],
+        },
+        sink,
+      )
+
+      expect(newSessionSpy).toHaveBeenCalledTimes(2)
+      expect(loadSpy).toHaveBeenCalledTimes(1)
+      // The replay prefix carries the visible transcript, including the earlier user text;
+      // the final prompt carries only the new content.
+      const replayed = promptSpy.mock.calls.some((call) => JSON.stringify(call[1]).includes("u1"))
+      const last = JSON.stringify(promptSpy.mock.calls.at(-1)![1])
+      expect(replayed).toBe(true)
+      expect(last).toContain("u2")
+      expect(last).not.toContain("u1")
+    } finally {
+      await runtime.dispose()
+      newSessionSpy.mockRestore()
+      loadSpy.mockRestore()
+      promptSpy.mockRestore()
+    }
+  })
+
+  it("removes the persisted record when the session is forgotten", async () => {
+    const removeSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: vi.fn().mockResolvedValue(undefined),
+      remove: removeSpy,
+    }
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2 })
+    const runtime = buildRuntime(fake, { store })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await runtime.turn({ key, modelId, contents }, sink)
+      runtime.forgetSession("ses_1")
+      expect(removeSpy).toHaveBeenCalledWith("ses_1")
+      // The in-memory mapping is gone too: the next turn starts fresh.
+      await runtime.turn({ key, modelId, contents }, sink)
+      expect(methodCount("session/new")).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("never persists an auxiliary request", async () => {
+    const saveSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: saveSpy,
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2 })
+    const runtime = buildRuntime(fake, { store })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await runtime.turn(
+        { key: { kind: "aux", openCodeSessionID: "ses_1", requestKind: "title" }, modelId, contents },
+        sink,
+      )
+      expect(saveSpy).not.toHaveBeenCalled()
+      expect(methodCount("session/new")).toBe(1)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("serialises two concurrent turns for the same session", async () => {
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const promptSpy = vi.spyOn(AcpConnection.prototype, "prompt")
+    const { fake } = spawnSpy("pong", { sessionCount: 1 })
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const firstContents: GeminiContent[] = [{ role: "user", parts: [{ text: "u1" }] }]
+    const secondContents: GeminiContent[] = [
+      { role: "user", parts: [{ text: "u1" }] },
+      { role: "user", parts: [{ text: "u2" }] },
+    ]
+    try {
+      // Start both turns without awaiting the first: they must serialise.
+      const firstPromise = runtime.turn({ key, modelId, contents: firstContents }, sink)
+      const secondPromise = runtime.turn({ key, modelId, contents: secondContents }, sink)
+      const first = await firstPromise
+      const second = await secondPromise
+      expect(first.sessionId).toBe(second.sessionId)
+      expect(newSessionSpy).toHaveBeenCalledTimes(1)
+      const blockTexts = promptSpy.mock.calls.map((call) => JSON.stringify(call[1]))
+      expect(blockTexts).toHaveLength(2)
+      expect(blockTexts[0]).toContain("u1")
+      expect(blockTexts[1]).toContain("u2")
+      expect(blockTexts[1]).not.toContain("u1")
+    } finally {
+      await runtime.dispose()
+      newSessionSpy.mockRestore()
+      promptSpy.mockRestore()
+    }
+  })
+
+  it("keeps storage failures from failing the turn", async () => {
+    const warnings: Array<{ level: string; message: string }> = []
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: vi.fn().mockRejectedValue(new Error("disk full")),
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, { store, onDiagnostic: (level, message) => {
+      warnings.push({ level, message })
+    } })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(
+        warnings.filter(
+          (warning) => warning.level === "warn" && warning.message === "ACP: failed to persist session record",
+        ),
+      ).toHaveLength(1)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("answers a permission request for an unknown session with cancelled", async () => {
+    const gatewayRequest = vi.fn().mockRejectedValue(new Error("gateway must not be called for an unknown session"))
+    const { fake, writes, writeSpy } = spawnSpy("tool-allow", {
+      permissionSessionId: "agy-unknown",
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      // An unmapped agy session is answered cancelled without consulting the gateway.
+      expect(gatewayRequest).not.toHaveBeenCalled()
+      const answer = writes().find((line) => line.includes('"outcome":{"outcome":"cancelled"'))
+      expect(answer).toBeDefined()
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
+    }
+  })
+
+  it("cancels a permission request that exceeds the wait bound", async () => {
+    const gatewayRequest = vi.fn().mockReturnValue(
+      new Promise<AcpPermissionDecision>(() => {
+        // never resolves: the wait bound must elapse
+      }),
+    )
+    const { fake, writes, writeSpy } = spawnSpy("tool-allow")
+    const config = { ...engineConfig(), permissionWaitMs: 50 }
+    const runtime = new AcpRuntime({
+      config,
+      cwd: "/tmp/agy-acp-runtime-test",
+      spawnProcess: () => fake,
+      store: memoryStore(),
+      identity,
+      mcp: emptyCatalog(),
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+      onDiagnostic: () => {},
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(gatewayRequest).toHaveBeenCalledTimes(1)
+      const answer = writes().find((line) => line.includes('"outcome":{"outcome":"cancelled"'))
+      expect(answer).toBeDefined()
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
+    }
+  })
+
+  it("never changes the agy session mode", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+    const { fake, methodCount } = spawnSpy("tool-allow")
+    const runtime = buildRuntime(fake, {
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await runtime.turn({ key, modelId, contents }, sink)
+      // The session stays in default mode: the runtime never switches agy mode.
+      expect(methodCount("session/set_mode")).toBe(0)
+      expect(methodCount("session/set_config_option")).toBe(0)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("routes an accepted elicitation to the form gateway and answers accept", async () => {
+    const formRequest = vi.fn().mockResolvedValue({
+      action: "accept",
+      content: { q1: "a" } as Record<string, unknown>,
+    })
+    const { fake } = spawnSpy("elicit-accept")
+    const runtime = buildRuntime(fake, {
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      const [elicitation, meta] = formRequest.mock.calls[0]!
+      expect(elicitation.agySessionID).toBe("fake-session-1")
+      expect(elicitation.message).toBe("Pick one option")
+      expect(elicitation.requestedSchema).toEqual({
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            oneOf: [{ const: "a", title: "A" }, { const: "b", title: "B" }],
+          },
+        },
+      })
+      expect(meta).toEqual({ openCodeSessionID: "ses_1", headless: false })
+      const answers = (fake as unknown as { elicitationResults: unknown[] }).elicitationResults
+      expect(answers).toHaveLength(1)
+      expect(answers[0]).toEqual({ action: "accept", content: { q1: "a" } })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("answers a cancelled elicitation with the cancel action", async () => {
+    const formRequest = vi.fn().mockResolvedValue({ action: "cancel" })
+    const { fake } = spawnSpy("elicit-accept")
+    const runtime = buildRuntime(fake, {
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      const results = (fake as unknown as { elicitationResults: unknown[] }).elicitationResults
+      expect(results).toHaveLength(1)
+      expect(results[0]).toEqual({ action: "cancel" })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("forwards headless: true to the form gateway for headless turns", async () => {
+    const formRequest = vi.fn().mockResolvedValue({ action: "cancel" })
+    const { fake } = spawnSpy("elicit-accept")
+    const runtime = buildRuntime(fake, {
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await runtime.turn({ key, modelId, contents, headless: true }, sink)
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      const [, meta] = formRequest.mock.calls[0]!
+      expect(meta).toEqual({ openCodeSessionID: "ses_1", headless: true })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+})

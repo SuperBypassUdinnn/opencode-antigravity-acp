@@ -6,11 +6,13 @@ import { AcpConnection } from "./connection"
 import type { AcpProcess } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
+import type { PermissionGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
 import { AcpTransport, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
+import { managedGeminiDir } from "../config/schema"
 
 vi.mock("./child-monitor", () => ({
   countDescendants: vi.fn(() => 0),
@@ -21,11 +23,12 @@ async function post(
   modelId: string,
   body: unknown,
   stream = true,
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   const url = `https://antigravity-acp.invalid/v1beta/models/${modelId}:${
     stream ? "streamGenerateContent" : "generateContent"
   }`
-  return transport.fetch(url, { method: "POST", body: JSON.stringify(body) })
+  return transport.fetch(url, { method: "POST", headers, body: JSON.stringify(body) })
 }
 
 function contents(text: string): { role: string; parts: Array<{ text: string }> }[] {
@@ -362,27 +365,22 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
-  it("setApprovalHandler / getApprovalHandler are nullable", async () => {
-    let spawnCount = 0
-    const opts = spawnOpts({
-      spawnProcess: () => {
-        spawnCount += 1
-        return createFakeAgy("catalog")
-      },
-    })
+  it("routes permission requests through the provided permission gateway", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+    const permission: PermissionGateway = { request: gatewayRequest }
     const transport = new AcpTransport({
-      config: { ...opts, idleMs: 5000, permissionFallback: "deny" },
-      cwd: opts.cwd,
-      spawnProcess: opts.spawnProcess,
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("tool-allow"),
+      permission,
     })
-    expect(transport.getApprovalHandler()).toBe(null)
-    const handler = async (title: string, options: AcpPermissionOption[]) => ({
-      optionId: "allow",
-    })
-    transport.setApprovalHandler(handler)
-    expect(transport.getApprovalHandler()).toBe(handler)
-    transport.setApprovalHandler(null)
-    expect(transport.getApprovalHandler()).toBe(null)
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
+    expect(res.status).toBe(200)
+    expect(gatewayRequest).toHaveBeenCalledTimes(1)
+    const request = gatewayRequest.mock.calls[0]![0]!
+    expect(request.agySessionID).toBeDefined()
+    expect(request.toolName).toBe("run_command")
+    expect(request.args?.CommandLine).toBe("echo test")
     await transport.dispose()
   })
 
@@ -419,6 +417,21 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
+  it("final SSE frame carries usage from the turn result, not only accumulated deltas", async () => {
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("pong"),
+    })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("ping") })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    const frames = text.split("\n\n").filter((line) => line.length > 0)
+    const last = JSON.parse(frames[frames.length - 1]!.slice(5))
+    expect(last.usageMetadata.totalTokenCount).toBe(2)
+    await transport.dispose()
+  })
+
   it("TOS-flagged transport rejects before any turn with the stored notice + appeal URL", async () => {
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
@@ -447,22 +460,36 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
-  it("tool turn with approval handler set receives narration and handler's answer is sent", async () => {
-    let handlerAnswer: { optionId: string } | undefined
+  it("tool turn with permission gateway returns allow and the tool runs", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+    const permission: PermissionGateway = { request: gatewayRequest }
+    let fake: ReturnType<typeof createFakeAgy> | undefined
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
-      spawnProcess: () => createFakeAgy("tool-allow"),
-    })
-    transport.setApprovalHandler(async (title, options) => {
-      handlerAnswer = { optionId: options[0]?.optionId ?? "allow" }
-      return { optionId: "allow" }
+      spawnProcess: () => {
+        fake = createFakeAgy("tool-allow")
+        return fake
+      },
+      permission,
     })
     const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
     expect(res.status).toBe(200)
     const text = await res.text()
     expect(text).toContain("echo test")
-    expect(handlerAnswer).toBeDefined()
+    expect(gatewayRequest).toHaveBeenCalledTimes(1)
+    const request = gatewayRequest.mock.calls[0]![0]!
+    expect(request.agySessionID).toBeDefined()
+    expect(request.toolName).toBe("run_command")
+    expect(request.args?.CommandLine).toBe("echo test")
+    // The fake agy observed the client's ACP-shape answer: selected allow.
+    const results = (fake as unknown as { permissionResults: unknown[] }).permissionResults
+    expect(results).toHaveLength(1)
+    const observed = results[0]! as { outcome: { outcome: string; optionId: string } }
+    expect(observed.outcome.outcome).toBe("selected")
+    expect(observed.outcome.optionId).toBe("allow")
+    // The turn ended in the allowed outcome, not permission_denied.
+    expect(text).not.toContain("permission_denied")
     await transport.dispose()
   })
 
@@ -503,9 +530,11 @@ describe("AcpTransport", () => {
     // Populate map with two-turn history
     await post(transport, "gemini-4-neon-high", {
       contents: contents("u1").concat(contents("a1")),
-    })
+    }, true, { "x-opencode-session-id": "ses_reg" })
     // Regenerate with just [u1] -> replayFresh, no fork
-    const res = await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
+      "x-opencode-session-id": "ses_reg",
+    })
     expect(res.status).toBe(200)
     expect(forkSpy.mock.calls.length).toBe(0)
     forkSpy.mockRestore()
@@ -535,21 +564,23 @@ describe("AcpTransport", () => {
       spawnProcess: () => createFakeAgy("pong", fakeOpts),
     })
     // Turn 1 succeeds and commits the mapping.
-    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
+      "x-opencode-session-id": "ses_inv",
+    })
     expect(newSessionSpy.mock.calls.length).toBe(1)
     // Turn 2's prompt fails with an auth failure (identity signal).
     fakeOpts.failPromptWith = "not logged in: run agy login"
     await expect(
       post(transport, "gemini-4-neon-high", {
         contents: contents("u1").concat(contents("u2")),
-      }),
+      }, true, { "x-opencode-session-id": "ses_inv" }),
     ).rejects.toThrow(/not logged in/)
     // The stale mapping must be invalidated: turn 3 establishes a fresh
     // session instead of reusing or forking from the failed one.
     fakeOpts.failPromptWith = undefined
     const res = await post(transport, "gemini-4-neon-high", {
       contents: contents("u1").concat(contents("u2")).concat(contents("u3")),
-    })
+    }, true, { "x-opencode-session-id": "ses_inv" })
     expect(res.status).toBe(200)
     expect(newSessionSpy.mock.calls.length).toBe(2)
     newSessionSpy.mockRestore()
@@ -564,13 +595,17 @@ describe("AcpTransport", () => {
       spawnProcess: () => createFakeAgy("pong"),
     })
     // First turn establishes the session
-    await post(transport, "gemini-4-neon-high", { contents: contents("ping") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("ping") }, true, {
+      "x-opencode-session-id": "ses_resume",
+    })
     expect(transport.isAlive()).toBe(true)
     // Idle shutdown
     vi.advanceTimersByTime(50)
     expect(transport.isAlive()).toBe(false)
     // Second turn: respawn + loadSession + delta
-    const res = await post(transport, "gemini-4-neon-high", { contents: contents("ping again") })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("ping again") }, true, {
+      "x-opencode-session-id": "ses_resume",
+    })
     expect(res.status).toBe(200)
     const text = await res.text()
     expect(text).toContain("PONG")
@@ -579,12 +614,13 @@ describe("AcpTransport", () => {
   })
 
   it("mid-turn fs/read_text_file server request answered method-not-found, turn completes", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("tool-allow", { sendFsRequest: true }),
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
     })
-    transport.setApprovalHandler(async () => ({ optionId: "allow" }))
     const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
     expect(res.status).toBe(200)
     await transport.dispose()
@@ -612,12 +648,43 @@ describe("AcpTransport", () => {
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("pong", { sessionCount: 2 }),
     })
-    await post(transport, "gemini-4-neon-high", { contents: contents("first turn") })
-    // Mapping exists for the model key
-    transport.forgetSession("gemini-4-neon-high")
+    await post(transport, "gemini-4-neon-high", { contents: contents("first turn") }, true, {
+      "x-opencode-session-id": "ses_forget",
+    })
+    // Mapping exists for the session key
+    transport.forgetSession("ses_forget")
     // Next turn starts fresh (new session, not delta)
-    const res = await post(transport, "gemini-4-neon-high", { contents: contents("second turn") })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("second turn") }, true, {
+      "x-opencode-session-id": "ses_forget",
+    })
     expect(res.status).toBe(200)
+    await transport.dispose()
+  })
+
+  it("uses the OpenCode session id as the session key", async () => {
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("pong", { sessionCount: 1 }),
+    })
+    // Two requests carrying the same x-opencode-session-id share one agy session.
+    await post(
+      transport,
+      "gemini-4-neon-high",
+      { contents: contents("first turn") },
+      true,
+      { "x-opencode-session-id": "ses_header" },
+    )
+    await post(
+      transport,
+      "gemini-4-neon-high",
+      { contents: contents("second turn") },
+      true,
+      { "x-opencode-session-id": "ses_header" },
+    )
+    expect(newSessionSpy.mock.calls.length).toBe(1)
+    newSessionSpy.mockRestore()
     await transport.dispose()
   })
 
@@ -647,12 +714,18 @@ describe("AcpTransport", () => {
       { role: "user", parts: [{ text: "u1" }] },
       { role: "user", parts: [{ text: "u2" }] },
     ]
-    await post(transport, "gemini-4-neon-high", { contents: [history[0]] })
-    await post(transport, "gemini-4-neon-high", { contents: history })
+    await post(transport, "gemini-4-neon-high", { contents: [history[0]] }, true, {
+      "x-opencode-session-id": "ses_replay",
+    })
+    await post(transport, "gemini-4-neon-high", { contents: history }, true, {
+      "x-opencode-session-id": "ses_replay",
+    })
     // Identical history -> replayFresh with a non-empty prefix.
-    await expect(post(transport, "gemini-4-neon-high", { contents: history })).rejects.toThrow(
-      /Terms of Service/,
-    )
+    await expect(
+      post(transport, "gemini-4-neon-high", { contents: history }, true, {
+        "x-opencode-session-id": "ses_replay",
+      }),
+    ).rejects.toThrow(/Terms of Service/)
     expect(transport.getFlags().tosDisabled).toBe(true)
     await transport.dispose()
   })
@@ -666,8 +739,12 @@ describe("AcpTransport", () => {
     })
     // Same model, different first-user content -> different session key ->
     // fresh session each turn (model-alone keying would reuse the mapping).
-    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
-    await post(transport, "gemini-4-neon-high", { contents: contents("u2") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
+      "x-opencode-session-id": "ses_c1_a",
+    })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u2") }, true, {
+      "x-opencode-session-id": "ses_c1_b",
+    })
     expect(newSessionSpy.mock.calls.length).toBe(2)
     newSessionSpy.mockRestore()
     await transport.dispose()
@@ -682,13 +759,15 @@ describe("AcpTransport", () => {
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("pong", fakeOpts),
     })
-    await post(transport, "gemini-4-neon-high", { contents: contents("u1") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
+      "x-opencode-session-id": "ses_i1",
+    })
     // Mid-turn auth failure on turn 2.
     fakeOpts.failPromptWith = "not logged in: run agy login"
     await expect(
       post(transport, "gemini-4-neon-high", {
         contents: contents("u1").concat(contents("u2")),
-      }),
+      }, true, { "x-opencode-session-id": "ses_i1" }),
     ).rejects.toThrow(/not logged in/)
     // No flag may be set for auth failure (I1).
     expect(transport.getFlags().tosDisabled).toBe(false)
@@ -697,7 +776,7 @@ describe("AcpTransport", () => {
     fakeOpts.failPromptWith = undefined
     const res = await post(transport, "gemini-4-neon-high", {
       contents: contents("u1").concat(contents("u2")).concat(contents("u3")),
-    })
+    }, true, { "x-opencode-session-id": "ses_i1" })
     expect(res.status).toBe(200)
     expect(transport.getFlags().tosDisabled).toBe(false)
     expect(transport.getFlags().verificationRequired).toBe(false)
@@ -713,17 +792,19 @@ describe("AcpTransport", () => {
         createFakeAgy("pong", { noticeOnLoad: true, sessionCount: 2 }),
     })
     // Turn 1 establishes the mapping (first user content "ping").
-    await post(transport, "gemini-4-neon-high", { contents: contents("ping") })
+    await post(transport, "gemini-4-neon-high", { contents: contents("ping") }, true, {
+      "x-opencode-session-id": "ses_i2",
+    })
     expect(transport.isAlive()).toBe(true)
     // Idle shutdown -> respawn.
     vi.advanceTimersByTime(50)
     expect(transport.isAlive()).toBe(false)
-    // Turn 2: respawn + loadSession; same first-user content "ping" reuses the
-    // mapped session, so loadSession runs and the fake emits a TOS notice.
+    // Turn 2: respawn + loadSession; same session id reuses the mapped session,
+    // so loadSession runs and the fake emits a TOS notice.
     await expect(
       post(transport, "gemini-4-neon-high", {
         contents: contents("ping").concat(contents("again")),
-      }),
+      }, true, { "x-opencode-session-id": "ses_i2" }),
     ).rejects.toThrow(/Terms of Service/)
     expect(transport.getFlags().tosDisabled).toBe(true)
     vi.useRealTimers()
@@ -920,7 +1001,9 @@ describe("AcpTransport", () => {
         spawnProcess: () => createFakeAgy("pong", { setModelCalls: calls }),
       })
       // Turn 1: fresh session, maps the key (same content reused on turn 2).
-      await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") })
+      await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") }, true, {
+        "x-opencode-session-id": "ses_sml",
+      })
       const callsAfterTurn1 = calls.length
       expect(callsAfterTurn1).toBeGreaterThan(0)
 
@@ -932,10 +1015,68 @@ describe("AcpTransport", () => {
 
       // Turn 2: identical content -> same key -> mapped session -> loadSession
       // path with wasRespawned=true -> set_model re-applied.
-      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("ping") }, true, {
+        "x-opencode-session-id": "ses_sml",
+      })
       expect(res.status).toBe(200)
       await transport.dispose()
       expect(calls.length).toBeGreaterThan(callsAfterTurn1)
+    })
+
+    it("answers a permission request with the ACP outcome shape", async () => {
+      let fake: ReturnType<typeof createFakeAgy> | undefined
+      const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => {
+          fake = createFakeAgy("tool-allow")
+          return fake
+        },
+        permission: { request: gatewayRequest } as unknown as PermissionGateway,
+      })
+      await transport.ensureConnection()
+      const writeSpy = vi.spyOn(fake!.stdin, "write")
+      // The tool turn is irrelevant to this assertion; only the permission
+      // answer frame matters. The gateway answers allow, so agy answers with
+      // the schema-shaped selected outcome (never the flat optionId shape).
+      await post(transport, "gemini-4-neon-high", { contents: contents("run echo") }).catch(
+        () => undefined,
+      )
+      const answer = writeSpy.mock.calls
+        .map((c) => String(c[0]))
+        .find((frame) => frame.includes("result") && frame.includes("outcome"))
+      expect(answer).toBeDefined()
+      expect(answer!).toContain('"outcome":{"outcome":"selected"')
+      expect(answer!).not.toContain('"result":{"optionId"')
+      await transport.dispose()
+    })
+
+    it("managed creates the gemini dir, passes --gemini-dir, and keeps it on dispose", async () => {
+      const root = mkdtempSync(join(tmpdir(), "agy-acp-managed-"))
+      const previous = process.env.XDG_DATA_HOME
+      process.env.XDG_DATA_HOME = root
+      try {
+        let capturedDir: string | undefined
+        const transport = new AcpTransport({
+          config: { ...spawnOpts(), mcpScope: "managed", geminiDir: "" },
+          cwd: "/tmp/agy-acp-transport-test",
+          spawnProcess: (opts) => {
+            capturedDir = opts.args[opts.args.indexOf("--gemini-dir") + 1]
+            return createFakeAgy("catalog")
+          },
+        })
+        await transport.ensureConnection()
+        const expected = managedGeminiDir()
+        expect(capturedDir).toBe(expected)
+        expect(fsExists(capturedDir!)).toBe(true)
+        await transport.dispose()
+        // The managed directory is never deleted on dispose.
+        expect(fsExists(capturedDir!)).toBe(true)
+      } finally {
+        process.env.XDG_DATA_HOME = previous
+        rmSync(root, { recursive: true, force: true })
+      }
     })
   })
 })

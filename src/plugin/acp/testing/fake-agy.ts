@@ -6,7 +6,7 @@ export type FakeAgyScenario =
   | "catalog" | "pong" | "tool-allow" | "tool-deny" | "fork"
   | "load-replay" | "tos-notice" | "tos-notice-mid-stream"
   | "verification-notice" | "quota-notice" | "auth-failure"
-  | "security-warning" | "crash-mid-turn"
+  | "security-warning" | "crash-mid-turn" | "elicit-accept"
 
 interface FakeOpts {
   catalog?: AcpModelInfo[]
@@ -25,6 +25,8 @@ interface FakeOpts {
   rejectSetModel?: boolean
   /** Records the modelId values received on session/set_model, in call order. */
   setModelCalls?: string[]
+  /** Session id echoed in the session/request_permission params; defaults to the created agy session id. */
+  permissionSessionId?: string
 }
 
 type Json = Record<string, unknown>
@@ -40,6 +42,8 @@ export function createFakeAgy(
   const sessionCount = opts.sessionCount ?? 1
   const setModelCalls = opts.setModelCalls ?? []
   const sendFsRequest = opts.sendFsRequest ?? false
+  const permissionResults: unknown[] = []
+  const elicitationResults: unknown[] = []
 
   const incoming = new PassThrough()
   const outgoing = new PassThrough()
@@ -134,7 +138,8 @@ export function createFakeAgy(
     const method = m["method"]
     const params = m["params"]
 
-    // Response to a server-to-client request we sent.
+    // Response to a server-to-client request we sent. The answer payload is in
+    // the JSON-RPC `result` field, not `params`.
     if (
       id !== undefined &&
       method === undefined &&
@@ -142,7 +147,7 @@ export function createFakeAgy(
     ) {
       const cont = pendingServer.get(id)!
       pendingServer.delete(id)
-      cont(params)
+      cont(m["result"])
       return
     }
 
@@ -286,20 +291,32 @@ export function createFakeAgy(
             rawInput: {},
           })
           const reqId = "perm-1"
+          const agySessionID = opts.permissionSessionId ?? sessionId
           serverRequest(reqId, "session/request_permission", {
+            sessionId: agySessionID,
+            toolName: "run_command",
             toolKind: "execute",
             title: "echo test",
+            args: { CommandLine: "echo test" },
             options: [
               { optionId: "allow", name: "Allow", kind: "allow_once" },
               { optionId: "deny", name: "Deny", kind: "reject_once" },
             ],
           })
           pendingServer.set(reqId, (result: unknown) => {
-            const optionId = (result as Json | undefined)?.optionId
+            permissionResults.push(result)
+            // The client answers with the ACP schema shape:
+            // { outcome: { outcome: "selected", optionId } }. Tolerate the
+            // legacy flat { optionId } shape only if it costs nothing.
+            const outcome = (result as Json | undefined)?.outcome as Json | undefined
+            const optionId =
+              outcome && outcome.outcome === "selected"
+                ? String(outcome.optionId ?? "")
+                : (result as Json | undefined)?.optionId ?? ""
             if (scenario === "tool-allow" && optionId === "allow") {
               notify(sessionId, "tool_call_update", {
                 id: "call_1",
-                status: "execute",
+                status: "completed",
               })
               reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
             } else {
@@ -314,6 +331,29 @@ export function createFakeAgy(
               path: "/tmp/agy-fs-test.txt",
             })
           }
+          break
+        }
+        if (scenario === "elicit-accept") {
+          const reqId = "elicit-1"
+          serverRequest(reqId, "elicitation/create", {
+            sessionId,
+            message: "Pick one option",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  oneOf: [{ const: "a", title: "A" }, { const: "b", title: "B" }],
+                },
+              },
+            },
+          })
+          pendingServer.set(reqId, (result) => {
+            elicitationResults.push(result)
+            // agy completes the question and ends the turn whether the
+            // answer was accepted or replaced by an error fallback.
+            reply(id as number | string, { stopReason: "end_turn", usage: defaultUsage })
+          })
           break
         }
         if (scenario === "tos-notice-mid-stream") {
@@ -413,6 +453,12 @@ export function createFakeAgy(
     },
     get setModelCalls() {
       return setModelCalls
+    },
+    get permissionResults() {
+      return permissionResults
+    },
+    get elicitationResults() {
+      return elicitationResults
     },
   } as AcpProcess
 }

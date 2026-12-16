@@ -1,5 +1,3 @@
-import type { AcpPermissionOption } from "./types"
-
 export type AcpNoticeKind =
   | "tos_disabled"
   | "verification_required"
@@ -57,19 +55,6 @@ export function classifyNoticeText(text: string): AcpNotice {
   }
 
   return { kind: "none", message: text }
-}
-
-export function mapPermissionOptions(options: AcpPermissionOption[]): {
-  allow?: AcpPermissionOption
-  deny?: AcpPermissionOption
-} {
-  const allow = options.find((option) => option.kind === "allow_once")
-  const deny = options.find((option) => option.kind === "reject_once")
-
-  return {
-    ...(allow ? { allow: { ...allow, name: allow.name ?? "Allow" } } : {}),
-    ...(deny ? { deny: { ...deny, name: deny.name ?? "Deny" } } : {}),
-  }
 }
 
 export function formatToolNarration(call: { title?: string; status?: string }): string {

@@ -1,0 +1,1089 @@
+import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import type {
+  AcpInitializeInfo,
+  AcpPermissionOption,
+  AcpServerRequest,
+  AcpSessionInfo,
+  AcpTurnResult,
+  AcpUpdate,
+} from "./types"
+import { AcpConnection, type AcpConnectionOptions } from "./connection"
+import type { SpawnAcpProcess } from "./connection"
+import { AcpSessionMap, geminiPartsToAcpBlocks } from "./session-map"
+import type { GeminiContent } from "./session-map"
+import { classifyNoticeText } from "./dialect"
+import { selectPermissionOption } from "./permission-map"
+import { filterReasoningParts } from "./prompt-policy"
+import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
+import type { AcpTransportConfig } from "./transport"
+import type {
+  AcpElicitationRequest,
+  AcpElicitationResult,
+  AcpMcpServer,
+  AcpPermissionDecision,
+  AcpPermissionRequest,
+  AcpSessionKey,
+  AcpSessionRecord,
+  FormGateway,
+  McpCatalog,
+  PermissionGateway,
+  SessionIdentity,
+  SessionStore,
+} from "./ports"
+import { isPrimaryKey, sessionKeyId } from "./ports"
+import { mcpSignature } from "./mcp-mirror"
+import { managedGeminiDir } from "../config/schema"
+
+/**
+ * Maximum time the runtime waits for a permission decision before answering
+ * `cancelled`. Bound so a stalled gateway cannot hold an agy turn open
+ * indefinitely.
+ */
+export const PERMISSION_WAIT_MS = 30_000
+
+/**
+ * Extract the notice-relevant text from a session/update notification:
+ * agent_message_chunk content text, or a string `notice` field. Undefined
+ * when the update carries neither. Shared by live turns and prefix replay so
+ * both paths classify account notices identically (spec 6.3).
+ */
+function noticeTextFromUpdate(update: AcpUpdate): string | undefined {
+  const kind = String(update.update["sessionUpdate"] ?? "")
+  if (kind === "agent_message_chunk") {
+    const content = update.update["content"]
+    if (content && typeof content === "object") {
+      const text = (content as { text?: unknown }).text
+      if (typeof text === "string") return text
+    }
+    return undefined
+  }
+  if (typeof update.update["notice"] === "string") {
+    return update.update["notice"] as string
+  }
+  return undefined
+}
+
+/**
+ * Configuration for the ACP runtime lazy singleton lifecycle.
+ */
+export interface AcpRuntimeOptions {
+  config: AcpTransportConfig
+  cwd: string
+  identity: SessionIdentity
+  store: SessionStore
+  mcp: McpCatalog
+  spawnProcess?: SpawnAcpProcess
+  registry?: ChildRegistry
+  onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  permission: PermissionGateway
+  forms?: FormGateway
+}
+
+export interface AcpTurnInput {
+  key: AcpSessionKey
+  modelId: string
+  contents: GeminiContent[]
+  systemPrompt?: string
+  // True when the turn is non-interactive (e.g. `opencode run`), so elicitation
+  // is declined and agy falls back to the numbered text question.
+  headless?: boolean
+}
+
+export interface AcpTurnSink {
+  onUpdate(update: AcpUpdate): void
+}
+
+export interface AcpTurnOutcome {
+  sessionId: string
+  modelId: string
+  result?: AcpTurnResult
+}
+
+/**
+ * Turn execution for the ACP transport: session establishment, planning,
+ * prompt delivery, notice classification, and session-map commitment.
+ *
+ * The runtime owns the agy child connection (lazy spawn, idle timer, respawn
+ * on unexpected exit, slot admission) and the AcpSessionMap. The transport
+ * owns fetch parsing, header reading, the Gemini body parse, and SSE
+ * assembly; it calls `turn` per request and feeds updates to its
+ * `SseSynthesizer`.
+ *
+ * Idle accounting: after `ensureConnection` resolves a timer of `idleMs`
+ * arms. Any connection activity resets it via `beginActivity`/`endActivity`.
+ * Idle must not fire while a turn is active — `turn` keeps `activityCount`
+ * elevated for the duration of the prompt.
+ */
+export class AcpRuntime {
+  private readonly config: AcpTransportConfig
+  private readonly cwd: string
+  private readonly identity: SessionIdentity
+  private readonly store: SessionStore
+  // One serialisation queue per OpenCode session id. Turns for the same
+  // session never interleave; turns for different sessions stay concurrent.
+  private readonly sessionQueues = new Map<string, Promise<unknown>>()
+  // OpenCode session id per mapped session key, so identity-level
+  // invalidation can drop the persisted records as well as the in-memory map.
+  private readonly sessionOpenCodeIDs = new Map<string, string>()
+  // agy session id to OpenCode session id, filled when a session is created,
+  // loaded, or forked, used to route permission requests to the right session.
+  private readonly agyToOpenCodeSession = new Map<string, string>()
+  private readonly spawnProcess: SpawnAcpProcess | undefined
+  private readonly mcp: McpCatalog
+  private readonly permission: PermissionGateway
+  private readonly forms: FormGateway | undefined
+  private readonly permissionWaitMs: number
+  private readonly registry: ChildRegistry
+  private connection: AcpConnection | null = null
+  private slot: Slot | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private disposed = false
+  private activityCount = 0
+  // Headless turns, keyed by the agy session id of the in-flight turn. Set
+  // when `conn.prompt` starts and cleared when it ends, so a server request
+  // arriving mid-turn can consult it (elicitation and permission requests).
+  private readonly headlessByAgySession = new Map<string, boolean>()
+  private spawnPromise: Promise<AcpConnection> | null = null
+  private permissionTimer: ReturnType<typeof setTimeout> | null = null
+  // The MCP list resolved once per agy session (per connection). Reset when
+  // the child respawns so the new session re-resolves from the current catalog.
+  private mcpServersCache: AcpMcpServer[] | null = null
+  private flags = {
+    tosDisabled: false,
+    verificationRequired: false,
+  }
+  private readonly sessionMap = new AcpSessionMap()
+  private noticeMessage = ""
+  private noticeAppealUrl = ""
+  private connectionJustRespawned = false
+  private readonly systemPromptAppendCache = new Map<
+    AcpConnection,
+    { supported: boolean; shape: "session-new-param" | "prompt-param" | "unsupported" } | null
+  >()
+  private systemPromptDegraded = false
+  private isolatedDir: string | null = null
+  private readonly onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+
+  constructor(opts: AcpRuntimeOptions) {
+    this.config = opts.config
+    this.cwd = opts.cwd
+    this.identity = opts.identity
+    this.store = opts.store
+    this.spawnProcess = opts.spawnProcess
+    this.mcp = opts.mcp
+    this.permission = opts.permission
+    this.forms = opts.forms
+    this.permissionWaitMs = opts.config.permissionWaitMs ?? PERMISSION_WAIT_MS
+    this.registry = opts.registry ?? childRegistry
+    this.onDiagnostic = opts.onDiagnostic ?? (() => {})
+  }
+
+  ensureConnection(): Promise<AcpConnection> {
+    if (this.disposed) {
+      return Promise.reject(new Error("runtime disposed"))
+    }
+    if (this.connection !== null && this.connection.isAlive()) {
+      return Promise.resolve(this.connection)
+    }
+    if (this.spawnPromise !== null) {
+      return this.spawnPromise
+    }
+    this.spawnPromise = this.spawnConnection()
+    return this.spawnPromise
+  }
+
+  isAlive(): boolean {
+    return this.connection !== null && this.connection.isAlive()
+  }
+
+  markFlagged(flag: "tosDisabled" | "verificationRequired"): void {
+    this.flags[flag] = true
+  }
+
+  getFlags(): { tosDisabled: boolean; verificationRequired: boolean } {
+    return { ...this.flags }
+  }
+
+  /**
+   * Answer a server-to-client request (e.g. session/request_permission) from
+   * the agy child. Permission requests are routed through the configured
+   * permission gateway, keyed by the OpenCode session id mapped to the agy
+   * session id. Identity signals invalidate the session map so no stale agy
+   * session survives an account boundary.
+   */
+  private async handleServerRequest(req: AcpServerRequest): Promise<void> {
+    const conn = this.connection
+    if (!conn) return
+    if (req.method !== "session/request_permission" && req.method !== "elicitation/create") {
+      conn.failServerRequest(req.id, "method not found")
+      return
+    }
+    if (req.method === "elicitation/create") {
+      await this.handleElicitationRequest(req)
+      return
+    }
+    const params = req.params as {
+      sessionId?: string
+      agySessionID?: string
+      // agy nests the tool call under `toolCall`; some shapes pass the fields
+      // at the top level, so both are accepted.
+      toolCall?: { name?: string; title?: string; kind?: string; args?: Record<string, unknown> }
+      toolName?: string
+      toolTitle?: string
+      toolKind?: string
+      args?: Record<string, unknown>
+      options?: AcpPermissionOption[]
+    } | undefined
+    // The agy session id is carried by the request itself, so the permission
+    // request can be routed to the OpenCode session that owns the agy session.
+    const agySessionID =
+      typeof params?.sessionId === "string"
+        ? params.sessionId
+        : typeof params?.agySessionID === "string"
+          ? params.agySessionID
+          : undefined
+    // A permission request without an agy session id cannot be routed.
+    if (agySessionID === undefined) {
+      this.onDiagnostic("warn", "ACP: permission request without agy session id")
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    const openCodeSessionID = this.agyToOpenCodeSession.get(agySessionID)
+    // An unmapped agy session may not execute tools: answer cancelled.
+    if (openCodeSessionID === undefined) {
+      this.onDiagnostic("warn", "ACP: permission request for unknown agy session", { agySessionID })
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    const toolCall = params?.toolCall ?? {}
+    const request: AcpPermissionRequest = {
+      agySessionID,
+      openCodeSessionID,
+      toolName:
+        typeof toolCall.name === "string"
+          ? toolCall.name
+          : typeof params?.toolName === "string"
+            ? params.toolName
+            : "",
+      toolTitle:
+        typeof toolCall.title === "string"
+          ? toolCall.title
+          : typeof params?.toolTitle === "string"
+            ? params.toolTitle
+            : undefined,
+      toolKind:
+        typeof toolCall.kind === "string"
+          ? toolCall.kind
+          : typeof params?.toolKind === "string"
+            ? params.toolKind
+            : undefined,
+      args: toolCall.args ?? params?.args,
+      options: Array.isArray(params?.options) ? params.options : [],
+    }
+    let decision: AcpPermissionDecision
+    try {
+      decision = await this.waitForPermission(request)
+    } catch {
+      // A fault while waiting for the decision must never grant execution.
+      decision = "cancel"
+    }
+    if (decision === "cancel") {
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    const option = selectPermissionOption(request.options, decision)
+    // No selectable option for the decision means cancellation.
+    if (option === undefined) {
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    conn.respondPermissionSelected(req.id, option.optionId)
+  }
+
+  /**
+   * Wait for a permission decision while keeping the child's activity count
+   * elevated so the idle timer does not close the connection mid-flight. The
+   * wait is bounded by `PERMISSION_WAIT_MS`; a timed-out decision is answered
+   * `cancelled`.
+   */
+  private async waitForPermission(request: AcpPermissionRequest): Promise<AcpPermissionDecision> {
+    this.beginActivity()
+    try {
+      return await Promise.race([
+        this.permission.request(request),
+        new Promise<AcpPermissionDecision>((resolve) => {
+          this.permissionTimer = setTimeout(() => {
+            this.onDiagnostic("warn", "ACP: permission wait bound exceeded; answering cancelled", {
+              agySessionID: request.agySessionID,
+              toolName: request.toolName,
+              waitMs: this.permissionWaitMs,
+            })
+            resolve("cancel")
+          }, this.permissionWaitMs)
+        }),
+      ])
+    } finally {
+      this.endActivity()
+      this.clearPermissionTimer()
+    }
+  }
+
+  private clearPermissionTimer(): void {
+    if (this.permissionTimer !== null) {
+      clearTimeout(this.permissionTimer)
+      this.permissionTimer = null
+    }
+  }
+
+  /**
+   * Answer an `elicitation/create` server request from the agy child through
+   * the form gateway. Accept replies complete the question tool inside the
+   * same turn; a cancelled form answers `cancel` (tool skipped); any error
+   * (headless turn, denied permission, unsupported schema, timeout) answers a
+   * JSON-RPC error so agy falls back to the numbered text question.
+   */
+  private async handleElicitationRequest(req: AcpServerRequest): Promise<void> {
+    const conn = this.connection
+    if (!conn) return
+    if (!this.forms) {
+      this.onDiagnostic("warn", "ACP: elicitation request with no form gateway wired")
+      conn.failServerRequest(req.id, "elicitation is not available")
+      return
+    }
+    const params = req.params as {
+      sessionId?: string
+      agySessionID?: string
+      message?: string
+      requestedSchema?: unknown
+    } | undefined
+    const agySessionID =
+      typeof params?.sessionId === "string"
+        ? params.sessionId
+        : typeof params?.agySessionID === "string"
+          ? params.agySessionID
+          : undefined
+    if (agySessionID === undefined) {
+      this.onDiagnostic("warn", "ACP: elicitation request without agy session id")
+      conn.failServerRequest(req.id, "elicitation request without agy session id")
+      return
+    }
+    const openCodeSessionID = this.agyToOpenCodeSession.get(agySessionID)
+    if (openCodeSessionID === undefined) {
+      this.onDiagnostic("warn", "ACP: elicitation request for unknown agy session", { agySessionID })
+      conn.failServerRequest(req.id, "unknown agy session")
+      return
+    }
+    const headless = this.headlessByAgySession.get(agySessionID) === true
+    const request: AcpElicitationRequest = {
+      agySessionID,
+      message: typeof params?.message === "string" ? params.message : "",
+      requestedSchema:
+        params !== undefined &&
+        params.requestedSchema !== null &&
+        typeof params.requestedSchema === "object"
+          ? (params.requestedSchema as Record<string, unknown>)
+          : {},
+    }
+    let result: AcpElicitationResult
+    try {
+      result = await this.forms.request(request, { openCodeSessionID, headless })
+    } catch (error) {
+      this.onDiagnostic("warn", "ACP: form gateway failed", {
+        agySessionID,
+        openCodeSessionID,
+        error: String(error),
+      })
+      conn.failServerRequest(req.id, "elicitation failed")
+      return
+    }
+    if (result.action === "accept") {
+      conn.respondToServerRequest(req.id, { action: "accept", content: result.content })
+      return
+    }
+    if (result.action === "cancel") {
+      conn.respondToServerRequest(req.id, { action: "cancel" })
+      return
+    }
+    conn.failServerRequest(req.id, result.message)
+  }
+
+  /**
+   * Execute one turn: reject when the TOS or verification flags are set,
+   * establish or reuse an agy session, deliver the prompt, classify any
+   * account notices, commit the session map, persist the record, and return
+   * the session id. Turns for the same OpenCode session id are serialised
+   * through a per-session queue so they never interleave; turns for
+   * different sessions stay concurrent. The queue entry is released in a
+   * finally block so a failed turn never blocks later turns of the session.
+   */
+  async turn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnOutcome> {
+    const flags = this.getFlags()
+    if (flags.tosDisabled) {
+      throw new Error(`${this.noticeMessage}${this.noticeAppealUrl ? " " + this.noticeAppealUrl : ""}`.trim())
+    }
+    if (flags.verificationRequired) {
+      throw new Error(this.noticeMessage)
+    }
+
+    const queueKey = input.key.openCodeSessionID
+    let previous = this.sessionQueues.get(queueKey) ?? Promise.resolve()
+    const next = previous.then(() => this.runTurn(input, sink)).finally(() => {
+      if (this.sessionQueues.get(queueKey) === next) {
+        this.sessionQueues.delete(queueKey)
+      }
+    })
+    this.sessionQueues.set(queueKey, next)
+    return next
+  }
+
+  private async runTurn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnOutcome> {
+    const conn = await this.ensureConnection()
+    const wasRespawned = this.connectionJustRespawned
+    this.connectionJustRespawned = false
+
+    let systemPromptSupported = false
+    if (input.systemPrompt !== undefined && !this.systemPromptDegraded) {
+      const cached = this.systemPromptAppendCache.get(conn)
+      if (cached === null || cached === undefined) {
+        const validation = await validateSystemPromptAppend(conn)
+        this.systemPromptAppendCache.set(conn, validation)
+        systemPromptSupported = validation.supported
+        if (!validation.supported) {
+          console.warn(
+            "ACP: systemPrompt.append not supported by agy; degrading to no-append for this turn",
+          )
+        }
+      } else {
+        systemPromptSupported = cached.supported
+      }
+    }
+
+    const key = sessionKeyId(input.key)
+    if (isPrimaryKey(input.key)) {
+      this.sessionOpenCodeIDs.set(key, input.key.openCodeSessionID)
+    }
+
+    // Reasoning is stored in OpenCode and never replayed to agy: filter
+    // reasoning parts from the outgoing contents before planning the turn and
+    // before any fingerprint is computed (spec D7, 10).
+    const contents = filterReasoningParts(input.contents)
+
+    // Restore the persisted record for primary keys so the plan uses the
+    // stored fingerprints and agy session id instead of the in-memory map
+    // alone. A storage failure degrades to a warning and the in-memory state.
+    let persisted: AcpSessionRecord | undefined
+    if (isPrimaryKey(input.key)) {
+      try {
+        const record = await this.store.load(input.key.openCodeSessionID)
+        persisted = record
+        if (record) {
+          this.sessionMap.restore(key, record.agySessionID, record.modelID, record.fingerprints)
+        }
+      } catch (error) {
+        this.onDiagnostic("warn", "ACP: failed to load persisted session record", {
+          openCodeSessionID: input.key.openCodeSessionID,
+          error: String(error),
+        })
+      }
+    }
+
+    const plan = this.sessionMap.planTurn(key, contents)
+    // Resolve the MCP list once per agy session; every session establishment
+    // path in this turn reuses the same resolved list.
+    const mcpServers = await this.resolvedMcpServers()
+
+    let sessionId: string
+    let newDeltaModelId = ""
+    let promptBlocks = plan.promptBlocks
+    let committed = false
+    try {
+      if (plan.kind === "forkAndContinue") {
+        const forked = await conn.forkSession(plan.forkFrom, this.cwd, mcpServers)
+        sessionId = forked.sessionId
+        await conn.setModel(sessionId, input.modelId, forked.models.availableModels)
+        this.sessionMap.commitFresh(
+          key,
+          forked.sessionId,
+          forked.models.currentModelId,
+          contents,
+        )
+      } else if (plan.kind === "replayFresh") {
+        const info = await this.establishFreshSession(
+          conn,
+          this.cwd,
+          input.systemPrompt,
+          systemPromptSupported,
+          mcpServers,
+        )
+        sessionId = info.sessionId
+        await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+        if (plan.prefixBlocks.length > 0) {
+          let replayNotice: string | null = null
+          await conn.prompt(info.sessionId, plan.prefixBlocks, (update) => {
+            // replay prefix: consume updates without emitting to the client,
+            // but still classify account notices (spec 6.3)
+            if (replayNotice !== null) return
+            const noticeText = noticeTextFromUpdate(update)
+            if (noticeText === undefined) return
+            const notice = classifyNoticeText(noticeText)
+            if (notice.kind !== "none" && notice.kind !== "security_warning") {
+              replayNotice =
+                notice.kind === "tos_disabled" && notice.appealUrl
+                  ? `${notice.message} ${notice.appealUrl}`
+                  : notice.message
+            }
+          })
+          if (replayNotice !== null) {
+            throw new Error(replayNotice)
+          }
+        }
+        this.sessionMap.commitFresh(key, info.sessionId, info.models.currentModelId, contents)
+      } else {
+        const mapped = this.sessionMap.get(key)
+        if (mapped && !wasRespawned) {
+          sessionId = mapped.agySessionId
+        } else if (mapped && wasRespawned) {
+          // Rebuild the MCP list from the recorded server names against the
+          // current catalog so a reload never re-sends stale definitions.
+          const loadServers = await this.rebuiltMcpServers(persisted)
+          try {
+            const info = await conn.loadSession(
+              mapped.agySessionId,
+              this.cwd,
+              // Replayed in-band notices (e.g. TOS text) must be classified,
+              // not skipped — a non-none/non-security_warning notice throws
+              // into the same enrichTurnFailure path (spec 6.3, section 8).
+              (update) => {
+                const noticeText = noticeTextFromUpdate(update)
+                if (noticeText === undefined) return
+                const notice = classifyNoticeText(noticeText)
+                if (notice.kind === "none" || notice.kind === "security_warning") return
+                throw new Error(
+                  notice.kind === "tos_disabled" && notice.appealUrl
+                    ? `${notice.message} ${notice.appealUrl}`
+                    : notice.message,
+                )
+              },
+              loadServers,
+            )
+            sessionId = info.sessionId
+            await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+          } catch (err) {
+            // An identity-level notice (tos, verification, auth) carried by
+            // session/load is surfaced to the caller via enrichTurnFailure;
+            // anything else is a transient load failure: remove the persisted
+            // record, establish a fresh session, and replay the visible
+            // transcript through the existing replay path (spec 7.4).
+            if (classifyNoticeText(String(err)).kind !== "none") {
+              throw this.enrichTurnFailure(err)
+            }
+            await this.store.remove(input.key.openCodeSessionID).catch((removeError) => {
+              this.onDiagnostic(
+                "warn",
+                "ACP: failed to remove persisted session record after load failure",
+                { openCodeSessionID: input.key.openCodeSessionID, error: String(removeError) },
+              )
+            })
+            const info = await this.establishFreshSession(
+              conn,
+              this.cwd,
+              input.systemPrompt,
+              systemPromptSupported,
+              mcpServers,
+            )
+            sessionId = info.sessionId
+            await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+            newDeltaModelId = info.models.currentModelId
+            if (contents.length > 0) {
+              let replayNotice: string | null = null
+              await conn.prompt(
+                sessionId,
+                geminiPartsToAcpBlocks(contents.slice(0, -1).flatMap((content) => content.parts)),
+                (update) => {
+                  if (replayNotice !== null) return
+                  const noticeText = noticeTextFromUpdate(update)
+                  if (noticeText === undefined) return
+                  const notice = classifyNoticeText(noticeText)
+                  if (notice.kind === "none" || notice.kind === "security_warning") return
+                  replayNotice =
+                    notice.kind === "tos_disabled" && notice.appealUrl
+                      ? `${notice.message} ${notice.appealUrl}`
+                      : notice.message
+                },
+              )
+              if (replayNotice !== null) {
+                throw new Error(replayNotice)
+              }
+            }
+            const last = contents[contents.length - 1]
+            promptBlocks = last ? geminiPartsToAcpBlocks(last.parts) : []
+            this.sessionMap.commitFresh(key, sessionId, info.models.currentModelId, contents)
+            committed = true
+          }
+        } else {
+          const info = await this.establishFreshSession(
+            conn,
+            this.cwd,
+            input.systemPrompt,
+            systemPromptSupported,
+            mcpServers,
+          )
+          sessionId = info.sessionId
+          await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+          newDeltaModelId = info.models.currentModelId
+        }
+      }
+    } catch (err) {
+      throw this.enrichTurnFailure(err)
+    }
+    // Record the agy session -> OpenCode session mapping so permission requests
+    // for this agy session are routed to the right OpenCode session.
+    this.agyToOpenCodeSession.set(sessionId, input.key.openCodeSessionID)
+
+    if (isPrimaryKey(input.key)) {
+      this.onDiagnostic("debug", "ACP session established", {
+        agySessionID: sessionId,
+        openCodeSessionID: input.key.openCodeSessionID,
+      })
+    }
+
+    this.beginActivity()
+    this.headlessByAgySession.set(sessionId, input.headless === true)
+    let failure: Error | null = null
+    let result: AcpTurnResult | undefined
+    try {
+      result = await conn.prompt(sessionId, promptBlocks, (update) => {
+        if (failure !== null) return
+        const noticeText = noticeTextFromUpdate(update)
+        if (noticeText !== undefined) {
+          const notice = classifyNoticeText(noticeText)
+          if (notice.kind !== "none" && notice.kind !== "security_warning") {
+            // tos_disabled -> tosDisabled + invalidateAll; auth_failure ->
+            // invalidateAll WITHOUT any flag; verification_required ->
+            // verificationRequired only.
+            if (notice.kind === "tos_disabled") {
+              this.markFlagged("tosDisabled")
+              this.noticeMessage = notice.message
+              this.noticeAppealUrl = notice.appealUrl ?? ""
+              this.invalidateAllSessions()
+            } else if (notice.kind === "verification_required") {
+              this.markFlagged("verificationRequired")
+              this.noticeMessage = notice.message
+            } else if (notice.kind === "auth_failure") {
+              this.invalidateAllSessions()
+            }
+            const msg =
+              notice.kind === "tos_disabled" && notice.appealUrl
+                ? `${notice.message} ${notice.appealUrl}`
+                : notice.message
+            failure = new Error(msg)
+            return
+          }
+        }
+        sink.onUpdate(update)
+      })
+    } catch (err) {
+      throw this.enrichTurnFailure(err)
+    } finally {
+      this.headlessByAgySession.delete(sessionId)
+      this.endActivity()
+    }
+    if (failure !== null) throw failure
+
+    if (plan.kind === "delta" && !committed) {
+      const mapped = this.sessionMap.get(key)
+      if (mapped) {
+        const sentCount = (plan as { sentCount: number }).sentCount
+        this.sessionMap.commitDelta(key, mapped, contents.slice(sentCount))
+      } else {
+        this.sessionMap.commitFresh(key, sessionId, newDeltaModelId, contents)
+      }
+    }
+
+    // Persist the record after every successful primary turn. A storage
+    // failure degrades to a warning and keeps the in-memory state.
+    if (isPrimaryKey(input.key)) {
+      const mapped = this.sessionMap.get(key)
+      if (mapped) {
+        const record: AcpSessionRecord = {
+          v: 1,
+          openCodeSessionID: input.key.openCodeSessionID,
+          agySessionID: mapped.agySessionId,
+          modelID: mapped.modelId,
+          fingerprints: [...mapped.fingerprints],
+          // Only server names and the signature are persisted: environment
+          // values, headers, and URLs never reach plugin storage.
+          mcpServers: mcpServers.map((server) => server.name),
+          mcpSignature: mcpSignature(mcpServers),
+          updatedAt: new Date().toISOString(),
+        }
+        try {
+          await this.store.save(record)
+        } catch (error) {
+          this.onDiagnostic("warn", "ACP: failed to persist session record", {
+            openCodeSessionID: input.key.openCodeSessionID,
+            error: String(error),
+          })
+        }
+      }
+    }
+
+    return { sessionId, modelId: input.modelId, result }
+  }
+
+  forgetSession(openCodeSessionID: string): void {
+    this.sessionMap.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
+    this.sessionOpenCodeIDs.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
+    void this.forms?.cancelAll(openCodeSessionID).catch((error) => {
+      this.onDiagnostic("warn", "ACP: failed to cancel pending forms", {
+        openCodeSessionID,
+        error: String(error),
+      })
+    })
+    void this.store.remove(openCodeSessionID).catch((error) => {
+      this.onDiagnostic("warn", "ACP: failed to remove persisted session record", {
+        openCodeSessionID,
+        error: String(error),
+      })
+    })
+  }
+
+  /**
+   * Invalidate every mapped session: identity-level notices (tos_disabled,
+   * auth_failure) mean no stale agy session may survive an account boundary,
+   * so the in-memory map and every persisted record are dropped. Record
+   * removal failures log a warning and are otherwise ignored.
+   */
+  private invalidateAllSessions(): void {
+    this.sessionMap.invalidateAll()
+    for (const openCodeSessionID of this.sessionOpenCodeIDs.values()) {
+      void this.store.remove(openCodeSessionID).catch((error) => {
+        this.onDiagnostic("warn", "ACP: failed to remove persisted session record after invalidation", {
+          openCodeSessionID,
+          error: String(error),
+        })
+      })
+    }
+    this.sessionOpenCodeIDs.clear()
+  }
+
+  /**
+   * Resolve the MCP server list once per agy session (per connection). The
+   * result is cached until the child respawns. A catalog failure must not
+   * fail the turn: a warning is logged and an empty list is used, so the turn
+   * proceeds without MCP servers.
+   */
+  private async resolvedMcpServers(): Promise<AcpMcpServer[]> {
+    if (this.mcpServersCache !== null) return this.mcpServersCache
+    const start = Date.now()
+    let servers: AcpMcpServer[]
+    try {
+      servers = await this.mcp.list()
+    } catch (error) {
+      const elapsed = Date.now() - start
+      this.onDiagnostic("warn", "ACP: failed to resolve MCP servers from the catalog", {
+        source: "catalog",
+        error: String(error),
+        elapsedMs: elapsed,
+      })
+      servers = []
+    }
+    this.mcpServersCache = servers
+    return servers
+  }
+
+  /**
+   * Rebuild the MCP list for `session/load` from the recorded server names
+   * against the current catalog. Logs a warning for a recorded name that no
+   * longer exists and when the rebuilt signature differs from the recorded
+   * one. Environment values, headers and URLs are never logged.
+   */
+  private async rebuiltMcpServers(record: AcpSessionRecord | undefined): Promise<AcpMcpServer[]> {
+    const all = await this.resolvedMcpServers()
+    const names = record?.mcpServers ?? []
+    const servers = all.filter((server) => names.includes(server.name))
+    for (const name of names) {
+      if (!servers.some((server) => server.name === name)) {
+        this.onDiagnostic(
+          "warn",
+          `ACP: recorded MCP server "${name}" is no longer in the catalog; omitting it`,
+        )
+      }
+    }
+    if (record && mcpSignature(servers) !== record.mcpSignature) {
+      this.onDiagnostic("warn", "ACP: rebuilt MCP server list differs from the persisted signature")
+    }
+    return servers
+  }
+
+  /**
+   * Call this for the duration of an active operation so the idle timer does
+   * not fire mid-flight. Every begin must be matched by an end. Idle only
+   * fires once activityCount returns to 0.
+   */
+  beginActivity(): void {
+    this.activityCount += 1
+    this.armIdleTimer()
+  }
+
+  endActivity(): void {
+    if (this.activityCount > 0) {
+      this.activityCount -= 1
+    }
+    if (this.activityCount === 0) {
+      this.armIdleTimer()
+    }
+  }
+
+  async close(): Promise<void> {
+    this.removeIsolatedDir()
+    if (this.connection !== null) {
+      try {
+        await this.connection.close()
+        this.onDiagnostic("debug", "ACP child closed")
+      } catch (error) {
+        this.onDiagnostic("warn", "ACP child close failed", {
+          error: String(error),
+        })
+      }
+      this.connection = null
+    }
+    this.releaseSlot()
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.clearIdleTimer()
+    this.clearPermissionTimer()
+    this.spawnPromise = null
+    if (this.forms) {
+      for (const openCodeSessionID of this.sessionOpenCodeIDs.values()) {
+        await this.forms.cancelAll(openCodeSessionID).catch((error) => {
+          this.onDiagnostic("warn", "ACP: failed to cancel pending forms on dispose", {
+            openCodeSessionID,
+            error: String(error),
+          })
+        })
+      }
+    }
+    this.removeIsolatedDir()
+    if (this.connection !== null) {
+      try {
+        await this.connection.close()
+        this.onDiagnostic("debug", "ACP child closed")
+      } catch (error) {
+        this.onDiagnostic("warn", "ACP child close failed", {
+          error: String(error),
+        })
+      }
+      this.connection = null
+    }
+    this.releaseSlot()
+  }
+
+  private armIdleTimer(): void {
+    this.clearIdleTimer()
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      this.onIdle()
+    }, this.config.idleMs)
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  private onIdle(): void {
+    if (this.activityCount > 0) {
+      this.armIdleTimer()
+      return
+    }
+    this.clearIdleTimer()
+    if (this.connection !== null) {
+      void this.close()
+    }
+  }
+
+  private removeIsolatedDir(): void {
+    if (this.isolatedDir === null) return
+    const dir = this.isolatedDir
+    this.isolatedDir = null
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // ignore a missing directory
+    }
+  }
+
+  private fsExistsDir(path: string): boolean {
+    try {
+      return statSync(path).isDirectory()
+    } catch {
+      return false
+    }
+  }
+
+  /** Release the slot held by this connection, exactly once, idempotently. */
+  private releaseSlot(): void {
+    if (this.slot !== null) {
+      this.slot.release()
+      this.slot = null
+    }
+  }
+
+  private async spawnConnection(): Promise<AcpConnection> {
+    // Acquire a child slot before spawning; it is released on every exit path
+    // (spawn failure, dispose, idle close, unexpected child exit) so the
+    // queue can never deadlock.
+    const slot = await this.registry.acquire()
+    if (this.disposed) {
+      slot.release()
+      throw new Error("runtime disposed")
+    }
+    this.slot = slot
+    try {
+      let geminiDir: string | undefined
+      switch (this.config.mcpScope) {
+        case "managed":
+          geminiDir = managedGeminiDir()
+          // The managed directory is persistent: it is created on spawn and is
+          // never deleted on dispose or idle close, so agy conversation state
+          // and the mirrored MCP registry survive across sessions.
+          mkdirSync(geminiDir, { recursive: true })
+          this.onDiagnostic("debug", `ACP managed gemini dir: ${geminiDir}`)
+          break
+        case "inherit":
+          geminiDir = undefined
+          break
+        case "custom":
+          if (!this.fsExistsDir(this.config.geminiDir)) {
+            throw new Error(
+              `acp_gemini_dir does not exist or is not a directory: "${this.config.geminiDir}"`,
+            )
+          }
+          geminiDir = this.config.geminiDir
+          this.onDiagnostic("debug", `ACP gemini dir: ${this.config.geminiDir}`)
+          break
+        case "isolated":
+          geminiDir = mkdtempSync(join(tmpdir(), "agy-acp-gemini-"))
+          this.isolatedDir = geminiDir
+          break
+      }
+      const opts: AcpConnectionOptions = {
+        command: this.config.agyPath,
+        minVersion: this.config.minVersion,
+        cwd: this.cwd,
+        sandbox: this.config.sandbox,
+        autoApprove: this.config.autoApprove,
+        geminiDir,
+        disableTelemetry: this.config.disableTelemetry,
+        onDiagnostic: this.onDiagnostic,
+        spawnProcess: this.spawnProcess,
+        onServerRequest: (req) => void this.handleServerRequest(req),
+      }
+      const connection = await AcpConnection.spawn(opts)
+      this.spawnPromise = null
+      if (this.disposed) {
+        void connection.close()
+        this.removeIsolatedDir()
+        this.releaseSlot()
+        this.connection = null
+        throw new Error("runtime disposed")
+      }
+      this.connection = connection
+      this.connectionJustRespawned = true
+      this.mcpServersCache = null
+      this.activityCount = 0
+      this.armIdleTimer()
+      connection.process.exited().then(() => {
+        this.removeIsolatedDir()
+        this.releaseSlot()
+        this.connection = null
+      })
+      return connection
+    } catch (err) {
+      this.spawnPromise = null
+      this.removeIsolatedDir()
+      this.releaseSlot()
+      throw err
+    }
+  }
+
+  /**
+   * Classify a turn-step failure (session establishment or prompt rejection)
+   * through the dialect, apply the account-state contract (spec 6.3), and
+   * return the error to rethrow. Identity signals invalidate the session map
+   * so no stale agy session survives an account boundary; tos/verification
+   * kinds persist their flags. No retry.
+   */
+  private enrichTurnFailure(err: unknown): Error {
+    const message = err instanceof Error ? err.message : String(err)
+    const notice = classifyNoticeText(message)
+    if (notice.kind === "tos_disabled") {
+      this.markFlagged("tosDisabled")
+      this.invalidateAllSessions()
+    } else if (notice.kind === "verification_required") {
+      this.markFlagged("verificationRequired")
+    } else if (notice.kind === "auth_failure") {
+      this.invalidateAllSessions()
+    }
+    const appeal = notice.kind === "tos_disabled" && notice.appealUrl ? ` ${notice.appealUrl}` : ""
+    return new Error(`${message}${appeal}`)
+  }
+
+  /**
+   * Establish a fresh agy session, attaching the OpenCode system prompt via
+   * `session/new` params `_meta: { antigravity: { systemPrompt: { append:
+   * <text>} } }` when the probe says supported (spec D7, section 8). A
+   * rejection of that session/new degrades ONCE to a plain session/new
+   * without append plus a one-time warning; subsequent sessions skip the
+   * attach.
+   */
+  private async establishFreshSession(
+    conn: AcpConnection,
+    cwd: string,
+    systemPrompt: string | undefined,
+    systemPromptSupported: boolean,
+    mcpServers: AcpMcpServer[],
+  ): Promise<AcpSessionInfo> {
+    const meta =
+      systemPromptSupported && systemPrompt !== undefined && !this.systemPromptDegraded
+        ? { antigravity: { systemPrompt: { append: systemPrompt } } }
+        : undefined
+    try {
+      return await conn.newSession(cwd, meta, mcpServers)
+    } catch (err) {
+      if (meta !== undefined && !this.systemPromptDegraded) {
+        this.systemPromptDegraded = true
+        console.warn(
+          "ACP: systemPrompt.append rejected by agy; degrading to no-append for this conversation",
+        )
+        return await conn.newSession(cwd, undefined, mcpServers)
+      }
+      throw err
+    }
+  }
+}
+
+/**
+ * The initialize capability `_meta.antigravity.systemPrompt.append` is the
+ * only non-polluting signal agy gives for append support (probe-verified on
+ * 1.5.29: initialize advertises it under agentCapabilities._meta). The exact
+ * attachment point stays a live-probe open item; "session-new-param" is the
+ * assumed shape. A billed prompt-based probe is deliberately avoided.
+ */
+export async function validateSystemPromptAppend(
+  conn: { initialize: AcpInitializeInfo },
+): Promise<{ supported: boolean; shape: "session-new-param" | "prompt-param" | "unsupported" }> {
+  const caps = conn.initialize.agentCapabilities as {
+    _meta?: { antigravity?: { systemPrompt?: { append?: unknown } } }
+  }
+  const supported = caps._meta?.antigravity?.systemPrompt?.append === true
+  return { supported, shape: supported ? "session-new-param" : "unsupported" }
+}
+
