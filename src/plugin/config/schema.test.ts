@@ -327,6 +327,18 @@ describe("acp_thought_level config", () => {
   })
 })
 
+describe("acp_tool_narration config", () => {
+  it("defaults acp_tool_narration to summary", () => {
+    const parsed = AntigravityConfigSchema.parse({})
+    expect(parsed.acp_tool_narration).toBe("summary")
+    expect(DEFAULT_CONFIG).toHaveProperty("acp_tool_narration", "summary")
+  })
+
+  it("rejects an unknown acp_tool_narration value", () => {
+    expect(() => AntigravityConfigSchema.parse({ acp_tool_narration: "verbose" })).toThrow()
+  })
+})
+
 describe("managedGeminiDir", () => {
   it("resolves XDG_DATA_HOME/opencode/antigravity-acp/gemini", () => {
     const expected = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "opencode", "antigravity-acp", "gemini")

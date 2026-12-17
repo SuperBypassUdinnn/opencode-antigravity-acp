@@ -498,6 +498,7 @@ Tool execution is opt-in and risky: `acp_auto_approve: true` spawns `agy acp` wi
 | `acp_mcp_exclude` | string[] | `[]` | MCP server names to exclude; exclude always wins over include. Config file only, no environment variable override. |
 | `acp_gemini_dir` | string | `""` | Gemini root used when `acp_mcp_scope` is `custom`; the directory must exist. Config file only, no environment variable override. |
 | `acp_max_concurrent_children` | integer >= 1 | `4` | Maximum concurrent `agy acp` child processes across all host locations in this OpenCode process. Requests beyond the cap wait FIFO and are never failed fast. The cap is process-global (module-global `ChildRegistry`), shared by every location that loads the plugin. Config file only, no environment variable override. |
+| `acp_tool_narration` | `"summary" | "full" | "off"` | `"summary"` | Tool narration mode of the ACP transport: `summary` (default) emits one `[tool]` line per tool call, `full` restores the previous per-status-change narration, and `off` disables tool narration entirely. Config file only, no environment variable override. |
 
 ### ACP child Gemini scope (`acp_mcp_scope`, `acp_gemini_dir`)
 

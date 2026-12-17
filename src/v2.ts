@@ -473,6 +473,7 @@ export const AntigravityV2Plugin = Plugin.define({
       disableTelemetry: true,
       maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
       thoughtLevel: acpConfig.acp_thought_level,
+      toolNarration: acpConfig.acp_tool_narration,
       onDiagnostic,
     }
     const acpRuntime = new AcpRuntime({

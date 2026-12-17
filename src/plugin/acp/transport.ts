@@ -36,6 +36,7 @@ import { AcpRuntime } from "./runtime"
 import type { ChildRegistry } from "./child-registry"
 import type { AcpConnection, SpawnAcpProcess } from "./connection"
 import { SseSynthesizer } from "./synthesizer"
+import type { AcpToolNarrationMode } from "./dialect"
 import type { GeminiContent } from "./session-map"
 import { createOpencodeSessionIdentity, requestKindFromHeader } from "./host/opencode-session-identity"
 import type {
@@ -95,6 +96,7 @@ export interface AcpTransportConfig {
   geminiDir: string
   disableTelemetry: boolean
   maxConcurrentChildren: number
+  toolNarration?: AcpToolNarrationMode
   // Bound for waiting on a permission decision. Defaults to PERMISSION_WAIT_MS
   // in the runtime when not set.
   permissionWaitMs?: number
@@ -114,6 +116,7 @@ export class AcpTransport {
   private readonly runtime: AcpRuntime
   private readonly identity: SessionIdentity
   private readonly store: SessionStore
+  private readonly config: AcpTransportConfig
 
   constructor(opts: {
     config: AcpTransportConfig
@@ -127,6 +130,7 @@ export class AcpTransport {
     forms?: FormGateway
     thoughtLevel?: "low" | "medium" | "high" | "xhigh"
   }) {
+    this.config = opts.config
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
     this.store = opts.store ?? createMemorySessionStore()
     this.runtime =
@@ -225,7 +229,7 @@ export class AcpTransport {
     // turns never elicit a form: agy falls back to the numbered text question.
     const headless = headers.get("x-opencode-client") === null
 
-    const synthesizer = new SseSynthesizer({ modelId })
+    const synthesizer = new SseSynthesizer({ modelId, toolNarration: this.config.toolNarration ?? "summary" })
     synthesizer.start()
 
     const handle = await this.runtime.startTurn(
