@@ -57,12 +57,54 @@ export function classifyNoticeText(text: string): AcpNotice {
   return { kind: "none", message: text }
 }
 
-export function formatToolNarration(call: { title?: string; status?: string }): string {
-  const parts = [`[tool]`, call.title ?? ""]
+export type AcpToolNarrationMode = "summary" | "full" | "off"
+
+export const TOOL_NARRATION_LABEL_LIMIT = 60
+
+export function toolNarrationLabel(call: { title?: string; toolSummary?: string }): string {
+  const label = (call.toolSummary ?? "").trim() || (call.title ?? "").trim()
+  if (label.length > TOOL_NARRATION_LABEL_LIMIT) {
+    return label.slice(0, TOOL_NARRATION_LABEL_LIMIT - 3) + "..."
+  }
+  return label
+}
+
+export function toolFailureStatus(status: string | undefined): boolean {
+  if (!status) return false
+  const lowered = status.toLowerCase()
+  return (
+    lowered === "failed" ||
+    lowered === "error" ||
+    lowered === "cancelled" ||
+    lowered === "canceled"
+  )
+}
+
+export function formatToolNarration(
+  call: { title?: string; status?: string; toolSummary?: string },
+  mode: AcpToolNarrationMode,
+): string | undefined {
+  if (mode === "off") return undefined
+  if (mode === "full") {
+    const parts = [`[tool]`, call.title ?? ""]
+    if (call.status) {
+      parts.push(call.status)
+    }
+    return parts.join(" ").trimEnd()
+  }
+  return `[tool] ${toolNarrationLabel(call)}`
+}
+
+export function formatToolFailure(call: {
+  title?: string
+  status?: string
+  toolSummary?: string
+}): string {
+  const parts = [`[tool]`, toolNarrationLabel(call)]
   if (call.status) {
     parts.push(call.status)
   }
-  return parts.join(" ").trimEnd()
+  return parts.join(" ")
 }
 
 export function isAccountIdentitySignal(notice: AcpNotice): boolean {

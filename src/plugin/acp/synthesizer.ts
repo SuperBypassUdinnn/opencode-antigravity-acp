@@ -143,7 +143,10 @@ export class SseSynthesizer {
         }
         this.lastTitle = titleStr
         this.lastStatus = statusStr
-        this.enqueueTextDelta(formatToolNarration({ title: titleStr, status: statusStr }))
+        const narration = formatToolNarration({ title: titleStr, status: statusStr }, "full")
+        if (narration) {
+          this.enqueueTextDelta(narration)
+        }
         return
       }
       case "usage_update": {
