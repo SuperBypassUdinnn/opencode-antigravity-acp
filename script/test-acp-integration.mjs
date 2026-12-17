@@ -174,7 +174,20 @@ function stepFinishEvents(events) {
 }
 
 function toolNarration(events) {
-  return events.filter((event) => event.type === "text" && typeof event.part?.text === "string" && /\[tool\]/.test(event.part.text))
+  // OpenCode merges consecutive narration text parts into a single part, so
+  // counting parts would under-count. Split on every `[tool]` boundary to
+  // recover each individual narration occurrence.
+  const occurrences = []
+  for (const event of events) {
+    if (event.type === "text" && typeof event.part?.text === "string") {
+      for (const part of event.part.text.split(/(?=\[tool\])/)) {
+        if (part.startsWith("[tool]")) {
+          occurrences.push({ text: part.split("\n")[0], part: event.part })
+        }
+      }
+    }
+  }
+  return occurrences
 }
 
 function recordFinding(name, status, detail, evidence) {
@@ -248,7 +261,7 @@ async function startServer(extraConfig, reuseDir = false) {
     const tail = readServeLog().slice(-2000)
     throw new Error(`opencode serve did not answer on ${serverUrl}\n${tail}`)
   }
-  serverPassword = readServerPassword()
+  serverPassword = readServerPassword() ?? process.env.OPENCODE_SERVER_PASSWORD ?? null
   if (!serverPassword) throw new Error("could not read server password from serve log")
   console.log(`[serve] ${serverUrl} ready`)
 }
@@ -383,7 +396,7 @@ async function scenarioPermissionAllow() {
     const turn = await runTurn(sessionID, `Run exactly this command and show its output: echo ${marker}. Do not add anything else.`)
     const narration = toolNarration(turn.events)
     const exactlyOne = narration.length === 1
-    const noFailureWord = narration.every((event) => !/(failed|error|cancelled)/i.test(event.part.text))
+    const noFailureWord = narration.every((event) => !/(failed|error|cancelled)/i.test(event.text))
     const outputReached = turn.output.includes(marker)
     if (!exactlyOne || !noFailureWord || !outputReached) {
       return recordFinding(name, "FAIL", `allowed bash did not meet the narration contract: narrationLines=${narration.length}, noFailureWord=${noFailureWord}, outputReached=${outputReached}, tail=${turn.output.slice(-500)}`)
@@ -403,7 +416,7 @@ async function scenarioNarrationSummary() {
     const turn = await runTurn(sessionID, `Run exactly this command and show its output: echo ${marker}. Do not add anything else.`)
     const narration = toolNarration(turn.events)
     const exactlyOne = narration.length === 1
-    const label = exactlyOne ? String(narration[0].part.text).slice("[tool] ".length) : ""
+    const label = exactlyOne ? narration[0].text.slice("[tool] ".length) : ""
     const labelShort = label.length <= 60
     const outputReached = turn.output.includes(marker)
     if (!exactlyOne || !labelShort || !outputReached) {
@@ -443,7 +456,7 @@ async function scenarioNarrationFull() {
     const turn = await runTurn(sessionID, `Run exactly this command and show its output: echo ${marker}. Do not add anything else.`)
     const narration = toolNarration(turn.events)
     const multipleLines = narration.length >= 2
-    const carryStatusWord = narration.length > 0 && narration.every((event) => statusWord.test(event.part.text))
+    const carryStatusWord = narration.length > 0 && narration.every((event) => statusWord.test(event.text))
     const outputReached = turn.output.includes(marker)
     if (!multipleLines || !carryStatusWord || !outputReached) {
       return recordFinding(name, "FAIL", `full narration contract not met: narrationLines=${narration.length}, carryStatusWord=${carryStatusWord}, outputReached=${outputReached}, tail=${turn.output.slice(-500)}`)
@@ -723,13 +736,16 @@ async function scenarioMcp(include) {
     const turn = await runTurn(sessionID, "Use the echo-mcp MCP tool echo to echo exactly acp-mcp-ok. Report the result text and nothing else.")
     const echoed = turn.output.includes("acp-mcp-ok")
     const narration = toolNarration(turn.events)
-    const exactlyOne = narration.length === 1
-    const noFailureWord = narration.every((event) => !/(failed|error|cancelled)/i.test(event.part.text))
+    const hasNarration = narration.length >= 1
+    const noFailureWord = narration.every((event) => !/(failed|error|cancelled)/i.test(event.text))
     if (include) {
-      if (!echoed || !exactlyOne || !noFailureWord) {
+      // agy may narrate more than one tool call (for example reading the MCP
+      // server file before calling echo), so require at least one narration
+      // line rather than exactly one.
+      if (!echoed || !hasNarration || !noFailureWord) {
         return recordFinding(name, "FAIL", `echo MCP tool did not meet the narration contract: echoed=${echoed}, narrationLines=${narration.length}, noFailureWord=${noFailureWord}, tail=${turn.output.slice(-500)}`)
       }
-      return recordFinding(name, "PASS", `echo-mcp tool completed through call_mcp_tool with exactly one narration line and its result reached the transcript`)
+      return recordFinding(name, "PASS", `echo-mcp tool completed through call_mcp_tool with tool narration and its result reached the transcript`)
     }
     if (echoed || narration.length > 0) {
       return recordFinding(name, "FAIL", `excluded echo-mcp was still reachable: echoed=${echoed}, narrationLines=${narration.length}`)
