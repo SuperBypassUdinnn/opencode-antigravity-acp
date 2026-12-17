@@ -21,6 +21,7 @@
   - The label is agy's `rawInput.toolSummary` when it is a non-empty string, otherwise the tool title.
   - Failure statuses are `failed`, `error`, `cancelled` and `canceled`, compared case-insensitively.
 - The configuration key is `acp_tool_narration` with the values `summary`, `full` and `off`. The default is `summary`.
+- The tool-call identity is read from the ACP `toolCallId` field, which is the field agy sends on the wire (the live probe reads `u.toolCallId` and prints values such as `call_1356091057675505452`). `id` is accepted as a fallback for agents that use that name.
 - `full` mode keeps the previous narration byte-for-byte (`[tool] <title> <status>` per status change, deduplicated by the consecutive title and status pair), so a user who opts in sees no behaviour change.
 - `off` mode emits no tool narration at all.
 - The ACP permission answer must keep the schema shape `{ "outcome": { "outcome": "selected", "optionId": "<id>" } }`; cancellation uses `{ "outcome": { "outcome": "cancelled" } }`.
@@ -116,6 +117,7 @@ Expected: PASS.
 
 **Files:**
 - Modify: `src/plugin/acp/synthesizer.ts`
+- Modify: `src/plugin/acp/testing/fake-agy.ts`
 - Test: `src/plugin/acp/synthesizer.test.ts`
 
 **Interfaces:**
@@ -134,6 +136,7 @@ Add to `src/plugin/acp/synthesizer.test.ts`:
 
 - a test named "emits one narration line for a tool call with several status changes" that feeds the synthesizer a `tool_call` and two `tool_call_update` notifications that carry the same `id` and different statuses, then asserts that the synthesised text contains exactly one `[tool]` line;
 - a test named "keeps one narration line per distinct tool call id" that feeds two tool calls with different ids and the same title, then asserts two narration lines;
+- a test named "reads the tool call id from the ACP toolCallId field" that feeds two tool calls that carry `toolCallId` (the field agy sends on the wire) with different values and the same title, then asserts two narration lines;
 - a test named "reports a failure that arrives after the first status" that feeds a `tool_call` and then a `tool_call_update` with status `failed` for the same id, then asserts that the second narration line names the failure;
 - a test named "emits no narration in off mode" that constructs the synthesizer with `toolNarration: "off"`, feeds a tool call, and asserts that no `[tool]` text was produced;
 - a test named "keeps the per-status narration in full mode" that constructs the synthesizer with `toolNarration: "full"`, feeds a tool call and a status change, and asserts that both `[tool] echo hi execute` and `[tool] echo hi completed` are present;
@@ -149,11 +152,15 @@ Expected: FAIL with the repeated narration lines and the unknown constructor opt
 
 - [ ] **Step 3: Implement the per-tool-call narration**
 
+In `src/plugin/acp/testing/fake-agy.ts`:
+
+- send the tool-call id under the ACP field name `toolCallId` (the field the live agy probe observed), so the test double matches the wire protocol it documents itself as mirroring.
+
 In `src/plugin/acp/synthesizer.ts`:
 
 - accept `toolNarration?: AcpToolNarrationMode` in the constructor options, default it to `"summary"`, and store it;
 - reset the narration state in `start()`, including the set of seen tool calls and the set of tool calls whose failure was already reported;
-- in the `tool_call` and `tool_call_update` branch of `onUpdate`, read the tool-call `id`, the `title`, the `status` and the `toolSummary` from `rawInput` (only when `rawInput` is an object with a string `toolSummary`);
+- in the `tool_call` and `tool_call_update` branch of `onUpdate`, read the tool-call identity from `toolCallId` and fall back to `id`, read the `title`, the `status` and the `toolSummary` from `rawInput` (only when `rawInput` is an object with a string `toolSummary`);
 - in `off` mode, return without producing any text;
 - in `full` mode, keep the current behaviour exactly: deduplicate by the consecutive title and status pair and emit `formatToolNarration(call, "full")`;
 - in `summary` mode, derive the key from the tool-call `id` when it is a non-empty string, otherwise from the title, otherwise from the status; skip the update when no key can be derived;

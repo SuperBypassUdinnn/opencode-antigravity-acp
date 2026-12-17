@@ -33,7 +33,7 @@ Parent plan: [`02-agy-acp-integration.md`](./02-agy-acp-integration.md)
 
 - The ACP protocol contract and the Gemini SSE frame shape stay unchanged. The tool call still reaches the OpenCode transcript as assistant text, because the Gemini stream carries no tool-call part type.
 - The narration is a presentation concern of the transport path: `dialect.ts` renders the text, `SseSynthesizer` decides when a line is emitted.
-- The agy tool-call id becomes the identity of a tool call, so a call that reports several statuses produces one line.
+- The agy tool-call id becomes the identity of a tool call, so a call that reports several statuses produces one line. The identity is read from the ACP `toolCallId` field, which is what agy sends on the wire, with `id` accepted as a fallback.
 - The label prefers agy's `toolSummary` and falls back to the tool title, truncated to 60 characters.
 - A failure is never hidden by the shorter narration: a call that ends in a failed, errored or cancelled status gets one extra line that names the failure.
 - The previous behaviour stays reachable through `acp_tool_narration: "full"`, and `acp_tool_narration: "off"` removes the narration entirely.

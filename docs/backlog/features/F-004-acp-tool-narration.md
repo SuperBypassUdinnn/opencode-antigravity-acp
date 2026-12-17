@@ -22,7 +22,7 @@ Two root causes live in the plugin:
 1. `src/plugin/acp/synthesizer.ts` deduplicates the narration by `(title, status)`, so every status transition of the same tool call emits a new line.
 2. `src/plugin/acp/dialect.ts` renders the raw agy `title` (the complete command line) without truncation.
 
-agy sends a tool-call id, a status, the raw title and a `rawInput` object that can carry a human-readable `toolSummary` (for example `"Echo test string"`). Neither the id nor the summary is used today.
+agy sends a tool-call id, a status, the raw title and a `rawInput` object that can carry a human-readable `toolSummary` (for example `"Echo test string"`). Neither the id nor the summary is used today. The id arrives in the ACP `toolCallId` field, as observed in the live agy probe.
 
 Out of scope: the ACP protocol contract, the way OpenCode renders tool parts (the ACP path still reports tools as assistant text because the Gemini SSE stream carries no tool-call part type), and the native `antigravity` provider, which produces no tool narration.
 
