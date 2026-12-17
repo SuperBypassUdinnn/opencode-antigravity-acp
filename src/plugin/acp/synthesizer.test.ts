@@ -32,24 +32,31 @@ function thoughtChunk(text: string): AcpUpdate {
   }
 }
 
-function toolCall(title: string, status: string): AcpUpdate {
+function toolCall(
+  title: string,
+  status: string,
+  id = "call_1",
+  toolSummary?: string,
+): AcpUpdate {
   return {
     sessionId: "s1",
     update: {
       sessionUpdate: "tool_call",
-      id: "call_1",
+      id,
       title,
       status,
+      ...(toolSummary !== undefined ? { rawInput: { toolSummary } } : {}),
     },
   }
 }
 
-function toolCallUpdate(status: string): AcpUpdate {
+function toolCallUpdate(status: string, id = "call_1", title?: string): AcpUpdate {
   return {
     sessionId: "s1",
     update: {
       sessionUpdate: "tool_call_update",
-      id: "call_1",
+      id,
+      ...(title !== undefined ? { title } : {}),
       status,
     },
   }
@@ -128,7 +135,7 @@ describe("SseSynthesizer", () => {
     s.onUpdate(toolCall("echo test", "execute"))
     s.onUpdate(toolCallUpdate("execute"))
     s.onTurnDone(result)
-    const narrations = s.chunks().filter((c) => c.includes("[tool] echo test execute"))
+    const narrations = s.chunks().filter((c) => c.includes("[tool] echo test"))
     expect(narrations).toHaveLength(1)
   })
 
@@ -235,5 +242,62 @@ describe("SseSynthesizer", () => {
     const payload = JSON.parse(last.slice(5).slice(0, -2))
     expect(payload.candidates[0].finishReason).toBe("STOP")
     expect(payload.candidates[0].content.parts[0].text).toBe("boom")
+  })
+
+  it("emits one narration line for a tool call with several status changes", () => {
+    const s = synth()
+    s.onUpdate(toolCall("echo test", "execute", "call_1"))
+    s.onUpdate(toolCallUpdate("execute", "call_1"))
+    s.onUpdate(toolCallUpdate("completed", "call_1"))
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => c.includes("[tool]"))
+    expect(narrations).toHaveLength(1)
+  })
+
+  it("keeps one narration line per distinct tool call id", () => {
+    const s = synth()
+    s.onUpdate(toolCall("echo test", "execute", "call_1"))
+    s.onUpdate(toolCall("echo test", "execute", "call_2"))
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => c.includes("[tool]"))
+    expect(narrations).toHaveLength(2)
+  })
+
+  it("reports a failure that arrives after the first status", () => {
+    const s = synth()
+    s.onUpdate(toolCall("echo test", "execute", "call_1"))
+    s.onUpdate(toolCallUpdate("failed", "call_1"))
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => c.includes("[tool]"))
+    expect(narrations).toHaveLength(2)
+    expect(narrations[1]!).toContain("failed")
+  })
+
+  it("emits no narration in off mode", () => {
+    const s = new SseSynthesizer({ modelId: "gemini-4-neon-high", toolNarration: "off" })
+    s.start()
+    s.onUpdate(toolCall("echo test", "execute", "call_1"))
+    s.onTurnDone(result)
+    expect(s.chunks().some((c) => c.includes("[tool]"))).toBe(false)
+  })
+
+  it("keeps the per-status narration in full mode", () => {
+    const s = new SseSynthesizer({ modelId: "gemini-4-neon-high", toolNarration: "full" })
+    s.start()
+    s.onUpdate(toolCall("echo hi", "execute", "call_1"))
+    s.onUpdate(toolCallUpdate("completed", "call_1", "echo hi"))
+    s.onTurnDone(result)
+    expect(s.chunks().some((c) => c.includes("[tool] echo hi execute"))).toBe(true)
+    expect(s.chunks().some((c) => c.includes("[tool] echo hi completed"))).toBe(true)
+  })
+
+  it("uses the agy tool summary for the narration label", () => {
+    const s = synth()
+    s.onUpdate(toolCall("echo hi", "execute", "call_1", "run echo"))
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => c.includes("[tool]"))
+    expect(narrations).toHaveLength(1)
+    expect(narrations[0]!).toContain("[tool] run echo")
+    expect(narrations[0]!).not.toContain("[tool] echo hi")
   })
 })

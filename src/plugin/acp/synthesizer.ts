@@ -27,7 +27,8 @@
  *     /chunks(), the frame buffer, the attached ReadableStream controller.
  */
 import type { AcpTurnResult, AcpUpdate } from "./types"
-import { formatToolNarration } from "./dialect"
+import type { AcpToolNarrationMode } from "./dialect"
+import { formatToolFailure, formatToolNarration, toolFailureStatus } from "./dialect"
 
 // Format authority (one `data: ` JSON line per frame, the native
 // generativelanguage SSE shape that @ai-sdk/google parses: candidates at the
@@ -89,6 +90,13 @@ export class SseSynthesizer {
   private usage: AccumulatedUsage = { ...EMPTY_USAGE }
   private lastTitle: string | undefined
   private lastStatus: string | undefined
+  private toolNarration: AcpToolNarrationMode = "summary"
+  // Tool-call keys (agy tool-call id, falling back to title then status)
+  // already narrated in summary mode, so each call emits exactly one line.
+  private seenCallKeys = new Set<string>()
+  // Keys whose failure line was already emitted, so a failure is reported
+  // once per call even when several failed status updates arrive.
+  private reportedFailureKeys = new Set<string>()
   // The ReadableStream controller, attached once stream() is called. Frames
   // pushed before the controller exists are buffered by frames[] and flushed
   // when the stream starts; frames pushed afterwards are enqueued directly.
@@ -97,8 +105,9 @@ export class SseSynthesizer {
   // stream. Guards against a double close.
   private finished = false
 
-  constructor(opts: { modelId: string }) {
+  constructor(opts: { modelId: string; toolNarration?: AcpToolNarrationMode }) {
     this.modelId = opts.modelId
+    this.toolNarration = opts.toolNarration ?? "summary"
   }
 
   start(): void {
@@ -108,6 +117,8 @@ export class SseSynthesizer {
     this.usage = { ...EMPTY_USAGE }
     this.lastTitle = undefined
     this.lastStatus = undefined
+    this.seenCallKeys.clear()
+    this.reportedFailureKeys.clear()
     this.finished = false
     this.controller = null
   }
@@ -134,18 +145,70 @@ export class SseSynthesizer {
       }
       case "tool_call":
       case "tool_call_update": {
+        const rawInput = u.update["rawInput"]
+        let toolSummary: string | undefined
+        if (rawInput !== null && typeof rawInput === "object") {
+          const record = rawInput as Record<string, unknown>
+          if (typeof record.toolSummary === "string") {
+            toolSummary = record.toolSummary
+          }
+        }
         const title = u.update["title"]
         const status = u.update["status"]
         const titleStr = typeof title === "string" ? title : undefined
         const statusStr = typeof status === "string" ? status : undefined
-        if (titleStr === this.lastTitle && statusStr === this.lastStatus) {
+        const id = u.update["id"]
+        const idStr = typeof id === "string" && id.length > 0 ? id : undefined
+        const call = { title: titleStr, status: statusStr, toolSummary }
+
+        if (this.toolNarration === "off") {
           return
         }
-        this.lastTitle = titleStr
-        this.lastStatus = statusStr
-        const narration = formatToolNarration({ title: titleStr, status: statusStr }, "full")
-        if (narration) {
-          this.enqueueTextDelta(narration)
+
+        if (this.toolNarration === "full") {
+          if (titleStr === this.lastTitle && statusStr === this.lastStatus) {
+            return
+          }
+          this.lastTitle = titleStr
+          this.lastStatus = statusStr
+          const narration = formatToolNarration(call, "full")
+          if (narration) {
+            this.enqueueTextDelta(narration)
+          }
+          return
+        }
+
+        // summary mode: one narration line per tool call, keyed by id then
+        // title then status; updates with no derivable key are skipped.
+        const key = idStr ?? titleStr ?? statusStr
+        if (key === undefined) {
+          return
+        }
+        if (this.seenCallKeys.has(key)) {
+          if (
+            toolFailureStatus(statusStr) &&
+            !this.reportedFailureKeys.has(key)
+          ) {
+            this.reportedFailureKeys.add(key)
+            const failure = formatToolFailure(call)
+            if (failure) {
+              this.enqueueTextDelta(failure)
+            }
+          }
+          return
+        }
+        this.seenCallKeys.add(key)
+        if (toolFailureStatus(statusStr)) {
+          this.reportedFailureKeys.add(key)
+          const failure = formatToolFailure(call)
+          if (failure) {
+            this.enqueueTextDelta(failure)
+          }
+        } else {
+          const narration = formatToolNarration(call, "summary")
+          if (narration) {
+            this.enqueueTextDelta(narration)
+          }
         }
         return
       }
