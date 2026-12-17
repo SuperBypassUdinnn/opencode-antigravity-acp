@@ -214,6 +214,9 @@ export class SseSynthesizer {
     )
     import("../logger").then(({ createLogger }) => {
       createLogger("acp-synthesizer").warn("ACP: turn failed; delivering error in stream", { message })
+    }).catch(() => {
+      // Logger unavailable (e.g. circular module evaluation at load time); the
+      // error is already delivered in-stream, so logging is best-effort only.
     })
     this.close()
   }

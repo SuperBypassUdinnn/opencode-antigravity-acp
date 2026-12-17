@@ -422,15 +422,16 @@ async function checkThinking(): Promise<CheckResult> {
   const work = join(root, "work")
   mkdirSync(work, { recursive: true })
   const diagnostics: string[] = []
+  const config = engineConfig(root)
+  config.onDiagnostic = (level, message, fields) => {
+    if (level === "warn") console.error(`[engine] warn: ${message}`)
+    diagnostics.push(`${level}: ${message}${fields ? ` ${JSON.stringify(fields)}` : ""}`)
+  }
   const transport = new AcpTransport({
-    config: engineConfig(root),
+    config,
     cwd: work,
     permission: allowGateway(),
     thoughtLevel: "medium",
-    onDiagnostic: (level, message, fields) => {
-      if (level === "warn") console.error(`[engine] warn: ${message}`)
-      diagnostics.push(`${level}: ${message}${fields ? ` ${JSON.stringify(fields)}` : ""}`)
-    },
   })
   try {
     const { body, logPath } = await runTurn(

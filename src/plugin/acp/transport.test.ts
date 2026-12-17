@@ -8,7 +8,7 @@ import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { PermissionGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport, validateSystemPromptAppend } from "./transport"
+import { AcpTransport, type AcpTransportConfig, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
@@ -1156,6 +1156,35 @@ describe("AcpTransport", () => {
       await transport.dispose()
       expect(
         configCalls.some((c) => c.configId === "thought_level" && c.value === "medium"),
+      ).toBe(true)
+    })
+
+    it("warns through config.onDiagnostic when thought_level is rejected and still returns 200", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const warnings: Array<{ level: string; message: string; fields?: Record<string, unknown> }> = []
+      const config: AcpTransportConfig = {
+        ...spawnOpts(),
+        idleMs: 5000,
+        permissionFallback: "deny",
+        onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => {
+          warnings.push({ level, message, fields })
+        },
+      }
+      const transport = new AcpTransport({
+        config,
+        cwd: "/tmp/agy-acp-transport-test",
+        thoughtLevel: "medium",
+        spawnProcess: () =>
+          createFakeAgy("catalog", { setConfigOptionCalls: configCalls, rejectConfigOption: true }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(
+        configCalls.some((c) => c.configId === "thought_level" && c.value === "medium"),
+      ).toBe(true)
+      expect(
+        warnings.some((w) => w.level === "warn" && w.message.includes("thought_level")),
       ).toBe(true)
     })
   })
