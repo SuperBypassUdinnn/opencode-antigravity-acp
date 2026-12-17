@@ -19,7 +19,10 @@ import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 
 import { AntigravityV2Plugin } from "./v2.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
-import { type AgentPresence, probeAgentPresence, resetAgentPresenceCache } from "./plugin/acp/agent-presence.ts"
+import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"
+import { type AgentPresence, probeAgentPresence, resetAgentPresenceCache } from "./plugin/acp/agent-presence"
+import { acpModelLimits } from "./plugin/acp/model-limits"
+import { OPENCODE_V2_MODEL_DEFINITIONS } from "./plugin/config/models-v2"
 import { AntigravityAccountsRpc } from "./plugin/account-rpc.ts"
 import { accountID, accountPoolIdentity } from "./plugin/account-management.ts"
 import { AccountManager } from "./plugin/accounts.ts"
@@ -567,6 +570,20 @@ describe("OpenCode V2 adapter", () => {
     expect(adapter.models.has("gemini-4-neon-high")).toBe(true)
     expect(adapter.models.get("gemini-4-neon-high")?.enabled).toBe(true)
     expect(adapter.models.has("claude-opus-5-5-high")).toBe(true)
+  })
+
+  it("registers the ACP models with the native limits", async () => {
+    presence.result = { available: true, version: "1.5.30", minimum: "1.5.22" }
+    const adapter = await host()
+    for (const modelInfo of ACP_STATIC_CATALOG) {
+      const model = adapter.models.get(modelInfo.modelId)
+      expect(model).toBeDefined()
+      expect(model?.limit).toEqual(acpModelLimits(modelInfo.modelId, OPENCODE_V2_MODEL_DEFINITIONS))
+    }
+    expect(adapter.models.get("gemini-4-hydrogen-high")?.limit).toEqual({
+      context: 1048576,
+      output: 262144,
+    })
   })
 
   it("registers the ACP session and context hooks", async () => {

@@ -1,3 +1,37 @@
+/**
+ * HTTP fetch interceptor for ACP model requests: request parsing, SSE/JSON
+ * assembly, and early response return.
+ *
+ * Purpose:
+ *     Parse an incoming `models/<id>:streamGenerateContent` (or
+ *     `:generateContent`) request, resolve the OpenCode session key from the
+ *     `x-opencode-session-id` / `x-opencode-acp-kind` headers, delegate turn
+ *     execution to `AcpRuntime.startTurn`, and return
+ *     `new Response(synthesizer.stream(), { "content-type":
+ *     "text/event-stream" })` as soon as the turn handle is available --
+ *     before the turn completes. `handle.done` then runs
+ *     `synthesizer.onTurnDone(result)` (final `finishReason: "STOP"` frame
+ *     carrying agy's turn-result usage) or `synthesizer.fail(error)` on
+ *     failure, so a mid-turn failure is delivered inside the stream and the
+ *     stream closes. The non-streaming `:generateContent` path awaits
+ *     `handle.done` and assembles the buffered `chunks()` into one JSON
+ *     response. Runtime and protocol modules never import
+ *     `@opencode/plugin` or `@opencode/schema`.
+ *
+ * Data & Logic Flow:
+ *     fetch() -> parse path/body/headers -> identity.resolve({ sessionID,
+ *     requestKind }) -> build SseSynthesizer -> startTurn(input, { onUpdate:
+ *     synthesizer.onUpdate }) -> return stream Response immediately ->
+ *     background prompt streams frames into the sink -> handle.done resolves
+ *     with onTurnDone (close) or rejects with fail (error frame + close).
+ *     Failure before the first byte rejects the fetch; failure after the
+ *     first byte is delivered inside the stream so the client never hangs on
+ *     an open stream.
+ *
+ * Key Components:
+ *     AcpTransport class, AcpTransportConfig, fetch(), systemPromptText(),
+ *     createMemorySessionStore(), emptyMcpCatalog.
+ */
 import { AcpRuntime } from "./runtime"
 import type { ChildRegistry } from "./child-registry"
 import type { AcpConnection, SpawnAcpProcess } from "./connection"
@@ -91,6 +125,7 @@ export class AcpTransport {
     registry?: ChildRegistry
     permission?: PermissionGateway
     forms?: FormGateway
+    thoughtLevel?: "low" | "medium" | "high" | "xhigh"
   }) {
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
     this.store = opts.store ?? createMemorySessionStore()
@@ -113,6 +148,7 @@ export class AcpTransport {
           fallback: opts.config.permissionFallback,
           onDiagnostic: opts.config.onDiagnostic ?? (() => {}),
         }),
+        thoughtLevel: opts.thoughtLevel,
       })
   }
 
@@ -192,17 +228,23 @@ export class AcpTransport {
     const synthesizer = new SseSynthesizer({ modelId })
     synthesizer.start()
 
-    const { result } = await this.runtime.turn(
+    const handle = await this.runtime.startTurn(
       { key, modelId, contents, systemPrompt, headless },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
-    synthesizer.onTurnDone(result ?? { stopReason: "end_turn" })
+    handle.done.then((outcome) => {
+      synthesizer.onTurnDone(outcome.result ?? { stopReason: "end_turn" })
+    }).catch((error) => {
+      synthesizer.fail(error)
+    })
 
     if (stream) {
       return new Response(synthesizer.stream(), {
         headers: { "content-type": "text/event-stream" },
       })
     }
+    const outcome = await handle.done
+    synthesizer.onTurnDone(outcome.result ?? { stopReason: "end_turn" })
     const chunks = synthesizer.chunks()
     let text = ""
     for (const chunk of chunks) {

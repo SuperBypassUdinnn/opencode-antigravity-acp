@@ -1,3 +1,34 @@
+/**
+ * Turn execution for the ACP transport: session establishment, planning,
+ * prompt delivery, notice classification, and session-map commitment.
+ *
+ * Purpose:
+ *     Own the per-turn lifecycle against the agy ACP child: establish (or
+ *     reuse) a session, dispatch the prompt in the background, and surface
+ *     every update through a caller-supplied sink. `startTurn` resolves once
+ *     the session is established and the prompt is dispatched, not when the
+ *     turn completes; the returned `handle.done` settles when the turn ends.
+ *     Turns for one OpenCode session are serialised through a per-session
+ *     queue that releases on turn completion, so two turns for the same
+ *     session never interleave inside a single agy session.
+ *
+ * Data & Logic Flow:
+ *     startTurn() -> establishAndDispatch() (ensureConnection, planTurn,
+ *     establishFreshSession/loadSession/forkSession, setModel,
+ *     setConfigOption(thought_level)) -> beginActivity() -> conn.prompt()
+ *     runs in the background with every update pushed to the sink ->
+ *     startTurn resolves at dispatch. On prompt completion, commitTurn()
+ *     commits the session map and persists the
+ *     record, then doneResolve settles handle.done. On prompt or commit
+ *     failure, enrichTurnFailure() and doneReject settle handle.done. Idle
+ *     accounting: beginActivity()/endActivity() span the background prompt so
+ *     the idle timer does not fire mid-stream; onIdle() closes the connection.
+ *
+ * Key Components:
+ *     AcpRuntime class, AcpTurnInput, AcpTurnSink, AcpTurnHandle,
+ *     AcpTurnOutcome, sessionQueues (per-session serialisation),
+ *     beginActivity()/endActivity() (idle accounting), AcpSessionMap planner.
+ */
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -12,7 +43,7 @@ import type {
 import { AcpConnection, type AcpConnectionOptions } from "./connection"
 import type { SpawnAcpProcess } from "./connection"
 import { AcpSessionMap, geminiPartsToAcpBlocks } from "./session-map"
-import type { GeminiContent } from "./session-map"
+import type { GeminiContent, TurnPlan } from "./session-map"
 import { classifyNoticeText } from "./dialect"
 import { selectPermissionOption } from "./permission-map"
 import { filterReasoningParts } from "./prompt-policy"
@@ -79,6 +110,10 @@ export interface AcpRuntimeOptions {
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   permission: PermissionGateway
   forms?: FormGateway
+  // Reasoning effort applied to every freshly created agy session
+  // (`low`, `medium`, `high`, `xhigh`); undefined leaves agy's default in
+  // place and never sends `session/set_config_option`.
+  thoughtLevel?: "low" | "medium" | "high" | "xhigh"
 }
 
 export interface AcpTurnInput {
@@ -93,6 +128,10 @@ export interface AcpTurnInput {
 
 export interface AcpTurnSink {
   onUpdate(update: AcpUpdate): void
+}
+
+export interface AcpTurnHandle {
+  done: Promise<AcpTurnOutcome>
 }
 
 export interface AcpTurnOutcome {
@@ -165,6 +204,7 @@ export class AcpRuntime {
   private systemPromptDegraded = false
   private isolatedDir: string | null = null
   private readonly onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  private readonly thoughtLevel: "low" | "medium" | "high" | "xhigh" | undefined
 
   constructor(opts: AcpRuntimeOptions) {
     this.config = opts.config
@@ -175,6 +215,7 @@ export class AcpRuntime {
     this.mcp = opts.mcp
     this.permission = opts.permission
     this.forms = opts.forms
+    this.thoughtLevel = opts.thoughtLevel
     this.permissionWaitMs = opts.config.permissionWaitMs ?? PERMISSION_WAIT_MS
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
@@ -418,7 +459,21 @@ export class AcpRuntime {
    * different sessions stay concurrent. The queue entry is released in a
    * finally block so a failed turn never blocks later turns of the session.
    */
-  async turn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnOutcome> {
+  /**
+   * Start a turn and return a handle whose `done` promise settles when the
+   * turn ends. Session establishment is awaited, so `startTurn` rejects when
+   * the agy session cannot be established. The prompt is dispatched in the
+   * background: `startTurn` resolves as soon as the session is established and
+   * `conn.prompt` has been called, not when the turn completes. Every update
+   * is pushed to `sink.onUpdate` as it arrives.
+   *
+   * Turns for the same OpenCode session id are serialised through a
+   * per-session queue: the next turn waits for the previous turn's `done`, so
+   * two prompts for one session never interleave inside a single agy session.
+   * `beginActivity`/`endActivity` span the background prompt, so the idle
+   * timer does not fire while a turn is streaming.
+   */
+  async startTurn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnHandle> {
     const flags = this.getFlags()
     if (flags.tosDisabled) {
       throw new Error(`${this.noticeMessage}${this.noticeAppealUrl ? " " + this.noticeAppealUrl : ""}`.trim())
@@ -429,16 +484,70 @@ export class AcpRuntime {
 
     const queueKey = input.key.openCodeSessionID
     let previous = this.sessionQueues.get(queueKey) ?? Promise.resolve()
-    const next = previous.then(() => this.runTurn(input, sink)).finally(() => {
+
+    let doneResolve!: (value: AcpTurnOutcome) => void
+    let doneReject!: (reason: unknown) => void
+    const done: Promise<AcpTurnOutcome> = new Promise((resolve, reject) => {
+      doneResolve = resolve
+      doneReject = reject
+    })
+
+    const started = previous.then(async () => {
+      const dispatch = await this.establishAndDispatch(input, sink)
+      // Wire the background prompt's completion to the handle's `done`
+      // promise without awaiting it here: `startTurn` resolves at dispatch,
+      // not at completion.
+      dispatch.promptPromise.then(
+        async (result) => {
+          await this.commitTurn(
+            input,
+            dispatch.plan,
+            dispatch.committed,
+            dispatch.newDeltaModelId,
+            dispatch.sessionId,
+            result,
+            dispatch.contents,
+            dispatch.mcpServers,
+          )
+          doneResolve({ sessionId: dispatch.sessionId, modelId: input.modelId, result })
+        },
+        (err) => doneReject(this.enrichTurnFailure(err)),
+      ).catch((err) => doneReject(this.enrichTurnFailure(err)))
+    })
+
+    const next = started.then(() => done)
+    this.sessionQueues.set(queueKey, next)
+    const clearQueue = (): void => {
       if (this.sessionQueues.get(queueKey) === next) {
         this.sessionQueues.delete(queueKey)
       }
-    })
-    this.sessionQueues.set(queueKey, next)
-    return next
+    }
+    next.then(clearQueue, clearQueue)
+
+    await started
+    return { done }
   }
 
-  private async runTurn(input: AcpTurnInput, sink: AcpTurnSink): Promise<AcpTurnOutcome> {
+  /**
+   * Establish (or reuse) the agy session and dispatch the prompt without
+   * awaiting its completion. Returns everything the caller needs to wire the
+   * handle's `done` promise, plus the completion bookkeeping inputs.
+   * `beginActivity` is called here and `endActivity` is called when the
+   * returned `promptPromise` settles, so the idle timer is held off for the
+   * whole background prompt.
+   */
+  private async establishAndDispatch(
+    input: AcpTurnInput,
+    sink: AcpTurnSink,
+  ): Promise<{
+    sessionId: string
+    plan: TurnPlan
+    committed: boolean
+    newDeltaModelId: string
+    contents: GeminiContent[]
+    mcpServers: AcpMcpServer[]
+    promptPromise: Promise<AcpTurnResult>
+  }> {
     const conn = await this.ensureConnection()
     const wasRespawned = this.connectionJustRespawned
     this.connectionJustRespawned = false
@@ -503,6 +612,7 @@ export class AcpRuntime {
         const forked = await conn.forkSession(plan.forkFrom, this.cwd, mcpServers)
         sessionId = forked.sessionId
         await conn.setModel(sessionId, input.modelId, forked.models.availableModels)
+        await this.applyThoughtLevel(conn, sessionId)
         this.sessionMap.commitFresh(
           key,
           forked.sessionId,
@@ -519,6 +629,7 @@ export class AcpRuntime {
         )
         sessionId = info.sessionId
         await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+        await this.applyThoughtLevel(conn, sessionId)
         if (plan.prefixBlocks.length > 0) {
           let replayNotice: string | null = null
           await conn.prompt(info.sessionId, plan.prefixBlocks, (update) => {
@@ -570,6 +681,7 @@ export class AcpRuntime {
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+            await this.applyThoughtLevel(conn, sessionId)
           } catch (err) {
             // An identity-level notice (tos, verification, auth) carried by
             // session/load is surfaced to the caller via enrichTurnFailure;
@@ -595,6 +707,7 @@ export class AcpRuntime {
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+            await this.applyThoughtLevel(conn, sessionId)
             newDeltaModelId = info.models.currentModelId
             if (contents.length > 0) {
               let replayNotice: string | null = null
@@ -632,6 +745,7 @@ export class AcpRuntime {
           )
           sessionId = info.sessionId
           await conn.setModel(sessionId, input.modelId, info.models.availableModels)
+          await this.applyThoughtLevel(conn, sessionId)
           newDeltaModelId = info.models.currentModelId
         }
       }
@@ -652,9 +766,8 @@ export class AcpRuntime {
     this.beginActivity()
     this.headlessByAgySession.set(sessionId, input.headless === true)
     let failure: Error | null = null
-    let result: AcpTurnResult | undefined
-    try {
-      result = await conn.prompt(sessionId, promptBlocks, (update) => {
+    const promptPromise = (async (): Promise<AcpTurnResult> => {
+      const result = await conn.prompt(sessionId, promptBlocks, (update) => {
         if (failure !== null) return
         const noticeText = noticeTextFromUpdate(update)
         if (noticeText !== undefined) {
@@ -684,14 +797,31 @@ export class AcpRuntime {
         }
         sink.onUpdate(update)
       })
-    } catch (err) {
-      throw this.enrichTurnFailure(err)
-    } finally {
       this.headlessByAgySession.delete(sessionId)
       this.endActivity()
-    }
-    if (failure !== null) throw failure
+      if (failure !== null) throw failure
+      return result
+    })()
 
+    return { sessionId, plan, committed, newDeltaModelId, contents, mcpServers, promptPromise }
+  }
+
+  /**
+   * Commit the session map and persist the record after a background prompt
+   * completes successfully. Mirrors the post-prompt bookkeeping of the former
+   * synchronous `turn` entry point.
+   */
+  private async commitTurn(
+    input: AcpTurnInput,
+    plan: TurnPlan,
+    committed: boolean,
+    newDeltaModelId: string,
+    sessionId: string,
+    result: AcpTurnResult,
+    contents: GeminiContent[],
+    mcpServers: AcpMcpServer[],
+  ): Promise<void> {
+    const key = sessionKeyId(input.key)
     if (plan.kind === "delta" && !committed) {
       const mapped = this.sessionMap.get(key)
       if (mapped) {
@@ -726,11 +856,10 @@ export class AcpRuntime {
             openCodeSessionID: input.key.openCodeSessionID,
             error: String(error),
           })
+          throw error
         }
       }
     }
-
-    return { sessionId, modelId: input.modelId, result }
   }
 
   forgetSession(openCodeSessionID: string): void {
@@ -1034,6 +1163,29 @@ export class AcpRuntime {
     }
     const appeal = notice.kind === "tos_disabled" && notice.appealUrl ? ` ${notice.appealUrl}` : ""
     return new Error(`${message}${appeal}`)
+  }
+
+  /**
+   * Apply the configured reasoning effort (`thought_level`) to a freshly
+   * created agy session, right after `session/set_model` so the model
+   * selection cannot override it. A rejection is logged as a warning and
+   * swallowed: agy's default effort applies and the turn stays alive.
+   * Sessions reused without respawn are never touched here.
+   */
+  private async applyThoughtLevel(
+    conn: AcpConnection,
+    sessionId: string,
+  ): Promise<void> {
+    if (this.thoughtLevel === undefined) return
+    try {
+      await conn.setConfigOption(sessionId, "thought_level", this.thoughtLevel)
+    } catch (error) {
+      this.onDiagnostic(
+        "warn",
+        "ACP: failed to apply thought_level to agy session; agy's default effort applies",
+        { agySessionID: sessionId, error: String(error) },
+      )
+    }
   }
 
   /**

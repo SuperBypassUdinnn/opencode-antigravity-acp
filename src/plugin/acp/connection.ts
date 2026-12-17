@@ -325,6 +325,20 @@ export class AcpConnection {
     }
   }
 
+  /**
+   * Apply a session config option (e.g. `thought_level`) to an agy session
+   * via `session/set_config_option` (`configId`, not `optionId`). A rejection
+   * propagates to the caller: the runtime layer swallows it so a rejected
+   * option never fails a turn.
+   */
+  async setConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string,
+  ): Promise<void> {
+    await this.request("session/set_config_option", { sessionId, configId, value })
+  }
+
   async prompt(
     sessionId: string,
     blocks: AcpContentBlock[],

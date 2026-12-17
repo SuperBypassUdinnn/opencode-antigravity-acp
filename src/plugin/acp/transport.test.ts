@@ -8,7 +8,7 @@ import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { PermissionGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport, validateSystemPromptAppend } from "./transport"
+import { AcpTransport, type AcpTransportConfig, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
@@ -417,6 +417,29 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
+  it("returns the response before the turn completes", async () => {
+    const fake = createFakeAgy("pong", { holdPrompt: true })
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => fake,
+    })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("ping") })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toBe("text/event-stream")
+    // The first body chunk arrives while the fake agy is still working (the
+    // turn is held and has not completed). Reading the full body would hang
+    // because the stream stays open until the turn ends.
+    const reader = res.body!.getReader()
+    const { value, done } = await reader.read()
+    expect(done).toBe(false)
+    expect(new TextDecoder().decode(value!)).toContain("PONG")
+    reader.releaseLock()
+    // Release the held turn so the stream can close and the test can tear down.
+    fake.releasePrompt()
+    await transport.dispose()
+  })
+
   it("final SSE frame carries usage from the turn result, not only accumulated deltas", async () => {
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
@@ -432,19 +455,23 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
-  it("TOS-flagged transport rejects before any turn with the stored notice + appeal URL", async () => {
+  it("TOS notice mid-turn is delivered in the stream and sets tosDisabled", async () => {
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("tos-notice"),
     })
-    await expect(post(transport, "gemini-4-neon-high", { contents: contents("hi") })).rejects.toThrow(
-      /Terms of service disabled this account/,
-    )
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("hi") })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).toContain("Terms of service disabled this account")
     expect(transport.getFlags().tosDisabled).toBe(true)
-    // Subsequent fetch rejects with the stored message WITHOUT spawning a turn
+    await transport.dispose()
+  })
+
+  it("TOS-flagged transport rejects before any turn with the stored notice + appeal URL", async () => {
     let spawnCount = 0
-    const transport2 = new AcpTransport({
+    const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => {
@@ -453,10 +480,9 @@ describe("AcpTransport", () => {
       },
     })
     // Simulate the flag being persisted on a fresh transport instance
-    transport2.markFlagged("tosDisabled")
-    await expect(post(transport2, "gemini-4-neon-high", { contents: contents("hi") })).rejects.toThrow()
+    transport.markFlagged("tosDisabled")
+    await expect(post(transport, "gemini-4-neon-high", { contents: contents("hi") })).rejects.toThrow()
     expect(spawnCount).toBe(0)
-    await transport2.dispose()
     await transport.dispose()
   })
 
@@ -483,7 +509,7 @@ describe("AcpTransport", () => {
     expect(request.toolName).toBe("run_command")
     expect(request.args?.CommandLine).toBe("echo test")
     // The fake agy observed the client's ACP-shape answer: selected allow.
-    const results = (fake as unknown as { permissionResults: unknown[] }).permissionResults
+    const results = fake!.permissionResults
     expect(results).toHaveLength(1)
     const observed = results[0]! as { outcome: { outcome: string; optionId: string } }
     expect(observed.outcome.outcome).toBe("selected")
@@ -568,20 +594,25 @@ describe("AcpTransport", () => {
       "x-opencode-session-id": "ses_inv",
     })
     expect(newSessionSpy.mock.calls.length).toBe(1)
-    // Turn 2's prompt fails with an auth failure (identity signal).
+    // Turn 2's prompt fails with an auth failure (identity signal): the
+    // failure is delivered inside the stream, so the fetch resolves and no
+    // flag is set for an auth failure.
     fakeOpts.failPromptWith = "not logged in: run agy login"
-    await expect(
-      post(transport, "gemini-4-neon-high", {
-        contents: contents("u1").concat(contents("u2")),
-      }, true, { "x-opencode-session-id": "ses_inv" }),
-    ).rejects.toThrow(/not logged in/)
+    const res2 = await post(transport, "gemini-4-neon-high", {
+      contents: contents("u1").concat(contents("u2")),
+    }, true, { "x-opencode-session-id": "ses_inv" })
+    expect(res2.status).toBe(200)
+    const text2 = await res2.text()
+    expect(text2).toContain("not logged in: run agy login")
+    expect(transport.getFlags().tosDisabled).toBe(false)
+    expect(transport.getFlags().verificationRequired).toBe(false)
     // The stale mapping must be invalidated: turn 3 establishes a fresh
     // session instead of reusing or forking from the failed one.
     fakeOpts.failPromptWith = undefined
-    const res = await post(transport, "gemini-4-neon-high", {
+    const res3 = await post(transport, "gemini-4-neon-high", {
       contents: contents("u1").concat(contents("u2")).concat(contents("u3")),
     }, true, { "x-opencode-session-id": "ses_inv" })
-    expect(res.status).toBe(200)
+    expect(res3.status).toBe(200)
     expect(newSessionSpy.mock.calls.length).toBe(2)
     newSessionSpy.mockRestore()
     await transport.dispose()
@@ -688,15 +719,16 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
-  it("tos-notice-mid-stream rejects the fetch with appeal URL and sets tosDisabled", async () => {
+  it("tos-notice-mid-stream delivers the error in the stream and sets tosDisabled", async () => {
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
       cwd: "/tmp/agy-acp-transport-test",
       spawnProcess: () => createFakeAgy("tos-notice-mid-stream"),
     })
-    await expect(post(transport, "gemini-4-neon-high", { contents: contents("hi") })).rejects.toThrow(
-      /Terms of service disabled this account/,
-    )
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("hi") })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).toContain("Terms of service disabled this account")
     expect(transport.getFlags().tosDisabled).toBe(true)
     await transport.dispose()
   })
@@ -762,13 +794,15 @@ describe("AcpTransport", () => {
     await post(transport, "gemini-4-neon-high", { contents: contents("u1") }, true, {
       "x-opencode-session-id": "ses_i1",
     })
-    // Mid-turn auth failure on turn 2.
+    // Mid-turn auth failure on turn 2: delivered inside the stream, so the
+    // fetch resolves and no flag is set for an auth failure (I1).
     fakeOpts.failPromptWith = "not logged in: run agy login"
-    await expect(
-      post(transport, "gemini-4-neon-high", {
-        contents: contents("u1").concat(contents("u2")),
-      }, true, { "x-opencode-session-id": "ses_i1" }),
-    ).rejects.toThrow(/not logged in/)
+    const res2 = await post(transport, "gemini-4-neon-high", {
+      contents: contents("u1").concat(contents("u2")),
+    }, true, { "x-opencode-session-id": "ses_i1" })
+    expect(res2.status).toBe(200)
+    const text2 = await res2.text()
+    expect(text2).toContain("not logged in: run agy login")
     // No flag may be set for auth failure (I1).
     expect(transport.getFlags().tosDisabled).toBe(false)
     expect(transport.getFlags().verificationRequired).toBe(false)
@@ -1077,6 +1111,81 @@ describe("AcpTransport", () => {
         process.env.XDG_DATA_HOME = previous
         rmSync(root, { recursive: true, force: true })
       }
+    })
+
+    it("forwards thought_level to every fresh agy session", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        thoughtLevel: "medium",
+        spawnProcess: () => createFakeAgy("catalog", { setConfigOptionCalls: configCalls }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(
+        configCalls.some((c) => c.configId === "thought_level" && c.value === "medium"),
+      ).toBe(true)
+    })
+
+    it("undefined thoughtLevel never sends set_config_option", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("catalog", { setConfigOptionCalls: configCalls }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(configCalls.some((c) => c.configId === "thought_level")).toBe(false)
+    })
+
+    it("rejected thought_level does not fail the turn", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        thoughtLevel: "medium",
+        spawnProcess: () =>
+          createFakeAgy("catalog", { setConfigOptionCalls: configCalls, rejectConfigOption: true }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(
+        configCalls.some((c) => c.configId === "thought_level" && c.value === "medium"),
+      ).toBe(true)
+    })
+
+    it("warns through config.onDiagnostic when thought_level is rejected and still returns 200", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const warnings: Array<{ level: string; message: string; fields?: Record<string, unknown> }> = []
+      const config: AcpTransportConfig = {
+        ...spawnOpts(),
+        idleMs: 5000,
+        permissionFallback: "deny",
+        onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => {
+          warnings.push({ level, message, fields })
+        },
+      }
+      const transport = new AcpTransport({
+        config,
+        cwd: "/tmp/agy-acp-transport-test",
+        thoughtLevel: "medium",
+        spawnProcess: () =>
+          createFakeAgy("catalog", { setConfigOptionCalls: configCalls, rejectConfigOption: true }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(
+        configCalls.some((c) => c.configId === "thought_level" && c.value === "medium"),
+      ).toBe(true)
+      expect(
+        warnings.some((w) => w.level === "warn" && w.message.includes("thought_level")),
+      ).toBe(true)
     })
   })
 })

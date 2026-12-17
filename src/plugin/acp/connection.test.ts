@@ -788,6 +788,21 @@ describe("AcpConnection", () => {
       })
     })
 
+    it("setConfigOption sends session/set_config_option with sessionId, configId, and value", async () => {
+      const connection = await AcpConnection.spawn(spawnOpts({ scenario: "catalog" }))
+      const writeSpy = vi.spyOn(connection.process.stdin, "write")
+      const frames = (): string[] => writeSpy.mock.calls.map((call) => String(call[0]))
+      await connection.setConfigOption("fake-session-1", "thought_level", "medium")
+      const frame = frames().find((f) => f.includes('"session/set_config_option"'))
+      expect(frame).toBeDefined()
+      expect(frame!).toContain('"session/set_config_option"')
+      expect(frame!).toContain('"sessionId":"fake-session-1"')
+      expect(frame!).toContain('"configId":"thought_level"')
+      expect(frame!).toContain('"value":"medium"')
+      await connection.close()
+      writeSpy.mockRestore()
+    })
+
     it("responds to a permission request with the ACP outcome shape", async () => {
       const { proc, stdin, stdout } = makeProc()
       const handshake = AcpConnection.spawn({

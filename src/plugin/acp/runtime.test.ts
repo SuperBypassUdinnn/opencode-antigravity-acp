@@ -78,6 +78,7 @@ function buildRuntime(
   fake: ReturnType<typeof createFakeAgy>,
   overrides: Partial<{
     onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+    thoughtLevel: "low" | "medium" | "high" | "xhigh"
     store: SessionStore
     identity: SessionIdentity
     spawnProcess: SpawnAcpProcess
@@ -89,6 +90,7 @@ function buildRuntime(
   return new AcpRuntime({
     config: { ...engineConfig(), onDiagnostic: overrides.onDiagnostic },
     cwd: "/tmp/agy-acp-runtime-test",
+    thoughtLevel: overrides.thoughtLevel,
     spawnProcess: overrides.spawnProcess ?? (() => fake),
     store: overrides.store ?? memoryStore(),
     identity: overrides.identity ?? identity,
@@ -109,7 +111,8 @@ describe("AcpRuntime", () => {
     const updates: AcpUpdate[] = []
     const sink = { onUpdate: (update: AcpUpdate): void => { updates.push(update) } }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+      const outcome = await handle.done
       expect(typeof outcome.sessionId).toBe("string")
       expect(outcome.sessionId.length).toBeGreaterThan(0)
       expect(outcome.modelId).toBe(modelId)
@@ -135,8 +138,8 @@ describe("AcpRuntime", () => {
       { role: "user", parts: [{ text: "u2" }] },
     ]
     try {
-      const first = await runtime.turn({ key, modelId, contents: firstContents }, sink)
-      const second = await runtime.turn({ key, modelId, contents: secondContents }, sink)
+      const first = await (await runtime.startTurn({ key, modelId, contents: firstContents }, sink)).done
+      const second = await (await runtime.startTurn({ key, modelId, contents: secondContents }, sink)).done
       expect(second.sessionId).toBe(first.sessionId)
       expect(methodCount("session/new")).toBe(1)
       expect(methodCount("session/prompt")).toBe(2)
@@ -154,7 +157,7 @@ describe("AcpRuntime", () => {
     const updatesSink: AcpUpdate[] = []
     const sink = { onUpdate: (update: AcpUpdate): void => { updatesSink.push(update) } }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(outcome.result).toBeDefined()
       expect(outcome.result!.usage?.totalTokens).toBe(2)
     } finally {
@@ -168,10 +171,10 @@ describe("AcpRuntime", () => {
     const updatesSink2: AcpUpdate[] = []
     const sink = { onUpdate: (update: AcpUpdate): void => { updatesSink2.push(update) } }
     try {
-      await runtime.turn({ key, modelId, contents }, sink)
+      await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(methodCount("session/new")).toBe(1)
       runtime.forgetSession("ses_1")
-      await runtime.turn({ key, modelId, contents }, sink)
+      await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(methodCount("session/new")).toBe(2)
     } finally {
       await runtime.dispose()
@@ -196,7 +199,7 @@ describe("AcpRuntime", () => {
         { role: "user", parts: [{ text: "u1" }] },
         { role: "user", parts: [{ text: "u2" }] },
       ]
-      const first = await runtime.turn({ key, modelId, contents: firstContents }, sink)
+      const first = await (await runtime.startTurn({ key, modelId, contents: firstContents }, sink)).done
       expect(typeof first.sessionId).toBe("string")
       expect(newSessionSpy).toHaveBeenCalledTimes(1)
 
@@ -205,7 +208,7 @@ describe("AcpRuntime", () => {
       conn.process.kill()
       await conn.process.exited()
 
-      const second = await runtime.turn({ key, modelId, contents: secondContents }, sink)
+      const second = await (await runtime.startTurn({ key, modelId, contents: secondContents }, sink)).done
       expect(second.sessionId).toBe(first.sessionId)
       // The respawned turn restores through session/load with the first id
       // and the (empty) MCP list from the catalog.
@@ -230,7 +233,7 @@ describe("AcpRuntime", () => {
     const runtime = buildRuntime(fake, { store })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       expect(saveSpy).toHaveBeenCalledTimes(1)
       const record = saveSpy.mock.calls[0]![0]!
@@ -278,7 +281,7 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       expect(saveSpy).toHaveBeenCalledTimes(1)
       const record = saveSpy.mock.calls[0]![0]!
@@ -315,7 +318,7 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       expect(saveSpy).toHaveBeenCalledTimes(1)
       const warning = diagnostics.find((d) => d.level === "warn" && d.message.includes("failed to resolve MCP servers"))
@@ -344,10 +347,12 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn(
-        { key, modelId, contents, systemPrompt: "system instructions" },
-        sink,
-      )
+      const outcome = await (
+        await runtime.startTurn(
+          { key, modelId, contents, systemPrompt: "system instructions" },
+          sink,
+        )
+      ).done
       expect(typeof outcome.sessionId).toBe("string")
       // First call with _meta rejected; the degraded retry must still carry mcpServers.
       expect(newSessionSpy).toHaveBeenCalledTimes(2)
@@ -373,10 +378,10 @@ describe("AcpRuntime", () => {
     const runtime = buildRuntime(fake, { store, spawnProcess: () => createFakeAgy("pong", { sessionCount: 2 }) })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      await runtime.turn(
+      await (await runtime.startTurn(
         { key, modelId, contents: [{ role: "user", parts: [{ text: "u1" }] }] },
         sink,
-      )
+      )).done
       expect(newSessionSpy).toHaveBeenCalledTimes(1)
 
       const conn = await runtime.ensureConnection()
@@ -384,7 +389,7 @@ describe("AcpRuntime", () => {
       await conn.process.exited()
 
       promptSpy.mockClear()
-      await runtime.turn(
+      await (await runtime.startTurn(
         {
           key,
           modelId,
@@ -394,7 +399,7 @@ describe("AcpRuntime", () => {
           ],
         },
         sink,
-      )
+      )).done
 
       expect(newSessionSpy).toHaveBeenCalledTimes(2)
       expect(loadSpy).toHaveBeenCalledTimes(1)
@@ -424,11 +429,11 @@ describe("AcpRuntime", () => {
     const runtime = buildRuntime(fake, { store })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      await runtime.turn({ key, modelId, contents }, sink)
+      await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       runtime.forgetSession("ses_1")
       expect(removeSpy).toHaveBeenCalledWith("ses_1")
       // The in-memory mapping is gone too: the next turn starts fresh.
-      await runtime.turn({ key, modelId, contents }, sink)
+      await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(methodCount("session/new")).toBe(2)
     } finally {
       await runtime.dispose()
@@ -446,10 +451,10 @@ describe("AcpRuntime", () => {
     const runtime = buildRuntime(fake, { store })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      await runtime.turn(
+      await (await runtime.startTurn(
         { key: { kind: "aux", openCodeSessionID: "ses_1", requestKind: "title" }, modelId, contents },
         sink,
-      )
+      )).done
       expect(saveSpy).not.toHaveBeenCalled()
       expect(methodCount("session/new")).toBe(1)
     } finally {
@@ -470,10 +475,10 @@ describe("AcpRuntime", () => {
     ]
     try {
       // Start both turns without awaiting the first: they must serialise.
-      const firstPromise = runtime.turn({ key, modelId, contents: firstContents }, sink)
-      const secondPromise = runtime.turn({ key, modelId, contents: secondContents }, sink)
-      const first = await firstPromise
-      const second = await secondPromise
+      const firstHandle = await runtime.startTurn({ key, modelId, contents: firstContents }, sink)
+      const secondHandle = await runtime.startTurn({ key, modelId, contents: secondContents }, sink)
+      const first = await firstHandle.done
+      const second = await secondHandle.done
       expect(first.sessionId).toBe(second.sessionId)
       expect(newSessionSpy).toHaveBeenCalledTimes(1)
       const blockTexts = promptSpy.mock.calls.map((call) => JSON.stringify(call[1]))
@@ -488,7 +493,7 @@ describe("AcpRuntime", () => {
     }
   })
 
-  it("keeps storage failures from failing the turn", async () => {
+  it("fails the turn when the session record cannot be persisted", async () => {
     const warnings: Array<{ level: string; message: string }> = []
     const store: SessionStore = {
       load: vi.fn().mockResolvedValue(undefined),
@@ -501,8 +506,11 @@ describe("AcpRuntime", () => {
     } })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
-      expect(typeof outcome.sessionId).toBe("string")
+      // A persist failure fails the turn: handle.done rejects while startTurn
+      // had already resolved, and a warning is logged.
+      await expect(
+        (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      ).rejects.toThrow(/disk full/)
       expect(
         warnings.filter(
           (warning) => warning.level === "warn" && warning.message === "ACP: failed to persist session record",
@@ -523,7 +531,7 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       // An unmapped agy session is answered cancelled without consulting the gateway.
       expect(gatewayRequest).not.toHaveBeenCalled()
@@ -555,7 +563,7 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       expect(gatewayRequest).toHaveBeenCalledTimes(1)
       const answer = writes().find((line) => line.includes('"outcome":{"outcome":"cancelled"'))
@@ -574,12 +582,127 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      await runtime.turn({ key, modelId, contents }, sink)
-      // The session stays in default mode: the runtime never switches agy mode.
+      await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      // The session stays in default mode: the runtime never switches agy mode
+      // and, with no thoughtLevel configured, never applies a config option.
       expect(methodCount("session/set_mode")).toBe(0)
       expect(methodCount("session/set_config_option")).toBe(0)
     } finally {
       await runtime.dispose()
+    }
+  })
+
+  it("applies the thought level after every session creation path", async () => {
+    const sharedConfigOptionCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, {
+      thoughtLevel: "medium",
+      // Each (re)spawn gets its own fake, mirroring real child restarts; all
+      // of them record into the shared call list so assertions span respawns.
+      spawnProcess: () => createFakeAgy("pong", { setConfigOptionCalls: sharedConfigOptionCalls }),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      // Turn 1: first turn creates a fresh agy session via session/new.
+      const first = await (await runtime.startTurn(
+        { key, modelId, contents: [{ role: "user", parts: [{ text: "u1" }] }, { role: "user", parts: [{ text: "u2" }] }] },
+        sink,
+      )).done
+      expect(typeof first.sessionId).toBe("string")
+
+      // Turn 2: contents diverge from the stored tail -> forkAndContinue,
+      // which creates a forked agy session via session/fork.
+      const second = await (await runtime.startTurn(
+        { key, modelId, contents: [{ role: "user", parts: [{ text: "u1" }] }, { role: "user", parts: [{ text: "u3" }] }] },
+        sink,
+      )).done
+      expect(typeof second.sessionId).toBe("string")
+      expect(second.sessionId).not.toBe(first.sessionId)
+
+      // A config option was applied after each creation, with the configured
+      // value.
+      let calls = sharedConfigOptionCalls
+      expect(calls).toHaveLength(2)
+      expect(calls[0]!.sessionId).toBe(first.sessionId)
+      expect(calls[1]!.sessionId).toBe(second.sessionId)
+      for (const call of calls) {
+        expect(call.configId).toBe("thought_level")
+        expect(call.value).toBe("medium")
+      }
+
+      // Reuse the mapped session without respawn (delta, appending u4): no
+      // new config option call.
+      await (await runtime.startTurn(
+        {
+          key,
+          modelId,
+          contents: [
+            { role: "user", parts: [{ text: "u1" }] },
+            { role: "user", parts: [{ text: "u3" }] },
+            { role: "user", parts: [{ text: "u4" }] },
+          ],
+        },
+        sink,
+      )).done
+      expect(sharedConfigOptionCalls).toHaveLength(2)
+
+      // Simulate a child respawn: the next turn re-plans as delta over the
+      // stored mapping (appended u5 keeps contents longer than the stored
+      // fingerprints, so replayFresh does not win), the else branch takes
+      // session/load (wasRespawned), which is the third creation path and
+      // receives the option.
+      const conn = await runtime.ensureConnection()
+      conn.process.kill()
+      await conn.process.exited()
+      const third = await (await runtime.startTurn(
+        {
+          key,
+          modelId,
+          contents: [
+            { role: "user", parts: [{ text: "u1" }] },
+            { role: "user", parts: [{ text: "u3" }] },
+            { role: "user", parts: [{ text: "u4" }] },
+            { role: "user", parts: [{ text: "u5" }] },
+          ],
+        },
+        sink,
+      )).done
+      expect(typeof third.sessionId).toBe("string")
+
+      calls = sharedConfigOptionCalls
+      expect(calls).toHaveLength(3)
+      expect(calls[2]!.sessionId).toBe(second.sessionId)
+      expect(calls[2]!.configId).toBe("thought_level")
+      expect(calls[2]!.value).toBe("medium")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("keeps the turn alive when the option is rejected", async () => {
+    const warns: Array<{ level: string; message: string }> = []
+    const { fake, writeSpy, methodCount } = spawnSpy("pong", { rejectConfigOption: true })
+    const runtime = buildRuntime(fake, {
+      thoughtLevel: "medium",
+      onDiagnostic: (level, message) => warns.push({ level, message }),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      // The option was sent, agy rejected it, and the turn still succeeded.
+      const calls = fake.setConfigOptionCalls
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.sessionId).toBe(outcome.sessionId)
+      expect(calls[0]!.configId).toBe("thought_level")
+      expect(calls[0]!.value).toBe("medium")
+      expect(methodCount("session/prompt")).toBe(1)
+      const warning = warns.find((w) => w.level === "warn" && w.message.includes("thought_level"))
+      expect(warning).toBeDefined()
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
     }
   })
 
@@ -594,7 +717,7 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       expect(outcome.result?.stopReason).toBe("end_turn")
       expect(formRequest).toHaveBeenCalledTimes(1)
@@ -611,7 +734,7 @@ describe("AcpRuntime", () => {
         },
       })
       expect(meta).toEqual({ openCodeSessionID: "ses_1", headless: false })
-      const answers = (fake as unknown as { elicitationResults: unknown[] }).elicitationResults
+      const answers = fake.elicitationResults
       expect(answers).toHaveLength(1)
       expect(answers[0]).toEqual({ action: "accept", content: { q1: "a" } })
     } finally {
@@ -627,10 +750,10 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await runtime.turn({ key, modelId, contents }, sink)
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       expect(formRequest).toHaveBeenCalledTimes(1)
-      const results = (fake as unknown as { elicitationResults: unknown[] }).elicitationResults
+      const results = fake.elicitationResults
       expect(results).toHaveLength(1)
       expect(results[0]).toEqual({ action: "cancel" })
     } finally {
@@ -646,10 +769,96 @@ describe("AcpRuntime", () => {
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      await runtime.turn({ key, modelId, contents, headless: true }, sink)
+      await (await runtime.startTurn({ key, modelId, contents, headless: true }, sink)).done
       expect(formRequest).toHaveBeenCalledTimes(1)
       const [, meta] = formRequest.mock.calls[0]!
       expect(meta).toEqual({ openCodeSessionID: "ses_1", headless: true })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("resolves startTurn before the prompt completes", async () => {
+    const { fake } = spawnSpy("pong", { holdPrompt: true })
+    const runtime = buildRuntime(fake)
+    const updates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updates.push(update) } }
+    try {
+      const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+      // startTurn resolves once the session is established and the prompt is
+      // dispatched, not when the turn completes: the fake agy is held and has
+      // not finished yet.
+      const settled = await Promise.race([
+        handle.done.then((): string => "done"),
+        new Promise<string>((resolve): void => { setTimeout(() => resolve("pending"), 50) }),
+      ])
+      expect(settled).toBe("pending")
+      // The update dispatched during the prompt reached the sink.
+      expect(
+        updates.filter((update) => String(update.update["sessionUpdate"]) === "agent_message_chunk"),
+      ).toHaveLength(1)
+      // Release the held turn so it can complete and the test can tear down.
+      fake.releasePrompt()
+      await handle.done
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("serialises the next turn on turn completion", async () => {
+    const { fake, methodCount } = spawnSpy("pong", { holdPrompt: true, sessionCount: 2 })
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const handle1 = await runtime.startTurn({ key, modelId, contents }, sink)
+      // Start the second turn for the same session before the first finishes.
+      const handle2Promise = runtime.startTurn({ key, modelId, contents }, sink)
+      // The second turn must not resolve while the first is held: the
+      // per-session queue serialises on turn completion, not on start.
+      const settled2 = await Promise.race([
+        handle2Promise.then((): string => "done"),
+        new Promise<string>((resolve): void => { setTimeout(() => resolve("pending"), 50) }),
+      ])
+      expect(settled2).toBe("pending")
+      // The fake agy has only received the first prompt so far.
+      expect(methodCount("session/prompt")).toBe(1)
+      // Release the first turn: it completes, then the second is dispatched.
+      fake.releasePrompt()
+      await handle1.done
+      const handle2 = await handle2Promise
+      await handle2.done
+      // The second prompt was sent only after the first ended.
+      expect(methodCount("session/prompt")).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("settles handle.done when commitTurn fails and does not deadlock the queue", async () => {
+    let saveCalls = 0
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: async (): Promise<void> => {
+        saveCalls += 1
+        if (saveCalls === 1) {
+          throw new Error("disk full")
+        }
+      },
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake } = spawnSpy("pong", { sessionCount: 2 })
+    const runtime = buildRuntime(fake, { store })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      // startTurn resolves at dispatch, before commitTurn runs.
+      const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+      // commitTurn persists after the prompt completes; save throws once, so
+      // handle.done rejects while startTurn had already resolved.
+      await expect(handle.done).rejects.toThrow(/disk full/)
+      // The queue released: the next turn for the same session still proceeds.
+      const next = await runtime.startTurn({ key, modelId, contents }, sink)
+      await expect(next.done).resolves.toMatchObject({ sessionId: expect.any(String) })
+      expect(saveCalls).toBe(2)
     } finally {
       await runtime.dispose()
     }

@@ -10,10 +10,14 @@
 - Thinking frames: native Gemini `{ text, thought: true }` streaming with `thoughtsTokenCount` in final usage; reasoning is filtered from outgoing prompts and fingerprints and never replayed to agy.
 - Question bridge: agy `elicitation/create` maps to an OpenCode form (single-select, multi-select, free text), with a headless fallback to the numbered text question.
 - Prompt policy: OpenCode-only guidance is trimmed from the agy system prompt and the agy overlay is appended; the `context` hook is registered per provider with `providerID: "antigravity-acp"` and a failed trim degrades to the untrimmed prompt with a warning.
+- Progressive delivery on the ACP transport: `AcpTransport.fetch` returns the SSE response before the turn completes and `SseSynthesizer` delivers frames incrementally; a failure before the first byte still rejects the request, while a failure after the first byte is delivered inside the stream so the client never hangs on an open connection.
+- Config key `acp_thought_level` (`"low" | "medium" | "high" | "xhigh"`, default `"high"`): the reasoning effort (`thought_level`) applied to every `agy acp` session through `session/set_config_option` right after `session/set_model`, on new, loaded, and forked sessions. The user's own agy CLI settings never reach ACP sessions because the plugin always runs `agy acp --gemini-dir <managed dir>` with its own managed Gemini root, so `acp_thought_level` is the only lever.
 
 ### Changed
 - `acp_mcp_scope` default changes from `isolated` to `managed`.
 - The ACP permission bridge now answers `session/request_permission` through OpenCode's permission rules; an allow answer grants execution in agy. The session stays in `default` mode, and the ACP answer no longer answers the handshake only.
+- Identity-signal failures (TOS disable, verification required, auth failure) that surface during prompt dispatch or completion now deliver the failure inside the stream and set the account flags (`tosDisabled`, `verificationRequired`) instead of rejecting `fetch`, because `AcpTransport.fetch` returns the SSE response before the turn completes.
+- ACP models now advertise the native Antigravity limits for the same family (`antigravity-gemini-4-neon` and `antigravity-gemini-4-hydrogen` → context 1048576, output 262144) instead of the OpenCode defaults, so the session compaction trigger is derived from the advertised limit via `trigger = limit − reserve` (measured ACP session window: limit 1048576, reserve 157286, compactionTrigger 891290) instead of collapsing to 180000 under the OpenCode default limit of 200000.
 
 ## [2.5.0] - 2026-12-14
 
