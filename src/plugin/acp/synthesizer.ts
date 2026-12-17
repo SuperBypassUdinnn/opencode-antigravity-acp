@@ -157,6 +157,9 @@ export class SseSynthesizer {
         const status = u.update["status"]
         const titleStr = typeof title === "string" ? title : undefined
         const statusStr = typeof status === "string" ? status : undefined
+        const toolCallId = u.update["toolCallId"]
+        const toolCallIdStr =
+          typeof toolCallId === "string" && toolCallId.length > 0 ? toolCallId : undefined
         const id = u.update["id"]
         const idStr = typeof id === "string" && id.length > 0 ? id : undefined
         const call = { title: titleStr, status: statusStr, toolSummary }
@@ -178,9 +181,10 @@ export class SseSynthesizer {
           return
         }
 
-        // summary mode: one narration line per tool call, keyed by id then
-        // title then status; updates with no derivable key are skipped.
-        const key = idStr ?? titleStr ?? statusStr
+        // summary mode: one narration line per tool call, keyed by the agy
+        // toolCallId (the live wire field) with id as fallback, then title,
+        // then status; updates with no derivable key are skipped.
+        const key = toolCallIdStr ?? idStr ?? titleStr ?? statusStr
         if (key === undefined) {
           return
         }

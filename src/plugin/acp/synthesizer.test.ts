@@ -139,6 +139,31 @@ describe("SseSynthesizer", () => {
     expect(narrations).toHaveLength(1)
   })
 
+  it("reads the tool call id from the ACP toolCallId field", () => {
+    const s = synth()
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc_1",
+        title: "echo test",
+        status: "execute",
+      },
+    })
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc_2",
+        title: "echo test",
+        status: "execute",
+      },
+    })
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => c.includes("[tool] echo test"))
+    expect(narrations).toHaveLength(2)
+  })
+
   it("usage_update accumulated, not emitted per notification; final frame carries turn-result usage", () => {
     const s = synth()
     s.onUpdate(usageUpdate({ outputTokens: 3, totalTokens: 13 }))
