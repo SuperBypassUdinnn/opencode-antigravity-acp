@@ -75,6 +75,16 @@ Eleven config keys in `~/.config/opencode/antigravity.json` (config file only, n
 | `acp_thought_level` | `"low" | "medium" | "high" | "xhigh"` | `"high"` | Reasoning effort (`thought_level`) applied to every `agy acp` ACP session through `session/set_config_option` right after `session/set_model`; `high` is agy's own default. The user's own agy CLI settings never reach ACP sessions because the plugin always runs `agy acp --gemini-dir <managed dir>` with its own managed Gemini root, so `acp_thought_level` is the only lever. Credentials stay in `~/.config/antigravity` and are shared, not per-session. Config file only, no environment variable override. |
 | `acp_tool_narration` | `"summary" | "full" | "off"` | `"summary"` | How the ACP transport narrates agy tool calls into the OpenCode transcript: `summary` (default) emits one short `[tool]` line per tool call, `full` restores the previous per-status-change narration, and `off` emits no tool narration at all. Config file only, no environment variable override. |
 
+### ACP tool narration output
+
+With `acp_tool_narration: "summary"` (the default), each agy tool call produces one short assistant-text line in the transcript:
+
+```
+[tool] <label>
+```
+
+`<label>` is agy's `toolSummary` when available, otherwise the tool title, truncated to 60 characters (longer labels end with `...`). A call that ends in a failed, errored or cancelled status emits one additional failure line naming the status (`[tool] <label> <status>`). `full` restores the previous per-status-change narration (one line per status change, repeating the title); `off` emits no tool narration. The raw command is truncated to 60 characters and is never repeated on every status change.
+
 ### What an ACP model is and is not
 
 An `antigravity-acp` model runs inside `agy`, not inside OpenCode. OpenCode-side tools are never forwarded: the transport sends only the prompt content, so the model cannot use OpenCode plugins (for example a desktop-control plugin), OpenCode's LSP or web-search tools, or this plugin's own `google_search` tool. What the model can use is agy's own capability surface — its built-in tools, its MCP servers, and its plugins/customizations — all governed by `acp_mcp_scope` (`isolated` default, `inherit`, `custom`). The model chosen in OpenCode is applied to the agy session via `session/set_model`; agy canonicalizes the id it echoes (for example `gemini-4-hydrogen-high` is echoed as `gemini-4-hydrogen`). Tool execution is opt-in and risky: by default agy's tools cannot run over ACP, and `acp_auto_approve: true` starts agy with `--dangerously-skip-permissions`, which lets the model read and write files and execute processes in the workspace without asking. Every agy tool request is answered through OpenCode's permission rules (`ctx.permission.assert`) mapped to OpenCode categories; an allow answer grants execution in agy, a deny or cancel blocks it. The session stays in `default` mode so every tool asks unless `acp_auto_approve` is explicitly enabled. See [ACP transport](docs/ARCHITECTURE.md#acp-transport) for the full model-fidelity and permission-semantics detail.

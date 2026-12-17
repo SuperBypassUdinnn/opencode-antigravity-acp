@@ -1,7 +1,7 @@
 # Plan 04: ACP Tool Narration
 
 - **Target Issues**: #30 (fork tracker)
-- **Status**: In Progress
+- **Status**: Done
 - **Primary Stack**: TypeScript (OpenCode plugin), agy CLI over ACP
 
 ## 1. Context & Objectives
@@ -41,10 +41,10 @@ Parent plan: [`02-agy-acp-integration.md`](./02-agy-acp-integration.md)
 
 ## 3. Implementation Steps
 
-- [ ] Task 1: Render the narration text in the dialect (label, truncation, failure status, modes).
-- [ ] Task 2: Emit one narration line per tool call in the synthesizer.
-- [ ] Task 3: Add `acp_tool_narration` and wire it from the configuration to the synthesizer.
-- [ ] Task 4: Co-evolve the live engine and end-to-end suites and update the documentation.
+- [x] Task 1: Render the narration text in the dialect (label, truncation, failure status, modes).
+- [x] Task 2: Emit one narration line per tool call in the synthesizer.
+- [x] Task 3: Add `acp_tool_narration` and wire it from the configuration to the synthesizer.
+- [x] Task 4: Co-evolve the live engine and end-to-end suites and update the documentation.
 
 ## 4. Verification Gate
 

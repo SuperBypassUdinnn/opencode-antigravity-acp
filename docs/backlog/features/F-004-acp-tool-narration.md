@@ -28,22 +28,22 @@ Out of scope: the ACP protocol contract, the way OpenCode renders tool parts (th
 
 ## 2. Implementation Checklist
 
-- [ ] Render the narration text from the agy tool-call id, the `toolSummary` and the title, with the label truncated to 60 characters.
-- [ ] Emit exactly one narration line per tool call instead of one line per status change.
-- [ ] Report a failed, errored or cancelled tool call with one extra line that names the failure.
-- [ ] Add `acp_tool_narration` to the configuration schema with the values `summary`, `full` and `off`, and the default `summary`.
-- [ ] Keep the previous per-status narration reachable through `acp_tool_narration: "full"`.
-- [ ] Update the live engine and end-to-end suites to the new contract, without deleting or weakening assertions.
-- [ ] Update `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, the plan and this feature log.
+- [x] Render the narration text from the agy tool-call id, the `toolSummary` and the title, with the label truncated to 60 characters.
+- [x] Emit exactly one narration line per tool call instead of one line per status change.
+- [x] Report a failed, errored or cancelled tool call with one extra line that names the failure.
+- [x] Add `acp_tool_narration` to the configuration schema with the values `summary`, `full` and `off`, and the default `summary`.
+- [x] Keep the previous per-status narration reachable through `acp_tool_narration: "full"`.
+- [x] Update the live engine and end-to-end suites to the new contract, without deleting or weakening assertions.
+- [x] Update `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, the plan and this feature log.
 
 ## 3. Objective Verification Matrix
 
 | Command | Result | Notes |
 | :--- | :--- | :--- |
-| `python3 scripts/verify_pipeline.py` | PENDING | |
-| `python3 scripts/sync_backlog_status.py --check` | PENDING | |
-| `npx tsx script/test-acp-engine.ts permission` | PENDING | |
-| `npm run build && npm run test:e2e:acp` | PENDING | |
+| `python3 scripts/verify_pipeline.py` | PASS | typecheck, knip, doc drift, and vitest all green |
+| `python3 scripts/sync_backlog_status.py --check` | PASS | plan and backlog status parity verified |
+| `npx tsx script/test-acp-engine.ts permission` | PASS | exactly one `[tool]` narration line, no failure word, `acp-engine-ok` marker present against real agy 1.5.30 |
+| `npm run build && npm run test:e2e:acp` | NOT PERFORMED | `opencode serve` v2.5.1 in this environment never writes a `server password <token>` line to its log or stdout, so `startServer` aborts at `readServerPassword()` before any scenario runs; blocker reported, no scenario weakened |
 
 ## 4. Rulings
 

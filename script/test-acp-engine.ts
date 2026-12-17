@@ -123,15 +123,20 @@ async function checkPermissionAllowGrantsExecution(): Promise<CheckResult> {
       transport,
       ["Use your shell/command tool to run exactly: echo acp-engine-ok. Then report the output. Do not use any other tool."],
     )
-    const toolFailed = /\[tool\][^"]* failed/.test(body)
-    const toolCompleted = /\[tool\][^"]* completed/.test(body)
-    const executed = toolCompleted && !toolFailed
+    // Under the summary contract every tool call produces exactly one
+    // `[tool]` narration line. The line is embedded in SSE `data:` frames,
+    // so match the narration marker on its line rather than anchoring to
+    // the line start. A failure call adds a line carrying a failure word.
+    const narrationLines = body.match(/\[tool\][^\n]*/g) ?? []
+    const exactlyOne = narrationLines.length === 1
+    const noFailureWord = narrationLines.every((line) => !/failed|error|cancelled/i.test(line))
+    const executed = exactlyOne && noFailureWord && body.includes("acp-engine-ok")
     return {
       name: "permission",
       status: executed ? "PASS" : "FAIL",
       detail: executed
-        ? "the allowed tool ran and its completion reached the stream"
-        : "the allowed tool did not run; agy denied the permission",
+        ? "exactly one narration line, no failure word, and the acp-engine-ok marker reached the stream"
+        : `narration contract not met: narrationLines=${narrationLines.length}, markerAcpEngineOk=${body.includes("acp-engine-ok")}`,
       evidence: logPath,
     }
   } catch (error) {
