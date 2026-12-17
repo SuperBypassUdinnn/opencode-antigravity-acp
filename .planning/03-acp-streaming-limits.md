@@ -28,9 +28,9 @@ Parent plan: [`02-agy-acp-integration.md`](./02-agy-acp-integration.md)
 
 ## 3. Implementation Steps
 
-- [ ] Task 1: Stream ACP responses progressively, with a defined mid-turn failure shape.
-- [ ] Task 2: Register ACP models with the native provider limits for the same family.
-- [ ] Task 3: Add `acp_thought_level` and apply it to every ACP session.
+- [x] Task 1: Stream ACP responses progressively, with a defined mid-turn failure shape.
+- [x] Task 2: Register ACP models with the native provider limits for the same family.
+- [x] Task 3: Add `acp_thought_level` and apply it to every ACP session.
 - [x] Task 4: Extend the live engine suite and the end-to-end harness, and update the documentation.
 
 ## 4. Verification Gate
@@ -39,5 +39,5 @@ Parent plan: [`02-agy-acp-integration.md`](./02-agy-acp-integration.md)
 python3 scripts/verify_pipeline.py
 python3 scripts/sync_backlog_status.py --check
 npm run build && npm run test:e2e:acp
-npx tsx script/test-acp-engine.ts permission session-reuse mcp question thinking
+npx tsx script/test-acp-engine.ts permission session-reuse mcp question thinking streaming
 ```

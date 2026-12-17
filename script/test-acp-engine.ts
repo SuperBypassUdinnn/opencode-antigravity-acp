@@ -560,7 +560,11 @@ async function checkStreaming(): Promise<CheckResult> {
     const body = Buffer.concat(chunks).toString("utf8")
     writeFileSync(logPath, body)
     const firstChunkDelta = firstChunkMs === null ? null : firstChunkMs - t0
-    const streamedFor =
+    // `lastChunkMs` is captured when the `done` frame arrives, inside the
+    // reader loop, while `closeMs` is captured after the loop exits, so the
+    // two can differ by a few milliseconds. Report the first-to-last-chunk
+    // gap, computed from a single timestamp source.
+    const firstToLastChunkGapMs =
       firstChunkMs === null || lastChunkMs === null ? null : lastChunkMs - firstChunkMs
     const closeMs = Date.now() - t0
     if (firstChunkMs === null) {
@@ -579,18 +583,18 @@ async function checkStreaming(): Promise<CheckResult> {
         evidence: logPath,
       }
     }
-    if (streamedFor === null || streamedFor < STREAMING_FIRST_CHUNK_GAP_MS) {
+    if (firstToLastChunkGapMs === null || firstToLastChunkGapMs < STREAMING_FIRST_CHUNK_GAP_MS) {
       return {
         name: "streaming",
         status: "FAIL",
-        detail: `first chunk at ${firstChunkDelta} ms and stream close at ${closeMs} ms are only ${streamedFor ?? 0} ms apart, below the ${STREAMING_FIRST_CHUNK_GAP_MS} ms gap threshold (no visible progressive delivery)`,
+        detail: `first chunk at ${firstChunkDelta} ms and last chunk at ${firstToLastChunkGapMs === null ? 0 : firstChunkDelta + firstToLastChunkGapMs} ms are only ${firstToLastChunkGapMs ?? 0} ms apart (first-to-last-chunk gap), below the ${STREAMING_FIRST_CHUNK_GAP_MS} ms threshold (no visible progressive delivery)`,
         evidence: logPath,
       }
     }
     return {
       name: "streaming",
       status: "PASS",
-      detail: `headers at ${headersMs} ms; first chunk at ${firstChunkDelta} ms; stream closed at ${closeMs} ms; first-to-close gap ${streamedFor} ms (>= ${STREAMING_FIRST_CHUNK_GAP_MS} ms threshold); ${chunks.length} chunks, ${totalBytes} bytes`,
+      detail: `headers at ${headersMs} ms; first chunk at ${firstChunkDelta} ms; stream closed at ${closeMs} ms; first-to-last-chunk gap ${firstToLastChunkGapMs} ms (>= ${STREAMING_FIRST_CHUNK_GAP_MS} ms threshold); ${chunks.length} chunks, ${totalBytes} bytes`,
       evidence: logPath,
     }
   } catch (error) {
