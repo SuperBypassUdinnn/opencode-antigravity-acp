@@ -31,3 +31,9 @@ Three defects in the `antigravity-acp` provider make the ACP path diverge from t
 | `python3 scripts/sync_backlog_status.py --check` | PASS | exit 0: planning and backlog parity verified |
 | `npx tsx script/test-acp-engine.ts permission session-reuse mcp question thinking streaming` | PASS | exit 0: permission PASS, session-reuse PASS, mcp PASS, question PASS, thinking NOT PERFORMED (no thought chunk emitted in the turn; thought_level=high reported), streaming PASS (headers 1293 ms, first chunk 3759 ms, stream closed 4169 ms, first-to-last-chunk gap 410 ms >= 200 ms threshold, 5 chunks / 671 bytes) |
 | `npm run build && npm run test:e2e:acp` | PASS | build exit 0; 15 scenarios: 13 passed, 0 failed, 2 not performed (permission deny/ask-wait blocked by auto-allow environment). Compaction: context limit 1048576, compaction trigger 891290 (reserve 157286), well above the old 180000. Streaming: persisted time.firstToken 1420 ms before time.streamed. |
+| Live E2E TOS/auth in-stream failure | NOT PERFORMED | A real TOS disable, verification-required, or auth failure cannot be triggered without a flagged agy account; identity-signal in-stream delivery is covered by unit tests instead (see `tos-notice`, `tos-notice-mid-stream`, auth failure cases). |
+
+## 4. Rulings
+
+**Fallback model limit.** `src/plugin/acp/model-limits.ts` falls back to `{ context: 200000, output: 64000 }` for ACP model IDs without a native definition (e.g. `gemini-pro-orchestrator-*`). This is intentional and mirrors the native provider's own `limitsOf` fallback in `src/plugin/config/models-v2.ts`. The figure `32000` cited in the issue was the OpenCode default output limit observed before the change, not a target: ACP models without a native definition keep the native fallback, not the OpenCode default.
+

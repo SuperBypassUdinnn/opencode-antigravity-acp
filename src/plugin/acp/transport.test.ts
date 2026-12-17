@@ -1112,6 +1112,52 @@ describe("AcpTransport", () => {
         rmSync(root, { recursive: true, force: true })
       }
     })
+
+    it("forwards thought_level to every fresh agy session", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        thoughtLevel: "medium",
+        spawnProcess: () => createFakeAgy("catalog", { setConfigOptionCalls: configCalls }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(
+        configCalls.some((c) => c.configId === "thought_level" && c.value === "medium"),
+      ).toBe(true)
+    })
+
+    it("undefined thoughtLevel never sends set_config_option", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("catalog", { setConfigOptionCalls: configCalls }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(configCalls.some((c) => c.configId === "thought_level")).toBe(false)
+    })
+
+    it("rejected thought_level does not fail the turn", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        thoughtLevel: "medium",
+        spawnProcess: () =>
+          createFakeAgy("catalog", { setConfigOptionCalls: configCalls, rejectConfigOption: true }),
+      })
+      const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(
+        configCalls.some((c) => c.configId === "thought_level" && c.value === "medium"),
+      ).toBe(true)
+    })
   })
 })
 

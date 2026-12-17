@@ -125,6 +125,7 @@ export class AcpTransport {
     registry?: ChildRegistry
     permission?: PermissionGateway
     forms?: FormGateway
+    thoughtLevel?: "low" | "medium" | "high" | "xhigh"
   }) {
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
     this.store = opts.store ?? createMemorySessionStore()
@@ -147,6 +148,7 @@ export class AcpTransport {
           fallback: opts.config.permissionFallback,
           onDiagnostic: opts.config.onDiagnostic ?? (() => {}),
         }),
+        thoughtLevel: opts.thoughtLevel,
       })
   }
 

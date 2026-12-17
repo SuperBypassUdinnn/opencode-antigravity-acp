@@ -16,6 +16,7 @@
 ### Changed
 - `acp_mcp_scope` default changes from `isolated` to `managed`.
 - The ACP permission bridge now answers `session/request_permission` through OpenCode's permission rules; an allow answer grants execution in agy. The session stays in `default` mode, and the ACP answer no longer answers the handshake only.
+- Identity-signal failures (TOS disable, verification required, auth failure) that surface during prompt dispatch or completion now deliver the failure inside the stream and set the account flags (`tosDisabled`, `verificationRequired`) instead of rejecting `fetch`, because `AcpTransport.fetch` returns the SSE response before the turn completes.
 - ACP models now advertise the native Antigravity limits for the same family (`antigravity-gemini-4-neon` and `antigravity-gemini-4-hydrogen` → context 1048576, output 262144) instead of the OpenCode defaults, so the session compaction trigger is derived from the advertised limit via `trigger = limit − reserve` (measured ACP session window: limit 1048576, reserve 157286, compactionTrigger 891290) instead of collapsing to 180000 under the OpenCode default limit of 200000.
 
 ## [2.5.0] - 2026-12-14

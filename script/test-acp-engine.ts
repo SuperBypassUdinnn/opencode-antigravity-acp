@@ -421,7 +421,17 @@ async function checkThinking(): Promise<CheckResult> {
   const root = mkdtempSync(join(tmpdir(), "acp-engine-thinking-"))
   const work = join(root, "work")
   mkdirSync(work, { recursive: true })
-  const transport = new AcpTransport({ config: engineConfig(root), cwd: work, permission: allowGateway() })
+  const diagnostics: string[] = []
+  const transport = new AcpTransport({
+    config: engineConfig(root),
+    cwd: work,
+    permission: allowGateway(),
+    thoughtLevel: "medium",
+    onDiagnostic: (level, message, fields) => {
+      if (level === "warn") console.error(`[engine] warn: ${message}`)
+      diagnostics.push(`${level}: ${message}${fields ? ` ${JSON.stringify(fields)}` : ""}`)
+    },
+  })
   try {
     const { body, logPath } = await runTurn(
       transport,
@@ -452,12 +462,21 @@ async function checkThinking(): Promise<CheckResult> {
           ?.thoughtsTokenCount
       }
     }
-    const thoughtLevelNote = "applied thought_level=high (the engine transport passes no thoughtLevel override, so agy's default applies; the plugin config acp_thought_level defaults to 'high')"
+    const appliedNote = "applied thought_level=medium (explicit engine transport override; acp_thought_level defaults to 'high' in the plugin config)"
+    const rejected = diagnostics.some((d) => d.includes("failed to apply thought_level"))
+    if (rejected) {
+      return {
+        name: "thinking",
+        status: "FAIL",
+        detail: `agy rejected the thought_level option on the live session; ${appliedNote}; diagnostics: ${diagnostics.join("; ")}`,
+        evidence: logPath,
+      }
+    }
     if (!thoughtEmitted) {
       return {
         name: "thinking",
         status: "NOT PERFORMED",
-        detail: `agy emitted no thought chunk in this turn (thought chunks are intermittent); ${thoughtLevelNote}`,
+        detail: `agy emitted no thought chunk in this turn (thought chunks are intermittent); ${appliedNote}; no thought_level rejection was logged`,
         evidence: logPath,
       }
     }
@@ -466,8 +485,8 @@ async function checkThinking(): Promise<CheckResult> {
       name: "thinking",
       status: ok ? "PASS" : "FAIL",
       detail: ok
-        ? `thought streamed as a native part { text, thought: true } and the final usage frame carries thoughtsTokenCount; ${thoughtLevelNote}`
-        : `thought part or usage frame malformed (nativePart=${thoughtPartIsNative}, thoughtsTokenCount=${JSON.stringify(thoughtsTokenCount)}; ${thoughtLevelNote})`,
+        ? `thought streamed as a native part { text, thought: true } and the final usage frame carries thoughtsTokenCount; ${appliedNote}`
+        : `thought part or usage frame malformed (nativePart=${thoughtPartIsNative}, thoughtsTokenCount=${JSON.stringify(thoughtsTokenCount)}; ${appliedNote})`,
       evidence: logPath,
     }
   } catch (error) {

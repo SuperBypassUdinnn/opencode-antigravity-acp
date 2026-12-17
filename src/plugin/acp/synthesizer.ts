@@ -212,7 +212,9 @@ export class SseSynthesizer {
         ],
       })}\n\n`,
     )
-    console.warn(`ACP: turn failed; delivering error in stream: ${message}`)
+    import("../logger").then(({ createLogger }) => {
+      createLogger("acp-synthesizer").warn("ACP: turn failed; delivering error in stream", { message })
+    })
     this.close()
   }
 
