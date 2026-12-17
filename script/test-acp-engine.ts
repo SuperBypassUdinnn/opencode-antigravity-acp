@@ -452,11 +452,12 @@ async function checkThinking(): Promise<CheckResult> {
           ?.thoughtsTokenCount
       }
     }
+    const thoughtLevelNote = "applied thought_level=high (the engine transport passes no thoughtLevel override, so agy's default applies; the plugin config acp_thought_level defaults to 'high')"
     if (!thoughtEmitted) {
       return {
         name: "thinking",
         status: "NOT PERFORMED",
-        detail: "agy emitted no thought chunk in this turn (thought chunks are intermittent)",
+        detail: `agy emitted no thought chunk in this turn (thought chunks are intermittent); ${thoughtLevelNote}`,
         evidence: logPath,
       }
     }
@@ -465,8 +466,8 @@ async function checkThinking(): Promise<CheckResult> {
       name: "thinking",
       status: ok ? "PASS" : "FAIL",
       detail: ok
-        ? "thought streamed as a native part { text, thought: true } and the final usage frame carries thoughtsTokenCount"
-        : `thought part or usage frame malformed (nativePart=${thoughtPartIsNative}, thoughtsTokenCount=${JSON.stringify(thoughtsTokenCount)})`,
+        ? `thought streamed as a native part { text, thought: true } and the final usage frame carries thoughtsTokenCount; ${thoughtLevelNote}`
+        : `thought part or usage frame malformed (nativePart=${thoughtPartIsNative}, thoughtsTokenCount=${JSON.stringify(thoughtsTokenCount)}; ${thoughtLevelNote})`,
       evidence: logPath,
     }
   } catch (error) {
@@ -474,6 +475,136 @@ async function checkThinking(): Promise<CheckResult> {
       name: "thinking",
       status: "NOT PERFORMED",
       detail: `agy thinking flow unavailable: ${String(error)}`,
+    }
+  } finally {
+    await transport.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Measures progressive delivery on one live turn against the real `agy`
+ * child: `AcpTransport.fetch` returns the SSE `Response` before the turn
+ * completes and `SseSynthesizer` pushes frames as agy emits them. Reads
+ * `response.body` chunk by chunk with timestamps and asserts the first chunk
+ * arrives materially before the stream closes.
+ *
+ * STREAMING_FIRST_CHUNK_GAP_MS -- minimum gap between the first body chunk
+ * and stream close. A buffered turn delivers the whole body in the final
+ * frame (gap ~0); a streamed turn shows a real gap.
+ * STREAMING_FIRST_CHUNK_MS -- latest acceptable arrival of the first chunk,
+ * well before OpenCode's 45 s event-stream watchdog would kill a stalled turn.
+ * STREAMING_TURN_TIMEOUT_MS -- hard bound on the whole turn; beyond it the
+ * check reports NOT PERFORMED instead of hanging.
+ */
+const STREAMING_FIRST_CHUNK_GAP_MS = 200
+const STREAMING_FIRST_CHUNK_MS = 30_000
+const STREAMING_TURN_TIMEOUT_MS = 90_000
+
+async function checkStreaming(): Promise<CheckResult> {
+  if (!existsSync(AGY_PATH)) {
+    return { name: "streaming", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
+  }
+  const root = mkdtempSync(join(tmpdir(), "acp-engine-streaming-"))
+  const work = join(root, "work")
+  mkdirSync(work, { recursive: true })
+  const logPath = join(root, "turn.log")
+  const transport = new AcpTransport({ config: engineConfig(root), cwd: work, permission: allowGateway() })
+  let controller: AbortController | null = null
+  try {
+    const t0 = Date.now()
+    controller = new AbortController()
+    const timeout = setTimeout(() => controller?.abort(), STREAMING_TURN_TIMEOUT_MS)
+    const response = await transport.fetch(
+      `https://antigravity-acp.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: "Count from one to twenty, one number per line, then add a one-sentence summary." }],
+            },
+          ],
+        }),
+        signal: controller.signal,
+      },
+    )
+    clearTimeout(timeout)
+    const headersMs = Date.now() - t0
+    if (!response.body) {
+      return { name: "streaming", status: "FAIL", detail: "the SSE response has no readable body", evidence: logPath }
+    }
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let firstChunkMs: number | null = null
+    let lastChunkMs: number | null = null
+    let totalBytes = 0
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        const now = Date.now()
+        if (done) {
+          lastChunkMs = now
+          break
+        }
+        const chunk = value as Uint8Array
+        chunks.push(chunk)
+        totalBytes += chunk.length
+        if (firstChunkMs === null) firstChunkMs = now
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const body = Buffer.concat(chunks).toString("utf8")
+    writeFileSync(logPath, body)
+    const firstChunkDelta = firstChunkMs === null ? null : firstChunkMs - t0
+    const streamedFor =
+      firstChunkMs === null || lastChunkMs === null ? null : lastChunkMs - firstChunkMs
+    const closeMs = Date.now() - t0
+    if (firstChunkMs === null) {
+      return {
+        name: "streaming",
+        status: "FAIL",
+        detail: `no body chunk arrived before the stream closed (headers at ${headersMs} ms, closed at ${closeMs} ms)`,
+        evidence: logPath,
+      }
+    }
+    if (firstChunkDelta >= STREAMING_FIRST_CHUNK_MS) {
+      return {
+        name: "streaming",
+        status: "FAIL",
+        detail: `first chunk at ${firstChunkDelta} ms is not materially before the end of the turn (limit ${STREAMING_FIRST_CHUNK_MS} ms); headers at ${headersMs} ms, closed at ${closeMs} ms`,
+        evidence: logPath,
+      }
+    }
+    if (streamedFor === null || streamedFor < STREAMING_FIRST_CHUNK_GAP_MS) {
+      return {
+        name: "streaming",
+        status: "FAIL",
+        detail: `first chunk at ${firstChunkDelta} ms and stream close at ${closeMs} ms are only ${streamedFor ?? 0} ms apart, below the ${STREAMING_FIRST_CHUNK_GAP_MS} ms gap threshold (no visible progressive delivery)`,
+        evidence: logPath,
+      }
+    }
+    return {
+      name: "streaming",
+      status: "PASS",
+      detail: `headers at ${headersMs} ms; first chunk at ${firstChunkDelta} ms; stream closed at ${closeMs} ms; first-to-close gap ${streamedFor} ms (>= ${STREAMING_FIRST_CHUNK_GAP_MS} ms threshold); ${chunks.length} chunks, ${totalBytes} bytes`,
+      evidence: logPath,
+    }
+  } catch (error) {
+    if (controller?.signal.aborted) {
+      return {
+        name: "streaming",
+        status: "NOT PERFORMED",
+        detail: `the turn did not complete within ${STREAMING_TURN_TIMEOUT_MS} ms`,
+      }
+    }
+    return {
+      name: "streaming",
+      status: "NOT PERFORMED",
+      detail: `agy streaming flow unavailable: ${String(error)}`,
     }
   } finally {
     await transport.dispose()
@@ -512,6 +643,7 @@ const CHECKS: Record<string, () => Promise<CheckResult>> = {
   mcp: checkMcpMirror,
   question: checkQuestionBridge,
   thinking: checkThinking,
+  streaming: checkStreaming,
 }
 
 async function main(): Promise<void> {

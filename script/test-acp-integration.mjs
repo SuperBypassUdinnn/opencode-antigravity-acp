@@ -499,6 +499,88 @@ async function scenarioQuestionHeadless() {
   }
 }
 
+const ACP_NATIVE_CONTEXT_LIMIT = 1048576 // antigravity-gemini-4-neon / -hydrogen: context 1048576, output 262144
+const OLD_COMPACTION_TRIGGER = 180000 // trigger under the old OpenCode-default limit of 200000
+const STREAMING_GAP_MS = 100 // minimum firstToken-to-streamed gap that counts as visible progressive delivery
+
+async function scenarioCompactionTrigger() {
+  const name = "compaction: trigger derived from the advertised limit of the selected ACP model"
+  const sessionID = "ses_acp_compaction"
+  try {
+    const turn = await runTurn(sessionID, "Reply with exactly: ACP_COMPACTION_OK")
+    if (turn.code !== 0) return recordFinding(name, "FAIL", `turn exited ${turn.code}: ${turn.errors.slice(-300)}`)
+    if (!turn.output.includes("ACP_COMPACTION_OK")) {
+      return recordFinding(name, "FAIL", `turn did not echo the marker: ${turn.output.slice(-500)}`)
+    }
+    let raw = ""
+    let context
+    try {
+      raw = await api("GET", `/api/experimental/session/${sessionID}/context/usage`)
+      context = JSON.parse(raw)
+    } catch (error) {
+      return recordFinding(name, "NOT PERFORMED", `the context usage endpoint did not answer: ${String(error)}`)
+    }
+    const window = context && context.data && context.data.window
+    const limit = window && window.limit
+    const trigger = window && window.compactionTrigger
+    const reserve = window && window.reserve
+    if (limit !== ACP_NATIVE_CONTEXT_LIMIT) {
+      return recordFinding(
+        name,
+        "FAIL",
+        `advertised context limit is ${JSON.stringify(limit)}, expected the native ${ACP_NATIVE_CONTEXT_LIMIT} ` +
+          `(the OpenCode default 200000 would collapse the compaction trigger to ${OLD_COMPACTION_TRIGGER}); raw context response: ${raw.slice(0, 600)}`,
+      )
+    }
+    if (typeof trigger !== "number" || !Number.isFinite(trigger) || trigger <= OLD_COMPACTION_TRIGGER || trigger > limit) {
+      return recordFinding(
+        name,
+        "FAIL",
+        `compaction trigger ${JSON.stringify(trigger)} is not derived from the native limit ${limit} ` +
+          `(expected a finite number well above the old ${OLD_COMPACTION_TRIGGER}, at most ${limit})`,
+      )
+    }
+    return recordFinding(
+      name,
+      "PASS",
+      `context limit ${limit} (native Gemini 4 limit) with compaction trigger ${trigger}` +
+        (reserve != null ? ` (reserve ${reserve})` : "") +
+        `, well above the old ${OLD_COMPACTION_TRIGGER} trigger`,
+    )
+  } catch (error) {
+    return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
+  }
+}
+
+async function scenarioStreamingTiming() {
+  const name = "streaming: persisted message time.firstToken is materially before time.streamed"
+  const sessionID = "ses_acp_streaming"
+  try {
+    const turn = await runTurn(sessionID, "Write a short paragraph of exactly five sentences about a lighthouse keeper.")
+    if (turn.code !== 0) return recordFinding(name, "FAIL", `turn exited ${turn.code}: ${turn.errors.slice(-300)}`)
+    const messages = JSON.parse(await api("GET", `/api/session/${sessionID}/message?order=desc&limit=8`))
+    const assistant = messages.data?.find((m) => m.type === "assistant")
+    if (!assistant) return recordFinding(name, "FAIL", `no assistant message in the session transcript`)
+    const time = assistant?.time
+    const firstToken = time?.firstToken
+    const streamed = time?.streamed
+    if (typeof firstToken !== "number" || typeof streamed !== "number") {
+      return recordFinding(name, "FAIL", `assistant message has no numeric timing: time=${JSON.stringify(time)}`)
+    }
+    const gap = streamed - firstToken
+    if (gap < STREAMING_GAP_MS) {
+      return recordFinding(
+        name,
+        "FAIL",
+        `firstToken=${firstToken} and streamed=${streamed} are only ${gap} ms apart, below the ${STREAMING_GAP_MS} ms material-gap threshold (no visible progressive delivery persisted in the transcript)`,
+      )
+    }
+    return recordFinding(name, "PASS", `assistant message time.firstToken=${firstToken} is ${gap} ms before time.streamed=${streamed}: progressive delivery persisted in the transcript`)
+  } catch (error) {
+    return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
+  }
+}
+
 async function scenarioThinking() {
   const name = "thinking: reasoning counted in step_finish and not replayed in the outgoing prompt"
   const sessionID = "ses_acp_thinking"
@@ -640,6 +722,8 @@ async function main() {
       await scenarioQuestions()
       await scenarioQuestionHeadless()
       await scenarioThinking()
+      await scenarioCompactionTrigger()
+      await scenarioStreamingTiming()
       await stopServer()
     } finally {
       await stopServer()

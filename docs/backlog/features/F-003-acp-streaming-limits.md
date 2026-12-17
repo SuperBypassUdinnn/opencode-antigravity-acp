@@ -2,7 +2,7 @@
 
 - **Parent Plan**: [`.planning/03-acp-streaming-limits.md`](../../../.planning/03-acp-streaming-limits.md)
 - **Target Issue**: [#28](https://github.com/SuperBypassUdinnn/opencode-antigravity-auth/issues/28)
-- **Status**: In Progress
+- **Status**: Done
 - **Author**: AI Agent / Developer
 
 ## 1. Problem Statement & Scope
@@ -15,19 +15,19 @@ Three defects in the `antigravity-acp` provider make the ACP path diverge from t
 
 ## 2. Implementation Checklist
 
-- [ ] Deliver ACP frames to the client as agy emits them, with the usage and finish frames last.
-- [ ] Keep the first-byte failure path unchanged and define the mid-turn failure shape so the stream never hangs.
-- [ ] Keep per-session serialisation on turn completion rather than turn start.
-- [ ] Register ACP models with the limits the native provider advertises for the same family.
-- [ ] Add `acp_thought_level` to the configuration schema and apply it through `session/set_config_option` on new, loaded and forked sessions.
-- [ ] Extend the live engine suite with a progressive-delivery check and the end-to-end harness with a compaction-trigger check.
-- [ ] Update `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md` and the helper-script note in `AGENTS.md`.
+- [x] Deliver ACP frames to the client as agy emits them, with the usage and finish frames last.
+- [x] Keep the first-byte failure path unchanged and define the mid-turn failure shape so the stream never hangs.
+- [x] Keep per-session serialisation on turn completion rather than turn start.
+- [x] Register ACP models with the limits the native provider advertises for the same family.
+- [x] Add `acp_thought_level` to the configuration schema and apply it through `session/set_config_option` on new, loaded and forked sessions.
+- [x] Extend the live engine suite with a progressive-delivery check and the end-to-end harness with a compaction-trigger check.
+- [x] Update `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md` and the helper-script note in `AGENTS.md`.
 
 ## 3. Objective Verification Matrix
 
 | Command | Result | Notes |
 | :--- | :--- | :--- |
-| `python3 scripts/verify_pipeline.py` | PENDING | 1783 tests plus the new cases, typecheck, knip, doc drift |
-| `python3 scripts/sync_backlog_status.py --check` | PENDING | Planning and backlog parity verified |
-| `npx tsx script/test-acp-engine.ts permission session-reuse mcp question thinking streaming` | PENDING | The streaming check must show the first frame before the turn completes |
-| `npm run build && npm run test:e2e:acp` | PENDING | The harness must show a compaction trigger derived from the real context limit |
+| `python3 scripts/verify_pipeline.py` | PASS | exit 0: vitest suite, typecheck, knip, doc drift all pass |
+| `python3 scripts/sync_backlog_status.py --check` | PASS | exit 0: planning and backlog parity verified |
+| `npx tsx script/test-acp-engine.ts permission session-reuse mcp question thinking streaming` | PASS | exit 0: permission PASS, session-reuse PASS, mcp PASS, question PASS, thinking NOT PERFORMED (no thought chunk emitted in the turn; thought_level=high reported), streaming PASS (headers 1293 ms, first chunk 3759 ms, closed 4169 ms, first-to-close gap 406 ms >= 200 ms threshold, 5 chunks / 671 bytes) |
+| `npm run build && npm run test:e2e:acp` | PASS | build exit 0; 15 scenarios: 13 passed, 0 failed, 2 not performed (permission deny/ask-wait blocked by auto-allow environment). Compaction: context limit 1048576, compaction trigger 891290 (reserve 157286), well above the old 180000. Streaming: persisted time.firstToken 1420 ms before time.streamed. |

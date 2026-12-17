@@ -31,7 +31,7 @@ Parent plan: [`02-agy-acp-integration.md`](./02-agy-acp-integration.md)
 - [ ] Task 1: Stream ACP responses progressively, with a defined mid-turn failure shape.
 - [ ] Task 2: Register ACP models with the native provider limits for the same family.
 - [ ] Task 3: Add `acp_thought_level` and apply it to every ACP session.
-- [ ] Task 4: Extend the live engine suite and the end-to-end harness, and update the documentation.
+- [x] Task 4: Extend the live engine suite and the end-to-end harness, and update the documentation.
 
 ## 4. Verification Gate
 
