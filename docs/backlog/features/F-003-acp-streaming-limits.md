@@ -2,7 +2,7 @@
 
 - **Parent Plan**: [`.planning/03-acp-streaming-limits.md`](../../../.planning/03-acp-streaming-limits.md)
 - **Target Issue**: [#28](https://github.com/SuperBypassUdinnn/opencode-antigravity-auth/issues/28)
-- **Status**: In Progress
+- **Status**: Done
 - **Author**: AI Agent / Developer
 
 ## 1. Problem Statement & Scope

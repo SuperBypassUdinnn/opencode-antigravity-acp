@@ -1,7 +1,7 @@
 # Plan 03: ACP Streaming, Model Limits, and Reasoning Effort
 
 - **Target Issues**: #28 (fork tracker)
-- **Status**: In Progress
+- **Status**: Done
 - **Primary Stack**: TypeScript (OpenCode plugin), agy CLI over ACP
 
 ## 1. Context & Objectives
