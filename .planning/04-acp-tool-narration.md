@@ -1,7 +1,7 @@
 # Plan 04: ACP Tool Narration
 
 - **Target Issues**: #30 (fork tracker)
-- **Status**: Done
+- **Status**: In Progress
 - **Primary Stack**: TypeScript (OpenCode plugin), agy CLI over ACP
 
 ## 1. Context & Objectives

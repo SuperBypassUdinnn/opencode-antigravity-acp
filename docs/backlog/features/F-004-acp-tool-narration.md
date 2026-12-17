@@ -47,4 +47,6 @@ Out of scope: the ACP protocol contract, the way OpenCode renders tool parts (th
 
 ## 4. Rulings
 
-_None yet._
+- **Failure-line contract.** When a tool call's first observed status is already a failure status (`failed`, `error`, `cancelled`), only the failure line `[tool] <label> <status>` is emitted; when the failure arrives after a non-failure status, the summary line `[tool] <label>` is emitted first and one extra failure line follows. Reason: a call that fails immediately must not print a redundant summary line above its failure line. Cost if wrong: a failing call shows one line instead of two, but the failure is still named. This matches the implementation in `src/plugin/acp/synthesizer.ts` and `src/plugin/acp/dialect.ts`.
+- **Id-less degradation.** The narration identity chain is `toolCallId`, then `id`, then the title, then the status. Without an id, two calls that share a title collapse into one narration line; every payload that carries an id (the real agy wire) keeps one line per call.
+- **End-to-end server password fallback.** The harness keeps the `process.env.OPENCODE_SERVER_PASSWORD` fallback in `startServer`: the controller proved the normal path (the `server password <token>` line in the serve log) works on this machine, and the fallback only makes the harness resilient when the environment suppresses that line. It cannot weaken an assertion.

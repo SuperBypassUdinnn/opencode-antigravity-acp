@@ -298,12 +298,30 @@ describe("SseSynthesizer", () => {
     expect(narrations[1]!).toContain("failed")
   })
 
+  it("emits only the failure line when the first status already failed", () => {
+    const s = synth()
+    s.onUpdate(toolCall("echo test", "failed", "call_1"))
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => /\[tool\] echo test/.test(c))
+    expect(narrations).toHaveLength(1)
+    expect(narrations[0]!).toContain("failed")
+  })
+
   it("emits no narration in off mode", () => {
     const s = new SseSynthesizer({ modelId: "gemini-4-neon-high", toolNarration: "off" })
     s.start()
     s.onUpdate(toolCall("echo test", "execute", "call_1"))
     s.onTurnDone(result)
     expect(s.chunks().some((c) => c.includes("[tool]"))).toBe(false)
+  })
+
+  it("degrades to the title as identity when the payload carries no tool call id", () => {
+    const s = synth()
+    s.onUpdate({ sessionId: "s1", update: { sessionUpdate: "tool_call", title: "echo test", status: "execute" } })
+    s.onUpdate({ sessionId: "s1", update: { sessionUpdate: "tool_call", title: "echo test", status: "completed" } })
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => c.includes("[tool] echo test"))
+    expect(narrations).toHaveLength(1)
   })
 
   it("keeps the per-status narration in full mode", () => {
