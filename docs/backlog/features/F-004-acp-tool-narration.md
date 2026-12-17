@@ -1,0 +1,50 @@
+# Feature Log: F-004 ACP Tool Narration
+
+- **Parent Plan**: [`.planning/04-acp-tool-narration.md`](../../../.planning/04-acp-tool-narration.md)
+- **Target Issue**: [#30](https://github.com/SuperBypassUdinnn/opencode-antigravity-auth/issues/30)
+- **Status**: In Progress
+- **Author**: AI Agent / Developer
+
+## 1. Problem Statement & Scope
+
+Tool execution in the `antigravity-acp` provider is narrated in the OpenCode transcript as assistant text, one line per status change, with the raw command repeated in full:
+
+```
+[tool] touch /tmp/opencode/acp-tool-proof-default && echo DONE in_progress
+[tool] touch /tmp/opencode/acp-tool-proof-default && echo DONE pending
+[tool] touch /tmp/opencode/acp-tool-proof-default && echo DONE completed
+```
+
+One tool call therefore produces three long lines, which buries the assistant answer and the thinking blocks in the transcript.
+
+Two root causes live in the plugin:
+
+1. `src/plugin/acp/synthesizer.ts` deduplicates the narration by `(title, status)`, so every status transition of the same tool call emits a new line.
+2. `src/plugin/acp/dialect.ts` renders the raw agy `title` (the complete command line) without truncation.
+
+agy sends a tool-call id, a status, the raw title and a `rawInput` object that can carry a human-readable `toolSummary` (for example `"Echo test string"`). Neither the id nor the summary is used today.
+
+Out of scope: the ACP protocol contract, the way OpenCode renders tool parts (the ACP path still reports tools as assistant text because the Gemini SSE stream carries no tool-call part type), and the native `antigravity` provider, which produces no tool narration.
+
+## 2. Implementation Checklist
+
+- [ ] Render the narration text from the agy tool-call id, the `toolSummary` and the title, with the label truncated to 60 characters.
+- [ ] Emit exactly one narration line per tool call instead of one line per status change.
+- [ ] Report a failed, errored or cancelled tool call with one extra line that names the failure.
+- [ ] Add `acp_tool_narration` to the configuration schema with the values `summary`, `full` and `off`, and the default `summary`.
+- [ ] Keep the previous per-status narration reachable through `acp_tool_narration: "full"`.
+- [ ] Update the live engine and end-to-end suites to the new contract, without deleting or weakening assertions.
+- [ ] Update `README.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, the plan and this feature log.
+
+## 3. Objective Verification Matrix
+
+| Command | Result | Notes |
+| :--- | :--- | :--- |
+| `python3 scripts/verify_pipeline.py` | PENDING | |
+| `python3 scripts/sync_backlog_status.py --check` | PENDING | |
+| `npx tsx script/test-acp-engine.ts permission` | PENDING | |
+| `npm run build && npm run test:e2e:acp` | PENDING | |
+
+## 4. Rulings
+
+_None yet._
