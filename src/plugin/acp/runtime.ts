@@ -905,6 +905,9 @@ export class AcpRuntime {
       })
     }
     this.sessionOpenCodeIDs.clear()
+    // Identity-level invalidation drops every agy session of this connection,
+    // so no stale per-session config tracking may survive it.
+    this.appliedConfig.clear()
   }
 
   /**
@@ -1019,6 +1022,9 @@ export class AcpRuntime {
       this.connection = null
     }
     this.releaseSlot()
+    // The connection (and every agy session it held) is disposed, so drop all
+    // per-session config tracking.
+    this.appliedConfig.clear()
   }
 
   private armIdleTimer(): void {
@@ -1136,12 +1142,18 @@ export class AcpRuntime {
       this.connection = connection
       this.connectionJustRespawned = true
       this.mcpServersCache = null
+      // A fresh connection carries fresh agy sessions, so no config tracking
+      // from the previous connection may survive it.
+      this.appliedConfig.clear()
       this.activityCount = 0
       this.armIdleTimer()
       connection.process.exited().then(() => {
         this.removeIsolatedDir()
         this.releaseSlot()
         this.connection = null
+        // The child died and every agy session of this connection died with it;
+        // drop all per-session config tracking.
+        this.appliedConfig.clear()
       })
       return connection
     } catch (err) {

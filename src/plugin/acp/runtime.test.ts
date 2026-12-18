@@ -684,6 +684,57 @@ describe("AcpRuntime", () => {
     }
   })
 
+  it("resends config after connection respawn clears per-session tracking", async () => {
+    const sharedConfigOptionCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, {
+      acpThoughtLevel: "medium",
+      spawnProcess: () => createFakeAgy("pong", { setConfigOptionCalls: sharedConfigOptionCalls, sessionCount: 3 }),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      // Turn 1: fresh session, config applied and tracked per agy session id.
+      const first = await (await runtime.startTurn(
+        {
+          key,
+          modelId,
+          contents: [{ role: "user", parts: [{ text: "u1" }] }],
+          thoughtLevel: "medium",
+        },
+        sink,
+      )).done
+      expect(typeof first.sessionId).toBe("string")
+      expect(sharedConfigOptionCalls).toHaveLength(1)
+      expect(sharedConfigOptionCalls[0]!.sessionId).toBe(first.sessionId)
+      expect(sharedConfigOptionCalls[0]!.value).toBe("medium")
+
+      // The child dies: every agy session of this connection dies with it, so
+      // the per-session config tracking must be cleared.
+      const conn = await runtime.ensureConnection()
+      conn.process.kill()
+      await conn.process.exited()
+
+      // Turn 2: session/load re-establishes the same agy session id on the new
+      // connection. With the tracking entry gone, the config must be re-sent
+      // instead of skipped as "unchanged".
+      const second = await (await runtime.startTurn(
+        {
+          key,
+          modelId,
+          contents: [{ role: "user", parts: [{ text: "u1" }] }],
+          thoughtLevel: "medium",
+        },
+        sink,
+      )).done
+      expect(typeof second.sessionId).toBe("string")
+      expect(sharedConfigOptionCalls).toHaveLength(2)
+      expect(sharedConfigOptionCalls[1]!.configId).toBe("thought_level")
+      expect(sharedConfigOptionCalls[1]!.value).toBe("medium")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   it("keeps the turn alive when the option is rejected and retries next turn", async () => {
     const warns: Array<{ level: string; message: string }> = []
     const { fake, writeSpy, methodCount } = spawnSpy("pong", { rejectConfigOption: true, sessionCount: 2 })
