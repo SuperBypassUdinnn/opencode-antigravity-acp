@@ -94,6 +94,31 @@ export function resolveAcpThinkingTier(body: Record<string, unknown>): string | 
 }
 
 /**
+ * The thinking tiers agy advertises through `session/set_config_option("thought_level")`.
+ * Any variant id outside this set is ignored: an unknown tier never sends an
+ * invalid value to agy.
+ */
+const THOUGHT_LEVELS = new Set(["low", "medium", "high", "xhigh"])
+
+/**
+ * Resolve the turn's reasoning tier. The `x-opencode-model-variant` header,
+ * forwarded by the `model.request` hook from the selected model ref, is
+ * authoritative: when it names an advertised tier it wins outright. Otherwise
+ * the request body's thinking config is the fallback via
+ * `resolveAcpThinkingTier`, so hosts that forward a tier in the body still
+ * work. Returns `undefined` when neither source names an advertised tier.
+ */
+export function resolveAcpThoughtLevel(
+  variantHeader: string | undefined,
+  body: Record<string, unknown>,
+): string | undefined {
+  if (variantHeader !== undefined && THOUGHT_LEVELS.has(variantHeader)) {
+    return variantHeader
+  }
+  return resolveAcpThinkingTier(body)
+}
+
+/**
  * Resolve the agy session mode carried by an OpenCode turn. Only the `plan`
  * agent on a primary (`chat`) turn maps to agy's `plan` session mode. Every
  * other agent id, a missing header, and aux request kinds (`title`,
@@ -256,14 +281,15 @@ export class AcpTransport {
 
     const systemPrompt =
       systemInstruction !== undefined ? systemPromptText(systemInstruction) : undefined
-    const thoughtLevel = resolveAcpThinkingTier(body)
-
     const headers =
       input instanceof Request
         ? input.headers
         : init?.headers !== undefined
           ? new Headers(init.headers)
           : new Headers()
+
+    const variantHeader = headers.get("x-opencode-model-variant") ?? undefined
+    const thoughtLevel = resolveAcpThoughtLevel(variantHeader, body)
     const sessionID = headers.get("x-opencode-session-id") ?? headers.get("x-opencode-session") ?? undefined
     const requestKind = requestKindFromHeader(headers.get("x-opencode-acp-kind") ?? undefined)
     const key = this.identity.resolve({ sessionID, requestKind })

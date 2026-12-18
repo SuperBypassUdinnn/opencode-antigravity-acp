@@ -55,7 +55,7 @@ Install `agy` (https://antigravity.google/docs/getting-started), then sign in:
 agy login
 ```
 
-Select `antigravity-acp/*` models in the model picker, for example `antigravity-acp/gemini-4-neon`. Each family id carries native variants (`low`, `medium`, `high`, `xhigh`) that map to agy's `thought_level` for the session; the catalog no longer publishes tier-suffixed ids such as `antigravity-acp/gemini-4-neon-high`, so a saved selection of a tiered id needs one re-selection. The selected variant drives the session's thinking level, and `acp_thought_level` is an optional per-turn override with no default.
+Select `antigravity-acp/*` models in the model picker, for example `antigravity-acp/gemini-4-neon`. Each family id carries native variants (`low`, `medium`, `high`, `xhigh`) that map to agy's `thought_level` for the session; the catalog no longer publishes tier-suffixed ids such as `antigravity-acp/gemini-4-neon-high`, so a saved selection of a tiered id needs one re-selection. The plugin's `model.request` hook forwards the selected variant from the model ref as the `x-opencode-model-variant` request header, and the transport resolves the tier from that header (authoritative) with the request body's thinking config as the fallback; an unknown variant id is ignored and never sent to agy. `acp_thought_level` is an optional per-turn override with no default.
 
 Eleven config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
 

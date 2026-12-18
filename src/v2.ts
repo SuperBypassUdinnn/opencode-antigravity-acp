@@ -940,6 +940,19 @@ export const AntigravityV2Plugin = Plugin.define({
           async (event) => {
             event.headers["x-opencode-session-id"] = event.sessionID
             event.headers["x-opencode-acp-kind"] = event.kind
+            // Read the selected variant from the event's model ref. The pinned
+            // @opencode/plugin types may not declare `variant` on the model.request
+            // hook event model, so read it through a targeted feature-detect cast
+            // instead of accessing `event.model.variant` directly (never `as any`).
+            // Forward it as the `x-opencode-model-variant` header when defined;
+            // the transport treats the header as authoritative over the request
+            // body's thinking config. A missing variant means no header is
+            // forwarded and the body fallback (if any) applies.
+            const modelRef = (event as { model?: { variant?: string } }).model
+            const variant = modelRef?.variant
+            if (variant) {
+              event.headers["x-opencode-model-variant"] = variant
+            }
             // The pinned @opencode/plugin types may not declare `agent` on the
             // model.request hook event, so read it through a targeted
             // feature-detect cast instead of `event.agent` (never `as any`).

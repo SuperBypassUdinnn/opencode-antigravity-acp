@@ -8,7 +8,7 @@ import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { PermissionGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport, type AcpTransportConfig, resolveAcpMode, resolveAcpThinkingTier, validateSystemPromptAppend } from "./transport"
+import { AcpTransport, type AcpTransportConfig, resolveAcpMode, resolveAcpThinkingTier, resolveAcpThoughtLevel, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
@@ -1160,6 +1160,27 @@ describe("AcpTransport", () => {
       ).toBe(true)
     })
 
+    it("forwards the variant header tier as thought_level when the body has no thinking config", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("catalog", { setConfigOptionCalls: configCalls }),
+      })
+      const res = await post(
+        transport,
+        "gemini-4-hydrogen-high",
+        { contents: contents("hi") },
+        true,
+        { "x-opencode-model-variant": "low" },
+      )
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(
+        configCalls.some((c) => c.configId === "thought_level" && c.value === "low"),
+      ).toBe(true)
+    })
+
     it("undefined thoughtLevel never sends set_config_option", async () => {
       const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
       const transport = new AcpTransport({
@@ -1399,6 +1420,35 @@ describe("resolveAcpThinkingTier", () => {
     expect(resolveAcpThinkingTier({ providerOptions: { google: { thinkingLevel: "high" } } })).toBe(
       "high",
     )
+  })
+})
+
+describe("resolveAcpThoughtLevel", () => {
+  it("lets an advertised variant header win outright", () => {
+    expect(resolveAcpThoughtLevel("low", {})).toBe("low")
+    expect(resolveAcpThoughtLevel("xhigh", {})).toBe("xhigh")
+  })
+
+  it("ignores an unknown variant header and falls back to the body", () => {
+    expect(resolveAcpThoughtLevel("minimal", {})).toBeUndefined()
+    expect(resolveAcpThoughtLevel("", {})).toBeUndefined()
+    expect(resolveAcpThoughtLevel("default", {})).toBeUndefined()
+  })
+
+  it("falls back to the body thinking config when the header is absent", () => {
+    expect(
+      resolveAcpThoughtLevel(undefined, {
+        generationConfig: { thinkingConfig: { thinkingBudget: 65536 } },
+      }),
+    ).toBe("xhigh")
+  })
+
+  it("lets an advertised header win over a different body tier", () => {
+    expect(
+      resolveAcpThoughtLevel("medium", {
+        generationConfig: { thinkingConfig: { thinkingLevel: "low" } },
+      }),
+    ).toBe("medium")
   })
 })
 

@@ -23,6 +23,7 @@
 - ACP model migration: the tiered ACP model ids are replaced by family ids with native variants, for example `antigravity-acp/gemini-4-hydrogen-high` becomes `antigravity-acp/gemini-4-hydrogen` with the variant `high` selected in the model picker. A saved selection of a tiered id needs one re-selection. `acp_thought_level` is now an optional override with no default; the selected variant drives the session's thinking level, falling back to `acp_thought_level` when the variant carries no tier and to agy's own default when neither is set.
 
 ### Fixed
+- ACP variant tier resolution: the selected variant is taken from the model reference the `model.request` hook forwards as the `x-opencode-model-variant` header (authoritative), with the request body's thinking config as the fallback; an unknown variant id is ignored and never sent to agy. Previously the transport read only the body, so a variant such as `#low` produced no `thought_level` config option and agy's default applied instead.
 - The published JSON schema (`assets/antigravity.schema.json`) now includes every configuration key, including the full `acp_*` family (`acp_tool_narration`, `acp_thought_level`, `acp_mcp_scope`, and the rest), so editor `$schema` completion and validation cover the ACP settings. A parity test fails when the generated asset and the zod schema diverge.
 
 ## [2.5.0] - 2026-12-14
