@@ -1,0 +1,75 @@
+import type { AcpModelInfo } from "./types.ts"
+import { CATALOG_TIER_SUFFIX, TIER_ORDER, type CatalogTier, TIER_LABEL } from "../config/models-v2.ts"
+import { XHIGH_TIER_BUDGET } from "../config/models.ts"
+
+export interface AcpRegistrationModel {
+  modelId: string
+  name: string
+  tiers: readonly CatalogTier[]
+}
+
+/** Groups ACP catalog models into variant families. A base ID becomes a
+ * family only when 2+ of its tiered variants are published (e.g.
+ * `gemini-4-hydrogen-low` … `-xhigh` collapse into `gemini-4-hydrogen` with
+ * one variant per tier). Models without a tier suffix, or bases with a
+ * single tier, pass through unchanged with an empty tier list. Families are
+ * emitted in the order their base first appears in the input, followed by
+ * the pass-through models in input order. */
+export function groupAcpModelFamilies(models: ReadonlyArray<AcpModelInfo>): ReadonlyArray<AcpRegistrationModel> {
+  const tiersByBase = new Map<string, Set<CatalogTier>>()
+  const firstByBase = new Map<string, AcpModelInfo>()
+  const baseOrder: string[] = []
+  const singletons: AcpModelInfo[] = []
+
+  for (const model of models) {
+    const parsed = model.modelId.match(CATALOG_TIER_SUFFIX)
+    if (!parsed) {
+      singletons.push(model)
+      continue
+    }
+    const [, base, tier] = parsed
+    if (!base || !tier) continue
+    if (!tiersByBase.has(base)) {
+      tiersByBase.set(base, new Set())
+      firstByBase.set(base, model)
+      baseOrder.push(base)
+    }
+    tiersByBase.get(base)!.add(tier as CatalogTier)
+  }
+
+  const result: AcpRegistrationModel[] = []
+  for (const base of baseOrder) {
+    const tiers = TIER_ORDER.filter(tier => tiersByBase.get(base)!.has(tier))
+    if (tiers.length < 2) {
+      singletons.push(firstByBase.get(base)!)
+      continue
+    }
+    const topTier = tiers[0]
+    const representative = models.find(model => model.modelId === `${base}-${topTier}`)
+    if (!representative) continue
+    result.push({
+      modelId: base,
+      name: representative.name.replace(TIER_LABEL, ""),
+      tiers,
+    })
+  }
+
+  for (const model of singletons) {
+    result.push({ modelId: model.modelId, name: model.name, tiers: [] })
+  }
+  return result
+}
+
+type ThinkingConfig =
+  | { includeThoughts: true; thinkingLevel: string }
+  | { includeThoughts: true; thinkingBudget: number }
+
+/** Mirrors the native path's `definition()`: `xhigh` rides the
+ * `XHIGH_TIER_BUDGET` numeric sentinel, every other tier rides
+ * `thinkingLevel`. `includeThoughts` always rides along so thought
+ * summaries are not suppressed. */
+export function acpVariantSettings(tier: CatalogTier): { thinkingConfig: ThinkingConfig } {
+  return tier === "xhigh"
+    ? { thinkingConfig: { includeThoughts: true, thinkingBudget: XHIGH_TIER_BUDGET } }
+    : { thinkingConfig: { includeThoughts: true, thinkingLevel: tier } }
+}

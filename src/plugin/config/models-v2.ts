@@ -80,10 +80,10 @@ export const OPENCODE_V2_MODEL_DEFINITIONS = Object.fromEntries(
 )
 export type V2ModelDefinitions = typeof OPENCODE_V2_MODEL_DEFINITIONS
 
-const TIER_ORDER = ["minimal", "low", "medium", "high", "xhigh"] as const
-type CatalogTier = (typeof TIER_ORDER)[number]
-const CATALOG_TIER_SUFFIX = /^(.*)-(minimal|low|medium|high|xhigh)$/
-const TIER_LABEL = /\s*\((?:minimal|low|medium|high|xhigh)\)\s*$/i
+export const TIER_ORDER = ["minimal", "low", "medium", "high", "xhigh"] as const
+export type CatalogTier = (typeof TIER_ORDER)[number]
+export const CATALOG_TIER_SUFFIX = /^(.*)-(minimal|low|medium|high|xhigh)$/
+export const TIER_LABEL = /\s*\((?:minimal|low|medium|high|xhigh)\)\s*$/i
 
 /** Excludes completion/internal, image-generation, tier routers (bare "-tiered"
  * and its per-tier "-tiered-<tier>" duplicates), Orchestrator planner/worker
