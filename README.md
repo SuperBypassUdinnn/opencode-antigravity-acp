@@ -73,6 +73,17 @@ Eleven config keys in `~/.config/opencode/antigravity.json` (config file only, n
 | `acp_gemini_dir` | string | `""` | Gemini root used when `acp_mcp_scope` is `custom`; the directory must exist. |
 | `acp_max_concurrent_children` | integer >= 1 | `4` | Maximum concurrent `agy acp` child processes across all host locations in this OpenCode process; requests beyond the cap wait FIFO and are never failed fast. |
 | `acp_thought_level` | `"low" | "medium" | "high" | "xhigh"` | `"high"` | Reasoning effort (`thought_level`) applied to every `agy acp` ACP session through `session/set_config_option` right after `session/set_model`; `high` is agy's own default. The user's own agy CLI settings never reach ACP sessions because the plugin always runs `agy acp --gemini-dir <managed dir>` with its own managed Gemini root, so `acp_thought_level` is the only lever. Credentials stay in `~/.config/antigravity` and are shared, not per-session. Config file only, no environment variable override. |
+| `acp_tool_narration` | `"summary" | "full" | "off"` | `"summary"` | How the ACP transport narrates agy tool calls into the OpenCode transcript: `summary` (default) emits one short `[tool]` line per tool call, `full` restores the previous per-status-change narration, and `off` emits no tool narration at all. Config file only, no environment variable override. |
+
+### ACP tool narration output
+
+With `acp_tool_narration: "summary"` (the default), each agy tool call produces one short assistant-text line in the transcript:
+
+```
+[tool] <label>
+```
+
+`<label>` is agy's `toolSummary` when available, otherwise the tool title, truncated to 60 characters (longer labels end with `...`). A call that ends in a failed, errored or cancelled status emits one additional failure line naming the status (`[tool] <label> <status>`). `full` restores the previous per-status-change narration (one line per status change, repeating the title); `off` emits no tool narration. The narration label is truncated to 60 characters and is never repeated on every status change.
 
 ### What an ACP model is and is not
 

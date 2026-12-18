@@ -174,7 +174,20 @@ function stepFinishEvents(events) {
 }
 
 function toolNarration(events) {
-  return events.filter((event) => event.type === "text" && typeof event.part?.text === "string" && /\[tool\]/.test(event.part.text))
+  // OpenCode merges consecutive narration text parts into a single part, so
+  // counting parts would under-count. Split on every `[tool]` boundary to
+  // recover each individual narration occurrence.
+  const occurrences = []
+  for (const event of events) {
+    if (event.type === "text" && typeof event.part?.text === "string") {
+      for (const part of event.part.text.split(/(?=\[tool\])/)) {
+        if (part.startsWith("[tool]")) {
+          occurrences.push({ text: part.split("\n")[0], part: event.part })
+        }
+      }
+    }
+  }
+  return occurrences
 }
 
 function recordFinding(name, status, detail, evidence) {
@@ -248,7 +261,7 @@ async function startServer(extraConfig, reuseDir = false) {
     const tail = readServeLog().slice(-2000)
     throw new Error(`opencode serve did not answer on ${serverUrl}\n${tail}`)
   }
-  serverPassword = readServerPassword()
+  serverPassword = readServerPassword() ?? process.env.OPENCODE_SERVER_PASSWORD ?? null
   if (!serverPassword) throw new Error("could not read server password from serve log")
   console.log(`[serve] ${serverUrl} ready`)
 }
@@ -381,15 +394,74 @@ async function scenarioPermissionAllow() {
   try {
     await api("POST", "/api/session", { id: sessionID })
     const turn = await runTurn(sessionID, `Run exactly this command and show its output: echo ${marker}. Do not add anything else.`)
-    const toolCompleted = /\[tool\][^\[]*completed/i.test(turn.output)
-    const toolFailed = /\[tool\][^\[]*failed/i.test(turn.output)
-    if (!toolCompleted || toolFailed) {
-      return recordFinding(name, "FAIL", `allowed bash did not run: completed=${toolCompleted}, failed=${toolFailed}, tail=${turn.output.slice(-500)}`)
+    const narration = toolNarration(turn.events)
+    const exactlyOne = narration.length === 1
+    const noFailureWord = narration.every((event) => !/(failed|error|cancelled)/i.test(event.text))
+    const outputReached = turn.output.includes(marker)
+    if (!exactlyOne || !noFailureWord || !outputReached) {
+      return recordFinding(name, "FAIL", `allowed bash did not meet the narration contract: narrationLines=${narration.length}, noFailureWord=${noFailureWord}, outputReached=${outputReached}, tail=${turn.output.slice(-500)}`)
     }
-    if (!turn.output.includes(marker)) {
-      return recordFinding(name, "FAIL", `allowed bash ran but its output did not reach the transcript: ${turn.output.slice(-500)}`)
+    return recordFinding(name, "PASS", "allowed bash ran: exactly one narration line, no failure word, and its command output reached the transcript")
+  } catch (error) {
+    return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
+  }
+}
+
+async function scenarioNarrationSummary() {
+  const name = "tool narration: the summary mode emits one short line per tool call"
+  const sessionID = "ses_acp_narration_summary"
+  const marker = "acp-narration-summary-ok"
+  try {
+    await api("POST", "/api/session", { id: sessionID })
+    const turn = await runTurn(sessionID, `Run exactly this command and show its output: echo ${marker}. Do not add anything else.`)
+    const narration = toolNarration(turn.events)
+    const exactlyOne = narration.length === 1
+    const label = exactlyOne ? narration[0].text.slice("[tool] ".length) : ""
+    const labelShort = label.length <= 60
+    const outputReached = turn.output.includes(marker)
+    if (!exactlyOne || !labelShort || !outputReached) {
+      return recordFinding(name, "FAIL", `summary narration contract not met: narrationLines=${narration.length}, labelLength=${label.length}, outputReached=${outputReached}, tail=${turn.output.slice(-500)}`)
     }
-    return recordFinding(name, "PASS", "allowed bash ran and its command output reached the transcript")
+    return recordFinding(name, "PASS", "summary mode emits one narration line whose label is at most 60 characters, and the command output reached the transcript")
+  } catch (error) {
+    return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
+  }
+}
+
+async function scenarioNarrationOff() {
+  const name = "tool narration: the off mode emits no narration"
+  const sessionID = "ses_acp_narration_off"
+  const marker = "acp-narration-off-ok"
+  try {
+    await api("POST", "/api/session", { id: sessionID })
+    const turn = await runTurn(sessionID, `Run exactly this command and show its output: echo ${marker}. Do not add anything else.`)
+    const narration = toolNarration(turn.events)
+    const outputReached = turn.output.includes(marker)
+    if (narration.length !== 0 || !outputReached) {
+      return recordFinding(name, "FAIL", `off mode contract not met: narrationLines=${narration.length}, outputReached=${outputReached}, tail=${turn.output.slice(-500)}`)
+    }
+    return recordFinding(name, "PASS", "off mode emits no narration line while the command output still reached the transcript")
+  } catch (error) {
+    return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
+  }
+}
+
+async function scenarioNarrationFull() {
+  const name = "tool narration: the full mode keeps one line per status change"
+  const sessionID = "ses_acp_narration_full"
+  const marker = "acp-narration-full-ok"
+  const statusWord = /in_progress|pending|completed|failed|error|cancelled/i
+  try {
+    await api("POST", "/api/session", { id: sessionID })
+    const turn = await runTurn(sessionID, `Run exactly this command and show its output: echo ${marker}. Do not add anything else.`)
+    const narration = toolNarration(turn.events)
+    const multipleLines = narration.length >= 2
+    const carryStatusWord = narration.length > 0 && narration.every((event) => statusWord.test(event.text))
+    const outputReached = turn.output.includes(marker)
+    if (!multipleLines || !carryStatusWord || !outputReached) {
+      return recordFinding(name, "FAIL", `full narration contract not met: narrationLines=${narration.length}, carryStatusWord=${carryStatusWord}, outputReached=${outputReached}, tail=${turn.output.slice(-500)}`)
+    }
+    return recordFinding(name, "PASS", "full mode keeps one narration line per status change, the lines carry a status word, and the command output reached the transcript")
   } catch (error) {
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
@@ -663,15 +735,20 @@ async function scenarioMcp(include) {
     await startServer({ mcpServers: { "echo-mcp": { type: "local", command: ["node", mcpServerPath] } }, ...extra })
     const turn = await runTurn(sessionID, "Use the echo-mcp MCP tool echo to echo exactly acp-mcp-ok. Report the result text and nothing else.")
     const echoed = turn.output.includes("acp-mcp-ok")
-    const completed = /\[tool\][^\[]*completed/i.test(turn.output)
+    const narration = toolNarration(turn.events)
+    const hasNarration = narration.length >= 1
+    const noFailureWord = narration.every((event) => !/(failed|error|cancelled)/i.test(event.text))
     if (include) {
-      if (!echoed || !completed) {
-        return recordFinding(name, "FAIL", `echo MCP tool did not run: echoed=${echoed}, completed=${completed}, tail=${turn.output.slice(-500)}`)
+      // agy may narrate more than one tool call (for example reading the MCP
+      // server file before calling echo), so require at least one narration
+      // line rather than exactly one.
+      if (!echoed || !hasNarration || !noFailureWord) {
+        return recordFinding(name, "FAIL", `echo MCP tool did not meet the narration contract: echoed=${echoed}, narrationLines=${narration.length}, noFailureWord=${noFailureWord}, tail=${turn.output.slice(-500)}`)
       }
-      return recordFinding(name, "PASS", `echo-mcp tool completed through call_mcp_tool and its result reached the transcript`)
+      return recordFinding(name, "PASS", `echo-mcp tool completed through call_mcp_tool with tool narration and its result reached the transcript`)
     }
-    if (echoed || completed) {
-      return recordFinding(name, "FAIL", `excluded echo-mcp was still reachable: echoed=${echoed}, completed=${completed}`)
+    if (echoed || narration.length > 0) {
+      return recordFinding(name, "FAIL", `excluded echo-mcp was still reachable: echoed=${echoed}, narrationLines=${narration.length}`)
     }
     return recordFinding(name, "PASS", "echo-mcp excluded from the mirrored set and not reachable through call_mcp_tool")
   } catch (error) {
@@ -719,6 +796,18 @@ async function main() {
       await scenarioPermissionAllow()
       await scenarioPermissionDeny()
       await scenarioPermissionAskWait()
+      await scenarioNarrationSummary()
+
+      await stopServer()
+      await startServer({ acp_tool_narration: "off" })
+      await scenarioNarrationOff()
+      await stopServer()
+
+      await startServer({ acp_tool_narration: "full" })
+      await scenarioNarrationFull()
+      await stopServer()
+
+      await startServer()
       await scenarioQuestions()
       await scenarioQuestionHeadless()
       await scenarioThinking()

@@ -14,10 +14,14 @@
 - Config key `acp_thought_level` (`"low" | "medium" | "high" | "xhigh"`, default `"high"`): the reasoning effort (`thought_level`) applied to every `agy acp` session through `session/set_config_option` right after `session/set_model`, on new, loaded, and forked sessions. The user's own agy CLI settings never reach ACP sessions because the plugin always runs `agy acp --gemini-dir <managed dir>` with its own managed Gemini root, so `acp_thought_level` is the only lever.
 
 ### Changed
+- The ACP provider now narrates tool calls with one short `[tool]` line per tool call by default (`acp_tool_narration: "summary"`): the label is agy's `toolSummary` or the tool title, truncated to 60 characters, and a failed, errored or cancelled call adds one failure line naming the status. The previous per-status-change narration stays available through `acp_tool_narration: "full"`, and `off` disables tool narration entirely.
 - `acp_mcp_scope` default changes from `isolated` to `managed`.
 - The ACP permission bridge now answers `session/request_permission` through OpenCode's permission rules; an allow answer grants execution in agy. The session stays in `default` mode, and the ACP answer no longer answers the handshake only.
 - Identity-signal failures (TOS disable, verification required, auth failure) that surface during prompt dispatch or completion now deliver the failure inside the stream and set the account flags (`tosDisabled`, `verificationRequired`) instead of rejecting `fetch`, because `AcpTransport.fetch` returns the SSE response before the turn completes.
 - ACP models now advertise the native Antigravity limits for the same family (`antigravity-gemini-4-neon` and `antigravity-gemini-4-hydrogen` → context 1048576, output 262144) instead of the OpenCode defaults, so the session compaction trigger is derived from the advertised limit via `trigger = limit − reserve` (measured ACP session window: limit 1048576, reserve 157286, compactionTrigger 891290) instead of collapsing to 180000 under the OpenCode default limit of 200000.
+
+### Fixed
+- The published JSON schema (`assets/antigravity.schema.json`) now includes every configuration key, including the full `acp_*` family (`acp_tool_narration`, `acp_thought_level`, `acp_mcp_scope`, and the rest), so editor `$schema` completion and validation cover the ACP settings. A parity test fails when the generated asset and the zod schema diverge.
 
 ## [2.5.0] - 2026-12-14
 

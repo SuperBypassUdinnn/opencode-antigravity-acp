@@ -530,6 +530,38 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
+  it("passes the configured narration mode to the synthesizer", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), toolNarration: "off", idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("tool-allow"),
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+    })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    const toolLines = text.split("\n").filter((line) => line.includes("[tool]"))
+    expect(toolLines).toHaveLength(0)
+    await transport.dispose()
+  })
+
+  it("uses the summary narration by default", async () => {
+    const gatewayRequest = vi.fn().mockResolvedValue("allow" as const)
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: () => createFakeAgy("tool-allow"),
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+    })
+    const res = await post(transport, "gemini-4-neon-high", { contents: contents("run echo") })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    const toolLines = text.split("\n").filter((line) => line.includes("[tool]"))
+    expect(toolLines).toHaveLength(1)
+    await transport.dispose()
+  })
+
   it("fork scenario: diverged history triggers forkSession and turn succeeds on new session id", async () => {
     const transport = new AcpTransport({
       config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },

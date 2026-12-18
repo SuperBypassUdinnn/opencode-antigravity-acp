@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
   classifyNoticeText,
+  formatToolFailure,
   formatToolNarration,
   isAccountIdentitySignal,
+  toolFailureStatus,
 } from "./dialect"
 import type { AcpNotice, AcpNoticeKind } from "./dialect"
 
@@ -74,20 +76,50 @@ describe("classifyNoticeText", () => {
 })
 
 describe("formatToolNarration", () => {
-  it("formats a title with a done suffix on a single line", () => {
-    const narration = formatToolNarration({ title: "listFiles", status: "done" })
-    expect(narration).toBe("[tool] listFiles done")
-    expect(narration.split("\n")).toHaveLength(1)
+  it("keeps the previous narration in full mode", () => {
+    const narration = formatToolNarration({ title: "echo hi", status: "completed" }, "full")
+    expect(narration).toBe("[tool] echo hi completed")
   })
 
-  it("formats a failed status on a single line", () => {
-    const narration = formatToolNarration({ title: "writeFile", status: "failed" })
-    expect(narration).toBe("[tool] writeFile failed")
-    expect(narration.split("\n")).toHaveLength(1)
+  it("returns no narration in off mode", () => {
+    expect(formatToolNarration({ title: "echo hi", status: "completed" }, "off")).toBeUndefined()
   })
 
-  it("omits the suffix when status is missing", () => {
-    expect(formatToolNarration({ title: "listFiles" })).toBe("[tool] listFiles")
+  it("prefers the agy tool summary for the summary label", () => {
+    const narration = formatToolNarration({ title: "echo hi", status: "execute", toolSummary: "Echo test string" }, "summary")
+    expect(narration).toBe("[tool] Echo test string")
+  })
+
+  it("falls back to the title when no tool summary is present", () => {
+    const narration = formatToolNarration({ title: "echo hi", status: "execute" }, "summary")
+    expect(narration).toBe("[tool] echo hi")
+  })
+
+  it("truncates a long label to 60 characters", () => {
+    const title = "a".repeat(80)
+    const narration = formatToolNarration({ title }, "summary")
+    expect(narration).toBe("[tool] " + title.slice(0, 57) + "...")
+    expect(title.slice(0, 57)).toHaveLength(57)
+  })
+})
+
+describe("toolFailureStatus", () => {
+  it("treats failed, error, cancelled and canceled as failure statuses", () => {
+    for (const status of ["failed", "error", "cancelled", "canceled"]) {
+      expect(toolFailureStatus(status)).toBe(true)
+    }
+  })
+
+  it("is false for completed, execute, pending and undefined", () => {
+    for (const status of ["completed", "execute", "pending", undefined]) {
+      expect(toolFailureStatus(status)).toBe(false)
+    }
+  })
+})
+
+describe("formatToolFailure", () => {
+  it("renders the failure line with the label and the status", () => {
+    expect(formatToolFailure({ title: "echo hi", status: "failed" })).toBe("[tool] echo hi failed")
   })
 })
 

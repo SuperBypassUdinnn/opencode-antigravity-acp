@@ -304,6 +304,15 @@ export const AntigravityConfigSchema = z.object({
    */
   acp_thought_level: z.enum(["low", "medium", "high", "xhigh"]).default("high"),
 
+  /**
+   * How the ACP transport narrates tool calls into the OpenCode transcript:
+   * `summary` emits one `[tool]` line per tool call (default), `full` restores
+   * the previous per-status-change narration, and `off` disables narration.
+   * Env override: none (config file only)
+   * @default "summary"
+   */
+  acp_tool_narration: z.enum(["summary", "full", "off"]).default("summary"),
+
   // =========================================================================
   // Thinking Blocks
   // =========================================================================
@@ -763,6 +772,7 @@ export const DEFAULT_CONFIG: AntigravityConfig = {
   acp_mcp_exclude: [],
   acp_max_concurrent_children: 4,
   acp_thought_level: "high",
+  acp_tool_narration: "summary",
   signature_cache: {
     enabled: true,
     memory_ttl_seconds: 3600,

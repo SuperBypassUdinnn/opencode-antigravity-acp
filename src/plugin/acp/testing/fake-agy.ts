@@ -320,7 +320,7 @@ export function createFakeAgy(
         }
         if (scenario === "tool-allow" || scenario === "tool-deny") {
           notify(sessionId, "tool_call", {
-            id: "call_1",
+            toolCallId: "call_1",
             status: "execute",
             title: "echo test",
             rawInput: {},
@@ -350,7 +350,7 @@ export function createFakeAgy(
                 : (result as Json | undefined)?.optionId ?? ""
             if (scenario === "tool-allow" && optionId === "allow") {
               notify(sessionId, "tool_call_update", {
-                id: "call_1",
+                toolCallId: "call_1",
                 status: "completed",
               })
               endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
