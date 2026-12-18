@@ -55,7 +55,7 @@ Install `agy` (https://antigravity.google/docs/getting-started), then sign in:
 agy login
 ```
 
-Select `antigravity-acp/*` models in the model picker, for example `antigravity-acp/gemini-4-neon-high`. Catalog ids match agy's model ids, so thinking level is already encoded in the id and no variant mapping is needed.
+Select `antigravity-acp/*` models in the model picker, for example `antigravity-acp/gemini-4-neon`. Each family id carries native variants (`low`, `medium`, `high`, `xhigh`) that map to agy's `thought_level` for the session; the catalog no longer publishes tier-suffixed ids such as `antigravity-acp/gemini-4-neon-high`, so a saved selection of a tiered id needs one re-selection. The selected variant drives the session's thinking level, and `acp_thought_level` is an optional per-turn override with no default.
 
 Eleven config keys in `~/.config/opencode/antigravity.json` (config file only, no environment variable override):
 
@@ -72,7 +72,7 @@ Eleven config keys in `~/.config/opencode/antigravity.json` (config file only, n
 | `acp_mcp_exclude` | string[] | `[]` | MCP server names to exclude; exclude always wins over include. |
 | `acp_gemini_dir` | string | `""` | Gemini root used when `acp_mcp_scope` is `custom`; the directory must exist. |
 | `acp_max_concurrent_children` | integer >= 1 | `4` | Maximum concurrent `agy acp` child processes across all host locations in this OpenCode process; requests beyond the cap wait FIFO and are never failed fast. |
-| `acp_thought_level` | `"low" | "medium" | "high" | "xhigh"` | unset | Reasoning effort (`thought_level`) applied through `session/set_config_option` only when the turn carries no variant thinking tier; the selected variant's tier wins and, when neither is set, nothing is sent and agy's own default applies. `mode` is applied through the same per-turn mechanism. The user's own agy CLI settings never reach ACP sessions because the plugin always runs `agy acp --gemini-dir <managed dir>` with its own managed Gemini root. Config file only, no environment variable override. |
+| `acp_thought_level` | `"low" | "medium" | "high" | "xhigh"` | unset (no default) | Reasoning effort (`thought_level`) applied per turn through `session/set_config_option`. The selected variant's thinking tier wins; `acp_thought_level` is an optional override used only when the variant carries no tier, and when neither is set nothing is sent so agy's own default applies. `mode` is applied through the same per-turn mechanism. The user's own agy CLI settings never reach ACP sessions because the plugin always runs `agy acp --gemini-dir <managed dir>` with its own managed Gemini root. Config file only, no environment variable override. |
 | `acp_tool_narration` | `"summary" | "full" | "off"` | `"summary"` | How the ACP transport narrates agy tool calls into the OpenCode transcript: `summary` (default) emits one short `[tool]` line per tool call, `full` restores the previous per-status-change narration, and `off` emits no tool narration at all. Config file only, no environment variable override. |
 
 ### ACP tool narration output
