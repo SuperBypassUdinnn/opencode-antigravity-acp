@@ -940,6 +940,15 @@ export const AntigravityV2Plugin = Plugin.define({
           async (event) => {
             event.headers["x-opencode-session-id"] = event.sessionID
             event.headers["x-opencode-acp-kind"] = event.kind
+            // The pinned @opencode/plugin types may not declare `agent` on the
+            // model.request hook event, so read it through a targeted
+            // feature-detect cast instead of `event.agent` (never `as any`).
+            // A missing agent id means no header is forwarded: agy's default
+            // session mode applies.
+            const agentHeader = (event as { agent?: string }).agent
+            if (agentHeader !== undefined) {
+              event.headers["x-opencode-agent"] = agentHeader
+            }
           },
           { providerID: ACP_PROVIDER_ID },
         ),

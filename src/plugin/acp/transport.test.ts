@@ -8,7 +8,7 @@ import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { PermissionGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport, type AcpTransportConfig, resolveAcpThinkingTier, validateSystemPromptAppend } from "./transport"
+import { AcpTransport, type AcpTransportConfig, resolveAcpMode, resolveAcpThinkingTier, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
@@ -1399,5 +1399,31 @@ describe("resolveAcpThinkingTier", () => {
     expect(resolveAcpThinkingTier({ providerOptions: { google: { thinkingLevel: "high" } } })).toBe(
       "high",
     )
+  })
+})
+
+describe("resolveAcpMode", () => {
+  it("maps the plan agent on a primary turn to agy's plan mode", () => {
+    expect(resolveAcpMode("plan", "primary")).toBe("plan")
+  })
+
+  it("sends undefined for the auto agent", () => {
+    expect(resolveAcpMode("auto", "primary")).toBeUndefined()
+  })
+
+  it("sends undefined for the accept-edits agent", () => {
+    expect(resolveAcpMode("accept-edits", "primary")).toBeUndefined()
+  })
+
+  it("sends undefined for a build agent", () => {
+    expect(resolveAcpMode("build", "primary")).toBeUndefined()
+  })
+
+  it("sends undefined when the agent header is missing", () => {
+    expect(resolveAcpMode(undefined, "primary")).toBeUndefined()
+  })
+
+  it("sends undefined for the plan agent on an aux title turn", () => {
+    expect(resolveAcpMode("plan", "title")).toBeUndefined()
   })
 })

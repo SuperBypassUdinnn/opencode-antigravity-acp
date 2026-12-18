@@ -125,7 +125,9 @@ export interface AcpTurnInput {
   // place and never sends `session/set_config_option`.
   thoughtLevel?: string
   // ACP mode carried by the turn; applied through the same per-turn config
-  // mechanism as `thoughtLevel`. Populated by a later task; unset here.
+  // mechanism as `thoughtLevel`. Populated by the transport from the
+  // `x-opencode-agent` header via `resolveAcpMode`; undefined leaves agy's
+  // default in place and never sends `session/set_config_option("mode")`.
   mode?: string
 }
 
