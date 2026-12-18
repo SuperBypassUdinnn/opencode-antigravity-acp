@@ -377,8 +377,14 @@ async function checkQuestionBridge(): Promise<CheckResult> {
       [promptText],
       { "x-opencode-client": "opencode-run-probe" },
     )
-    const questioned = /\[tool\] .*\bask_question\b/i.test(body)
-    const completed = /\[tool\] .*\bask_question\b completed/i.test(body)
+    // Under the summary contract the question call narrates once as
+    // `[tool] <label>`; the old per-status `completed` line no longer exists.
+    // The narration sits inside SSE `data:` frames, so match the marker rather
+    // than anchoring to the line start.
+    const narrationLines = body.match(/\[tool\][^\n]*/g) ?? []
+    const questionLines = narrationLines.filter((line) => /\bask_question\b/i.test(line))
+    const questioned = questionLines.length === 1
+    const noFailureWord = questionLines.every((line) => !/failed|error|cancelled/i.test(line))
     // Strip the prompt text so the accepted option can only match the model's
     // own output, not the request itself (the same stripping the mcp check
     // applies). The stub accepts the first option whose label is "A", so an
@@ -386,17 +392,17 @@ async function checkQuestionBridge(): Promise<CheckResult> {
     // single letter avoids matching "ask_question" narration.
     const bodyWithoutPrompt = body.replace(promptText, "")
     const answered = bodyWithoutPrompt.includes('"A"') && !bodyWithoutPrompt.includes('"B"')
-    if (questioned && completed && answered) {
+    if (questioned && noFailureWord && answered) {
       return {
         name: "question",
         status: "PASS",
-        detail: "agy elicited a form question, the stub accepted the first option, and the turn ended with the selected value",
+        detail: "agy elicited a form question, one summary narration line named the question call without a failure word, the stub accepted the first option, and the turn ended with the selected value",
       }
     }
     return {
       name: "question",
       status: "FAIL",
-      detail: `elicitation did not complete in the turn (questioned=${questioned}, completed=${completed}, answered=${answered})`,
+      detail: `elicitation did not complete in the turn (questionLines=${questionLines.length}, noFailureWord=${noFailureWord}, answered=${answered})`,
     }
   } catch (error) {
     // No agy login, no model access, or an unusable session: not an

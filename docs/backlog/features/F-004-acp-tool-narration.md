@@ -43,6 +43,7 @@ Out of scope: the ACP protocol contract, the way OpenCode renders tool parts (th
 | `python3 scripts/verify_pipeline.py` | PASS | typecheck, knip, doc drift, and vitest all green |
 | `python3 scripts/sync_backlog_status.py --check` | PASS | plan and backlog status parity verified |
 | `npx tsx script/test-acp-engine.ts permission` | PASS | exactly one `[tool]` narration occurrence, no failure word, `acp-engine-ok` marker present against real agy 1.5.30 |
+| `npx tsx script/test-acp-engine.ts question` | PASS | one summary narration line named the `ask_question` call with no failure word, the stub accepted the first option, and the turn ended with the selected value against real agy 1.5.30 |
 | `npm run build && npm run test:e2e:acp` | 14 passed, 0 failed, 3 not performed | Summary mode PASS (one narration line, label <= 60 chars); off mode PASS (no narration, output arrives); full mode PASS (4 narration occurrences with status words); permission allow PASS; MCP include/exclude PASS. Not performed: permission deny and ask/wait (default auto-allow, no rule-creation endpoint), question single-select (agy did not elicit a question). No scenario assertion was weakened or deleted. |
 
 ## 4. Rulings
