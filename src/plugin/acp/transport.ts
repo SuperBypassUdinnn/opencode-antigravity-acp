@@ -127,6 +127,9 @@ export interface AcpTransportConfig {
   // transcript as native tool parts on cores that expose ctx.session.toolPart.
   // Undefined on older cores; the synthesizer then narrates tool calls as text.
   toolParts?: ToolPartGateway
+  // The `thought_level` applied when a turn carries no variant thinking tier;
+  // unset leaves agy's own default in place and never sends `session/set_config_option`.
+  acp_thought_level?: string
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
@@ -153,7 +156,6 @@ export class AcpTransport {
     registry?: ChildRegistry
     permission?: PermissionGateway
     forms?: FormGateway
-    thoughtLevel?: "low" | "medium" | "high" | "xhigh"
   }) {
     this.config = opts.config
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
@@ -177,7 +179,6 @@ export class AcpTransport {
           fallback: opts.config.permissionFallback,
           onDiagnostic: opts.config.onDiagnostic ?? (() => {}),
         }),
-        thoughtLevel: opts.thoughtLevel,
       })
   }
 

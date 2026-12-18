@@ -15,7 +15,7 @@
  * Data & Logic Flow:
  *     startTurn() -> establishAndDispatch() (ensureConnection, planTurn,
  *     establishFreshSession/loadSession/forkSession, setModel,
- *     setConfigOption(thought_level)) -> beginActivity() -> conn.prompt()
+ *     applyTurnConfig) -> beginActivity() -> conn.prompt()
  *     runs in the background with every update pushed to the sink ->
  *     startTurn resolves at dispatch. On prompt completion, commitTurn()
  *     commits the session map and persists the
@@ -110,10 +110,6 @@ export interface AcpRuntimeOptions {
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   permission: PermissionGateway
   forms?: FormGateway
-  // Reasoning effort applied to every freshly created agy session
-  // (`low`, `medium`, `high`, `xhigh`); undefined leaves agy's default in
-  // place and never sends `session/set_config_option`.
-  thoughtLevel?: "low" | "medium" | "high" | "xhigh"
 }
 
 export interface AcpTurnInput {
@@ -128,6 +124,9 @@ export interface AcpTurnInput {
   // (`low`, `medium`, `high`, `xhigh`); undefined leaves agy's default in
   // place and never sends `session/set_config_option`.
   thoughtLevel?: string
+  // ACP mode carried by the turn; applied through the same per-turn config
+  // mechanism as `thoughtLevel`. Populated by a later task; unset here.
+  mode?: string
 }
 
 export interface AcpTurnSink {
@@ -208,7 +207,9 @@ export class AcpRuntime {
   private systemPromptDegraded = false
   private isolatedDir: string | null = null
   private readonly onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
-  private readonly thoughtLevel: "low" | "medium" | "high" | "xhigh" | undefined
+  // Last applied session config values per agy session id, so a reused session
+  // only receives `session/set_config_option` for values that changed.
+  private readonly appliedConfig = new Map<string, { thoughtLevel?: string; mode?: string }>()
 
   constructor(opts: AcpRuntimeOptions) {
     this.config = opts.config
@@ -219,7 +220,6 @@ export class AcpRuntime {
     this.mcp = opts.mcp
     this.permission = opts.permission
     this.forms = opts.forms
-    this.thoughtLevel = opts.thoughtLevel
     this.permissionWaitMs = opts.config.permissionWaitMs ?? PERMISSION_WAIT_MS
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
@@ -616,7 +616,7 @@ export class AcpRuntime {
         const forked = await conn.forkSession(plan.forkFrom, this.cwd, mcpServers)
         sessionId = forked.sessionId
         await conn.setModel(sessionId, input.modelId, forked.models.availableModels)
-        await this.applyThoughtLevel(conn, sessionId)
+        await this.applyTurnConfig(conn, sessionId, input)
         this.sessionMap.commitFresh(
           key,
           forked.sessionId,
@@ -633,7 +633,7 @@ export class AcpRuntime {
         )
         sessionId = info.sessionId
         await conn.setModel(sessionId, input.modelId, info.models.availableModels)
-        await this.applyThoughtLevel(conn, sessionId)
+        await this.applyTurnConfig(conn, sessionId, input)
         if (plan.prefixBlocks.length > 0) {
           let replayNotice: string | null = null
           await conn.prompt(info.sessionId, plan.prefixBlocks, (update) => {
@@ -685,7 +685,7 @@ export class AcpRuntime {
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
-            await this.applyThoughtLevel(conn, sessionId)
+            await this.applyTurnConfig(conn, sessionId, input)
           } catch (err) {
             // An identity-level notice (tos, verification, auth) carried by
             // session/load is surfaced to the caller via enrichTurnFailure;
@@ -711,7 +711,7 @@ export class AcpRuntime {
             )
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
-            await this.applyThoughtLevel(conn, sessionId)
+            await this.applyTurnConfig(conn, sessionId, input)
             newDeltaModelId = info.models.currentModelId
             if (contents.length > 0) {
               let replayNotice: string | null = null
@@ -749,7 +749,7 @@ export class AcpRuntime {
           )
           sessionId = info.sessionId
           await conn.setModel(sessionId, input.modelId, info.models.availableModels)
-          await this.applyThoughtLevel(conn, sessionId)
+          await this.applyTurnConfig(conn, sessionId, input)
           newDeltaModelId = info.models.currentModelId
         }
       }
@@ -867,8 +867,13 @@ export class AcpRuntime {
   }
 
   forgetSession(openCodeSessionID: string): void {
-    this.sessionMap.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
-    this.sessionOpenCodeIDs.delete(sessionKeyId({ kind: "primary", openCodeSessionID }))
+    const key = sessionKeyId({ kind: "primary", openCodeSessionID })
+    const mapped = this.sessionMap.get(key)
+    if (mapped !== undefined) {
+      this.appliedConfig.delete(mapped.agySessionId)
+    }
+    this.sessionMap.delete(key)
+    this.sessionOpenCodeIDs.delete(key)
     void this.forms?.cancelAll(openCodeSessionID).catch((error) => {
       this.onDiagnostic("warn", "ACP: failed to cancel pending forms", {
         openCodeSessionID,
@@ -1170,26 +1175,60 @@ export class AcpRuntime {
   }
 
   /**
-   * Apply the configured reasoning effort (`thought_level`) to a freshly
-   * created agy session, right after `session/set_model` so the model
-   * selection cannot override it. A rejection is logged as a warning and
-   * swallowed: agy's default effort applies and the turn stays alive.
-   * Sessions reused without respawn are never touched here.
+   * Apply per-turn session config options to an agy session: `thought_level`
+   * from the selected variant's tier (`input.thoughtLevel`), falling back to
+   * the configured `acp_thought_level` only when the variant carries none, and
+   * `mode` through the same mechanism. When neither source provides a value,
+   * nothing is sent and agy's own default applies.
+   *
+   * The last applied values are tracked per agy session id, so only the diff
+   * is sent: a reused session switching variant mid-session receives exactly
+   * one `session/set_config_option` on the next turn. A rejection never fails
+   * the turn; the rejected value's tracking entry is cleared so the next turn
+   * retries it.
    */
-  private async applyThoughtLevel(
+  private async applyTurnConfig(
     conn: AcpConnection,
     sessionId: string,
+    input: { thoughtLevel?: string; mode?: string },
   ): Promise<void> {
-    if (this.thoughtLevel === undefined) return
+    const previous = this.appliedConfig.get(sessionId)
+    const pending: Array<{ configId: string; value: string }> = []
+    const effectiveThoughtLevel = input.thoughtLevel ?? this.config.acp_thought_level
+    if (effectiveThoughtLevel !== undefined && previous?.thoughtLevel !== effectiveThoughtLevel) {
+      pending.push({ configId: "thought_level", value: effectiveThoughtLevel })
+    }
+    if (input.mode !== undefined && previous?.mode !== input.mode) {
+      pending.push({ configId: "mode", value: input.mode })
+    }
+    if (pending.length === 0) return
+    const now: { thoughtLevel?: string; mode?: string } = { ...previous }
     try {
-      await conn.setConfigOption(sessionId, "thought_level", this.thoughtLevel)
+      for (const { configId, value } of pending) {
+        await conn.setConfigOption(sessionId, configId, value)
+        if (configId === "thought_level") {
+          now.thoughtLevel = value
+        } else {
+          now.mode = value
+        }
+      }
     } catch (error) {
       this.onDiagnostic(
         "warn",
-        "ACP: failed to apply thought_level to agy session; agy's default effort applies",
+        "ACP: failed to apply thought_level to agy session; agy's default applies for this turn",
         { agySessionID: sessionId, error: String(error) },
       )
+      // Clear the rejected value(s) so the next turn retries them instead of
+      // silently treating them as applied.
+      for (const { configId } of pending) {
+        if (configId === "thought_level") {
+          now.thoughtLevel = undefined
+        } else {
+          now.mode = undefined
+        }
+      }
     }
+    this.appliedConfig.set(sessionId, now)
   }
 
   /**

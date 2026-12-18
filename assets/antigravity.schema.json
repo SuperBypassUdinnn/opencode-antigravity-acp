@@ -128,7 +128,6 @@
       "maximum": 9007199254740991
     },
     "acp_thought_level": {
-      "default": "high",
       "type": "string",
       "enum": [
         "low",

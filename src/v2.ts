@@ -484,7 +484,7 @@ export const AntigravityV2Plugin = Plugin.define({
       geminiDir: acpConfig.acp_gemini_dir,
       disableTelemetry: true,
       maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
-      thoughtLevel: acpConfig.acp_thought_level,
+      acp_thought_level: acpConfig.acp_thought_level,
       toolNarration: acpConfig.acp_tool_narration,
       ...(toolPartGateway ? { toolParts: toolPartGateway } : {}),
       onDiagnostic,
