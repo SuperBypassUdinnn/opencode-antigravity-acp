@@ -339,6 +339,22 @@ describe("acp_tool_narration config", () => {
   })
 })
 
+describe("JSON schema parity", () => {
+  it("documents every configuration key in the JSON schema", () => {
+    const schemaPath = new URL("../../../assets/antigravity.schema.json", import.meta.url);
+    const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as {
+      properties?: Record<string, unknown>;
+    };
+
+    // The asset is generated from the zod schema by `npm run build:schema`, so
+    // a key present in one and absent from the other means the published
+    // `$schema` is stale and editors reject or do not complete that key.
+    expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
+      Object.keys(AntigravityConfigSchema.shape).sort(),
+    );
+  });
+});
+
 describe("managedGeminiDir", () => {
   it("resolves XDG_DATA_HOME/opencode/antigravity-acp/gemini", () => {
     const expected = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "opencode", "antigravity-acp", "gemini")

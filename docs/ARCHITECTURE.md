@@ -446,6 +446,8 @@ Location: `~/.config/opencode/antigravity.json`
 
 `native_envelope` (boolean, default `false`): aligns the outbound envelope with the native Antigravity client when enabled. `request.sessionId` becomes a deterministic negative int64 derived from `sha256(signatureSessionKey)` (`toNativeWireSessionId`) so the same conversation plus account keeps a stable wire session id across accounts, `requestId` becomes `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>` (`buildNativeRequestId`) with a per-conversation step counter, and Gemini tools are emitted one `functionDeclaration` per tool object instead of one aggregated object. Opt-in because it changes the wire envelope. `labels` is intentionally unset (native `model_enum` values are internal placeholders). Config file only, no environment variable override.
 
+`assets/antigravity.schema.json` is the published JSON schema editors reference through `$schema`. It is generated from `AntigravityConfigSchema` by `npm run build:schema` and must be regenerated whenever a configuration key is added or removed; `src/plugin/config/schema.test.ts` guards parity by asserting the JSON schema property keys equal the zod schema keys, and the generated file must be committed with the code change.
+
 ### ACP Transport
 
 #### Component map
