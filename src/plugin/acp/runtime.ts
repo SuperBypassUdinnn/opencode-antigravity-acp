@@ -124,6 +124,10 @@ export interface AcpTurnInput {
   // True when the turn is non-interactive (e.g. `opencode run`), so elicitation
   // is declined and agy falls back to the numbered text question.
   headless?: boolean
+  // Reasoning effort resolved from the request body thinking config
+  // (`low`, `medium`, `high`, `xhigh`); undefined leaves agy's default in
+  // place and never sends `session/set_config_option`.
+  thoughtLevel?: string
 }
 
 export interface AcpTurnSink {

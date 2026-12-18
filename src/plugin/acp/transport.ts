@@ -49,6 +49,8 @@ import type {
   ToolPartGateway,
 } from "./ports"
 import { createOpencodePermissionGateway } from "./host/opencode-permission-gateway"
+import { extractVariantThinkingConfig } from "../request-helpers"
+import { budgetToGemini3Level } from "../transform/model-resolver"
 
 /**
  * Extract the system prompt text from a Gemini `systemInstruction` value,
@@ -69,6 +71,24 @@ function systemPromptText(systemInstruction: unknown): string | undefined {
       if (texts.length > 0) return texts.join("\n")
     }
   }
+  return undefined
+}
+
+/**
+ * Resolve the selected variant thinking tier from a parsed request body.
+ * `thinkingLevel` wins directly; otherwise a numeric `thinkingBudget` maps
+ * through `budgetToGemini3Level`. The `xhigh` variant arrives serialized as
+ * the `XHIGH_TIER_BUDGET` sentinel, so the budget channel maps back to
+ * `xhigh` and must never be clamped to `high`. Returns `undefined` when the
+ * body carries no thinking config.
+ */
+export function resolveAcpThinkingTier(body: Record<string, unknown>): string | undefined {
+  const config = extractVariantThinkingConfig(
+    body.providerOptions as Record<string, unknown> | undefined,
+    body.generationConfig as Record<string, unknown> | undefined,
+  )
+  if (config?.thinkingLevel) return config.thinkingLevel
+  if (typeof config?.thinkingBudget === "number") return budgetToGemini3Level(config.thinkingBudget)
   return undefined
 }
 
@@ -219,6 +239,7 @@ export class AcpTransport {
 
     const systemPrompt =
       systemInstruction !== undefined ? systemPromptText(systemInstruction) : undefined
+    const thoughtLevel = resolveAcpThinkingTier(body)
 
     const headers =
       input instanceof Request
@@ -250,7 +271,7 @@ export class AcpTransport {
     synthesizer.start()
 
     const handle = await this.runtime.startTurn(
-      { key, modelId, contents, systemPrompt, headless },
+      { key, modelId, contents, systemPrompt, headless, thoughtLevel },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
     handle.done.then((outcome) => {

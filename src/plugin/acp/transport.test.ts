@@ -8,7 +8,7 @@ import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { PermissionGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport, type AcpTransportConfig, validateSystemPromptAppend } from "./transport"
+import { AcpTransport, type AcpTransportConfig, resolveAcpThinkingTier, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
@@ -1290,5 +1290,31 @@ describe("validateSystemPromptAppend", () => {
     const result = await validateSystemPromptAppend(conn)
     expect(result.supported).toBe(false)
     expect(result.shape).toBe("unsupported")
+  })
+})
+
+describe("resolveAcpThinkingTier", () => {
+  it("resolves thinkingLevel directly from generationConfig", () => {
+    expect(
+      resolveAcpThinkingTier({ generationConfig: { thinkingConfig: { thinkingLevel: "low" } } }),
+    ).toBe("low")
+  })
+
+  it("maps the xhigh budget sentinel to xhigh, never clamping to high", () => {
+    expect(
+      resolveAcpThinkingTier({
+        generationConfig: { thinkingConfig: { thinkingBudget: 65536, includeThoughts: true } },
+      }),
+    ).toBe("xhigh")
+  })
+
+  it("returns undefined for an empty body", () => {
+    expect(resolveAcpThinkingTier({})).toBeUndefined()
+  })
+
+  it("resolves providerOptions.google.thinkingLevel", () => {
+    expect(resolveAcpThinkingTier({ providerOptions: { google: { thinkingLevel: "high" } } })).toBe(
+      "high",
+    )
   })
 })
