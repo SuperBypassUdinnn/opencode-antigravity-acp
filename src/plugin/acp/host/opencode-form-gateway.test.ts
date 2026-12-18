@@ -141,6 +141,31 @@ describe("createOpencodeFormGateway", () => {
     })
   })
 
+  it("waits past the former 30-second bound until the user replies", async () => {
+    vi.useFakeTimers()
+    try {
+      const { stream, emit } = eventStream()
+      const { gateway } = buildGateway({ stream })
+      const { request, meta } = elicitationRequest()
+
+      let settled = false
+      const promise = gateway.request(request, meta).then((result) => {
+        settled = true
+        return result
+      })
+      // Flush microtasks so the request reaches the wait, then advance well
+      // past the former 30-second bound: the form must still be waiting.
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(settled).toBe(false)
+      emit({ type: "form.replied", data: { formID: "frm_1", answer: { q1: "a" } } })
+      const result = await promise
+      expect(result).toEqual({ action: "accept", content: { q1: "a" } })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("returns cancel when the form is cancelled", async () => {
     const { stream, emit } = eventStream()
     const { gateway } = buildGateway({ stream })

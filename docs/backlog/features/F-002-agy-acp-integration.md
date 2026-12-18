@@ -28,3 +28,6 @@ This feature turns the provider into a persistent backend hosted by OpenCode whi
 | `python3 scripts/sync_backlog_status.py --check` | PASS | Planning and backlog parity verified |
 | `npx tsx script/test-acp-engine.ts permission session-reuse mcp question thinking` | PASS | Four checks pass against live agy; the thinking check is not performed when agy emits no thought chunk |
 | `npm run build && npm run test:e2e:acp` | PASS | 13 scenarios: 11 passed, 0 failed, 2 not performed (the permission deny and ask paths need a permission-rule API this OpenCode build does not expose) |
+
+## 4. Rulings
+- **No form timeout.** The elicitation form waits until the user replies, cancels, or the session ends, matching the built-in question tool; the earlier 30-second bound was removed because a slow reply must not silently fail the question. Cleanup still runs on session deletion, runtime dispose, and an event stream that ends before settlement (the pending form is cancelled and agy receives the error so it falls back to the numbered text question). Pinned by `src/plugin/acp/host/opencode-form-gateway.test.ts` ("waits past the former 30-second bound until the user replies").
