@@ -46,6 +46,7 @@ import type {
   PermissionGateway,
   SessionIdentity,
   SessionStore,
+  ToolPartGateway,
 } from "./ports"
 import { createOpencodePermissionGateway } from "./host/opencode-permission-gateway"
 
@@ -102,6 +103,10 @@ export interface AcpTransportConfig {
   permissionWaitMs?: number
   mcp?: McpCatalog
   forms?: FormGateway
+  // Display-only tool part gateway: reflects agy tool calls into the OpenCode
+  // transcript as native tool parts on cores that expose ctx.session.toolPart.
+  // Undefined on older cores; the synthesizer then narrates tool calls as text.
+  toolParts?: ToolPartGateway
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
@@ -229,7 +234,19 @@ export class AcpTransport {
     // turns never elicit a form: agy falls back to the numbered text question.
     const headless = headers.get("x-opencode-client") === null
 
-    const synthesizer = new SseSynthesizer({ modelId, toolNarration: this.config.toolNarration ?? "summary" })
+    const toolParts = this.config.toolParts
+    const synthesizer = new SseSynthesizer({
+      modelId,
+      toolNarration: this.config.toolNarration ?? "summary",
+      // Tool parts need the OpenCode session the turn belongs to; without the
+      // header (callers outside OpenCode) there is nothing to publish onto.
+      ...(toolParts && sessionID
+        ? {
+            onToolObservation: (observation) =>
+              toolParts.reflect(observation, { openCodeSessionID: sessionID }),
+          }
+        : {}),
+    })
     synthesizer.start()
 
     const handle = await this.runtime.startTurn(

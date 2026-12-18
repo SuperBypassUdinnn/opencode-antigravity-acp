@@ -29,6 +29,7 @@
 import type { AcpTurnResult, AcpUpdate } from "./types"
 import type { AcpToolNarrationMode } from "./dialect"
 import { formatToolFailure, formatToolNarration, toolFailureStatus } from "./dialect"
+import type { AcpToolCallObservation } from "./ports"
 
 // Format authority (one `data: ` JSON line per frame, the native
 // generativelanguage SSE shape that @ai-sdk/google parses: candidates at the
@@ -84,6 +85,7 @@ function asNumber(value: unknown): number | undefined {
 
 export class SseSynthesizer {
   private readonly modelId: string
+  private readonly onToolObservation: ((observation: AcpToolCallObservation) => Promise<boolean>) | undefined
   private frames: string[] = []
   private text = ""
   private thinking = ""
@@ -105,9 +107,21 @@ export class SseSynthesizer {
   // stream. Guards against a double close.
   private finished = false
 
-  constructor(opts: { modelId: string; toolNarration?: AcpToolNarrationMode }) {
+  constructor(opts: {
+    modelId: string
+    toolNarration?: AcpToolNarrationMode
+    /**
+     * When wired (OpenCode core with display-only tool parts), every tool_call
+     * notification is reflected into the transcript as a native tool part and
+     * the `[tool]` text narration is suppressed for calls the host displayed;
+     * a refused reflection (`false`) falls back to narration. Hosts without
+     * the API leave this undefined and narration behaves exactly as before.
+     */
+    onToolObservation?: (observation: AcpToolCallObservation) => Promise<boolean>
+  }) {
     this.modelId = opts.modelId
     this.toolNarration = opts.toolNarration ?? "summary"
+    this.onToolObservation = opts.onToolObservation
   }
 
   start(): void {
@@ -147,8 +161,10 @@ export class SseSynthesizer {
       case "tool_call_update": {
         const rawInput = u.update["rawInput"]
         let toolSummary: string | undefined
+        let rawInputRecord: Record<string, unknown> | undefined
         if (rawInput !== null && typeof rawInput === "object") {
           const record = rawInput as Record<string, unknown>
+          rawInputRecord = record
           if (typeof record.toolSummary === "string") {
             toolSummary = record.toolSummary
           }
@@ -162,58 +178,51 @@ export class SseSynthesizer {
           typeof toolCallId === "string" && toolCallId.length > 0 ? toolCallId : undefined
         const id = u.update["id"]
         const idStr = typeof id === "string" && id.length > 0 ? id : undefined
+        const name = u.update["name"]
+        const nameStr = typeof name === "string" && name.length > 0 ? name : undefined
+        const content = u.update["content"]
+        const contentChunks: AcpToolCallObservation["content"] = Array.isArray(content)
+          ? content.map((chunk) => ({
+              type: chunk && typeof chunk === "object" && typeof (chunk as { type?: unknown }).type === "string"
+                ? (chunk as { type: string }).type
+                : undefined,
+              text: chunk && typeof chunk === "object" && typeof (chunk as { text?: unknown }).text === "string"
+                ? (chunk as { text: string }).text
+                : undefined,
+            }))
+          : undefined
         const call = { title: titleStr, status: statusStr, toolSummary }
 
-        if (this.toolNarration === "off") {
+        if (this.onToolObservation) {
+          const observation: AcpToolCallObservation = {
+            toolCallId: toolCallIdStr ?? idStr ?? "",
+            ...(nameStr !== undefined ? { name: nameStr } : {}),
+            ...(titleStr !== undefined ? { title: titleStr } : {}),
+            ...(statusStr !== undefined ? { status: statusStr } : {}),
+            ...(rawInputRecord !== undefined ? { rawInput: rawInputRecord } : {}),
+            ...(contentChunks !== undefined ? { content: contentChunks } : {}),
+          }
+          // Fire-and-forget: onUpdate stays synchronous and the SSE frames keep
+          // flowing. A host that displayed the call suppresses the narration
+          // line; a refused reflection (unknown id, no active step, failure)
+          // resolves false and narrates instead. The fallback runs in a later
+          // microtask, so its frame lands after any text deltas that arrived in
+          // between -- narration order relative to text is not contractual.
+          void this.onToolObservation(observation)
+            .then((displayed) => {
+              if (displayed) return
+              this.narrateToolCall(call, toolCallIdStr, idStr)
+            })
+            .catch(() => {
+              // Non-critical: the reflection failing only means the call was
+              // not displayed as a tool part, and the narration below restores
+              // the transcript line the host would have replaced.
+              this.narrateToolCall(call, toolCallIdStr, idStr)
+            })
           return
         }
 
-        if (this.toolNarration === "full") {
-          if (titleStr === this.lastTitle && statusStr === this.lastStatus) {
-            return
-          }
-          this.lastTitle = titleStr
-          this.lastStatus = statusStr
-          const narration = formatToolNarration(call, "full")
-          if (narration) {
-            this.enqueueTextDelta(narration)
-          }
-          return
-        }
-
-        // summary mode: one narration line per tool call, keyed by the agy
-        // toolCallId (the live wire field) with id as fallback, then title,
-        // then status; updates with no derivable key are skipped.
-        const key = toolCallIdStr ?? idStr ?? titleStr ?? statusStr
-        if (key === undefined) {
-          return
-        }
-        if (this.seenCallKeys.has(key)) {
-          if (
-            toolFailureStatus(statusStr) &&
-            !this.reportedFailureKeys.has(key)
-          ) {
-            this.reportedFailureKeys.add(key)
-            const failure = formatToolFailure(call)
-            if (failure) {
-              this.enqueueTextDelta(failure)
-            }
-          }
-          return
-        }
-        this.seenCallKeys.add(key)
-        if (toolFailureStatus(statusStr)) {
-          this.reportedFailureKeys.add(key)
-          const failure = formatToolFailure(call)
-          if (failure) {
-            this.enqueueTextDelta(failure)
-          }
-        } else {
-          const narration = formatToolNarration(call, "summary")
-          if (narration) {
-            this.enqueueTextDelta(narration)
-          }
-        }
+        this.narrateToolCall(call, toolCallIdStr, idStr)
         return
       }
       case "usage_update": {
@@ -234,6 +243,71 @@ export class SseSynthesizer {
       default:
         // session_info_update / available_commands_update ignored
         return
+    }
+  }
+
+  /**
+   * The F-004 text narration for one tool call, exactly as emitted before the
+   * tool-part gateway existed. Runs when no gateway is wired (older OpenCode
+   * hosts) or when the host refused to display the call as a tool part.
+   */
+  private narrateToolCall(
+    call: { title?: string; status?: string; toolSummary?: string },
+    toolCallIdStr: string | undefined,
+    idStr: string | undefined,
+  ): void {
+    const statusStr = call.status
+    const titleStr = call.title
+
+    if (this.toolNarration === "off") {
+      return
+    }
+
+    if (this.toolNarration === "full") {
+      if (titleStr === this.lastTitle && statusStr === this.lastStatus) {
+        return
+      }
+      this.lastTitle = titleStr
+      this.lastStatus = statusStr
+      const narration = formatToolNarration(call, "full")
+      if (narration) {
+        this.enqueueTextDelta(narration)
+      }
+      return
+    }
+
+    // summary mode: one narration line per tool call, keyed by the agy
+    // toolCallId (the live wire field) with id as fallback, then title,
+    // then status; updates with no derivable key are skipped.
+    const key = toolCallIdStr ?? idStr ?? titleStr ?? statusStr
+    if (key === undefined) {
+      return
+    }
+    if (this.seenCallKeys.has(key)) {
+      if (
+        toolFailureStatus(statusStr) &&
+        !this.reportedFailureKeys.has(key)
+      ) {
+        this.reportedFailureKeys.add(key)
+        const failure = formatToolFailure(call)
+        if (failure) {
+          this.enqueueTextDelta(failure)
+        }
+      }
+      return
+    }
+    this.seenCallKeys.add(key)
+    if (toolFailureStatus(statusStr)) {
+      this.reportedFailureKeys.add(key)
+      const failure = formatToolFailure(call)
+      if (failure) {
+        this.enqueueTextDelta(failure)
+      }
+    } else {
+      const narration = formatToolNarration(call, "summary")
+      if (narration) {
+        this.enqueueTextDelta(narration)
+      }
     }
   }
 

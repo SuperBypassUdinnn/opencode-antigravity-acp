@@ -62,6 +62,10 @@ function toolCallUpdate(status: string, id = "call_1", title?: string): AcpUpdat
   }
 }
 
+function toolCallFull(update: Record<string, unknown>): AcpUpdate {
+  return { sessionId: "s1", update: update as AcpUpdate["update"] }
+}
+
 function usageUpdate(tokens: Record<string, number>): AcpUpdate {
   return {
     sessionId: "s1",
@@ -342,5 +346,76 @@ describe("SseSynthesizer", () => {
     expect(narrations).toHaveLength(1)
     expect(narrations[0]!).toContain("[tool] run echo")
     expect(narrations[0]!).not.toContain("[tool] echo hi")
+  })
+})
+
+describe("SseSynthesizer tool-part gateway", () => {
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+  function synthWithGateway(impl: (observation: unknown) => Promise<boolean>) {
+    const observations: unknown[] = []
+    const s = new SseSynthesizer({
+      modelId: "gemini-4-neon-high",
+      onToolObservation: (observation) => {
+        observations.push(observation)
+        return impl(observation)
+      },
+    })
+    s.start()
+    return { s, observations }
+  }
+
+  it("suppresses narration for calls the host displayed as tool parts", async () => {
+    const { s, observations } = synthWithGateway(() => Promise.resolve(true))
+    s.onUpdate(
+      toolCallFull({
+        sessionUpdate: "tool_call",
+        toolCallId: "call_1",
+        name: "run_command",
+        title: "echo hi",
+        status: "in_progress",
+        rawInput: { CommandLine: "echo hi", toolSummary: "run echo" },
+      }),
+    )
+    await flush()
+    expect(observations).toEqual([
+      {
+        toolCallId: "call_1",
+        name: "run_command",
+        title: "echo hi",
+        status: "in_progress",
+        rawInput: { CommandLine: "echo hi", toolSummary: "run echo" },
+      },
+    ])
+    expect(s.chunks().some((c) => c.includes("[tool]"))).toBe(false)
+  })
+
+  it("falls back to narration when the host refuses the reflection", async () => {
+    const { s } = synthWithGateway(() => Promise.resolve(false))
+    s.onUpdate(toolCall("echo test", "execute"))
+    await flush()
+    expect(s.chunks().some((c) => c.includes("[tool] echo test"))).toBe(true)
+  })
+
+  it("falls back to narration when the reflection rejects", async () => {
+    const { s } = synthWithGateway(() => Promise.reject(new Error("No active model step")))
+    s.onUpdate(toolCall("echo test", "execute"))
+    await flush()
+    expect(s.chunks().some((c) => c.includes("[tool] echo test"))).toBe(true)
+  })
+
+  it("forwards every status update; the host deduplicates", async () => {
+    const { s, observations } = synthWithGateway(() => Promise.resolve(true))
+    s.onUpdate(toolCallFull({ sessionUpdate: "tool_call", toolCallId: "call_1", status: "in_progress" }))
+    s.onUpdate(toolCallFull({ sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "completed" }))
+    await flush()
+    expect(observations).toHaveLength(2)
+    expect(s.chunks().some((c) => c.includes("[tool]"))).toBe(false)
+  })
+
+  it("keeps narrating when no gateway is wired", () => {
+    const s = synth()
+    s.onUpdate(toolCall("echo test", "execute"))
+    expect(s.chunks().some((c) => c.includes("[tool] echo test"))).toBe(true)
   })
 })

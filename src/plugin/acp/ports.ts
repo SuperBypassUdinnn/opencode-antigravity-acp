@@ -83,6 +83,32 @@ export interface FormGateway {
   cancelAll(openCodeSessionID: string): Promise<void>
 }
 
+/**
+ * One agy tool_call / tool_call_update notification reduced to the fields the
+ * tool-part gateway needs. `toolCallId` is the agy live-wire id (the `id`
+ * fallback is resolved by the caller); `content` carries terminal output text
+ * chunks when agy sends them.
+ */
+export interface AcpToolCallObservation {
+  toolCallId: string
+  name?: string
+  title?: string
+  status?: string
+  rawInput?: Record<string, unknown>
+  content?: Array<{ type?: string; text?: string }>
+}
+
+/**
+ * Reflects agy tool calls into the OpenCode transcript as display-only tool
+ * parts through the host's `ctx.session.toolPart` API. Hosts without that API
+ * have no gateway and the synthesizer keeps narrating tool calls as text
+ * (feature F-004 contract). Each method resolves whether the host applied the
+ * update, so the caller can fall back to narration when it did not.
+ */
+export interface ToolPartGateway {
+  reflect(observation: AcpToolCallObservation, meta: { openCodeSessionID: string }): Promise<boolean>
+}
+
 export interface PromptPolicy {
   systemParts(parts: AcpSystemPart[]): AcpSystemPart[]
   filterContents(contents: GeminiContent[]): GeminiContent[]

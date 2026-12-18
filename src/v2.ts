@@ -9,6 +9,7 @@ import { authorizeAntigravity, exchangeAntigravity } from "./antigravity/oauth.t
 import { AcpTransport } from "./plugin/acp/transport.ts"
 import { AcpRuntime } from "./plugin/acp/runtime.ts"
 import { createOpencodeFormGateway } from "./plugin/acp/host/opencode-form-gateway.ts"
+import { createOpencodeToolPartGateway, detectToolPartAPI } from "./plugin/acp/host/opencode-tool-part-gateway"
 import { createOpencodeMcpCatalog } from "./plugin/acp/host/opencode-mcp-catalog.ts"
 import { createOpencodePermissionGateway } from "./plugin/acp/host/opencode-permission-gateway.ts"
 import { applyPromptPolicy } from "./plugin/acp/host/opencode-prompt-policy.ts"
@@ -429,6 +430,16 @@ export const AntigravityV2Plugin = Plugin.define({
       },
       onDiagnostic,
     })
+    // The tool-part bridge is host-side like the form bridge: agy tool calls
+    // become display-only tool parts through `ctx.session.toolPart` on
+    // OpenCode cores that expose it. Older cores have no such API; the
+    // feature detection returns undefined and tool calls keep narrating as
+    // text (F-004 contract). Parts are display-only: they never reach the
+    // model's context, so no prompt-content rule is involved.
+    const toolPartAPI = detectToolPartAPI(ctx.session)
+    const toolPartGateway = toolPartAPI
+      ? createOpencodeToolPartGateway({ toolPart: toolPartAPI, onDiagnostic })
+      : undefined
     const acpIdentity = createOpencodeSessionIdentity()
     const acpStore = createOpencodeSessionStore(ctx.storage)
     const acpPermission = createOpencodePermissionGateway({
@@ -474,6 +485,7 @@ export const AntigravityV2Plugin = Plugin.define({
       maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
       thoughtLevel: acpConfig.acp_thought_level,
       toolNarration: acpConfig.acp_tool_narration,
+      ...(toolPartGateway ? { toolParts: toolPartGateway } : {}),
       onDiagnostic,
     }
     const acpRuntime = new AcpRuntime({
