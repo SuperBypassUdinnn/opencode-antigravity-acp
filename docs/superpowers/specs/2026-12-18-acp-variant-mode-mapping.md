@@ -36,12 +36,12 @@ Today `ACP_STATIC_CATALOG` and the live agy discovery list tiered ids, and `v2.t
 
 ## 5. Request flow: variant to thought_level
 
-1. `AcpTransport.fetch` already parses the body (`contents`, `systemInstruction`). It additionally resolves the thinking tier from the same body: `extractVariantThinkingConfig(providerOptions, generationConfig)` (existing helper), then
-   `thinkingLevel ?? budgetToGemini3Level(thinkingBudget)`. The budget channel matters because OpenCode serializes the `xhigh` variant as a thinking-budget sentinel (`XHIGH_TIER_BUDGET = 65536`), which `budgetToGemini3Level` maps back to `xhigh`.
-2. The resolved tier travels to the runtime as part of the turn input (new optional field `thoughtLevel` on `AcpTurnInput`).
-3. `AcpRuntime` tracks, per agy session id, the last applied `{ thoughtLevel, mode }`. Before prompting (every establishment and reuse path), it applies `session/set_config_option` only for values that differ from what the session last received. A rejected option is swallowed with the existing warning policy; a rejection also clears the tracking entry so the next turn retries.
-4. `session/set_model` receives the base family id (which is now the URL model id). The existing one-shot full-id fallback stays for robustness but is no longer on the tiered-id path.
-5. Precedence: variant-derived tier wins; `acp_thought_level` overrides it only when explicitly configured. With neither present, agy's own default (`high`) applies and the plugin sends nothing. `acp_thought_level`'s zod default is removed (`.optional()`); existing configs that set it keep working.
+1. The selected variant is read from the model reference the plugin's `model.request` hook receives (`event.model.variant`, through a targeted feature-detect cast) and forwarded to the transport as the `x-opencode-model-variant` header. This is the authoritative source: a live probe against stock OpenCode 2.6.3 showed that a variant selection never reaches the request body (the core resolves a variant into `model.settings`/`model.body`, which the AI SDK google provider does not turn into a REST-body thinking config), while the hook sees the selected variant.
+2. The transport resolves the tier header-first: a header value is accepted only when it is one of agy's advertised values (`low`, `medium`, `high`, `xhigh`), and any other variant id is ignored so an unknown tier never sends an invalid value. The request body stays a fallback: `extractVariantThinkingConfig(providerOptions, generationConfig)` (existing helper), then `thinkingLevel ?? budgetToGemini3Level(thinkingBudget)`, where the budget channel maps the native path's `xhigh` sentinel (`XHIGH_TIER_BUDGET = 65536`) back to `xhigh`.
+3. The resolved tier travels to the runtime as part of the turn input (new optional field `thoughtLevel` on `AcpTurnInput`).
+4. `AcpRuntime` tracks, per agy session id, the last applied `{ thoughtLevel, mode }`. Before prompting (every establishment and reuse path), it applies `session/set_config_option` only for values that differ from what the session last received. A rejected option is swallowed with the existing warning policy; a rejection also clears the tracking entry so the next turn retries.
+5. `session/set_model` receives the base family id (which is now the URL model id). The existing one-shot full-id fallback stays for robustness but is no longer on the tiered-id path.
+6. Precedence: variant-derived tier wins; `acp_thought_level` overrides it only when explicitly configured. With neither present, agy's own default (`high`) applies and the plugin sends nothing. `acp_thought_level`'s zod default is removed (`.optional()`); existing configs that set it keep working.
 
 ## 6. Agent to mode mapping
 
