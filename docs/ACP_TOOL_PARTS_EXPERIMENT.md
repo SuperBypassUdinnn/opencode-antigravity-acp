@@ -142,9 +142,15 @@ the step's own sweeps.
 
 ## Where the pieces live
 
-- Core prototype: `~/.local/state/opencode-work/acp-tool-parts/opencode`
-  (work tree on the pristine `v2.6.3` tag, uncommitted). The complete core
-  diff is exported to `~/.local/state/opencode-work/acp-tool-parts/core-route3.patch`.
-- Plugin: this repository on the `acp-tool-parts` branch, with the new E2E
+- Core prototype: the pristine `v2.6.3` clone work tree has been deleted to
+  reclaim disk. The complete core diff survives as
+  `~/.local/state/opencode-work/acp-tool-parts/core-route3.patch`; applying it
+  to a fresh `anomalyco/opencode` checkout at tag `v2.6.3` (`af61279c`)
+  reproduces the prototype (two of its test-layer files,
+  `packages/core/test/session-step*.test.ts` and `packages/core/perf/snapshot.ts`,
+  register `SessionToolParts.node` in their test layers; `packages/core/test/plugin/fixture.ts`
+  and `packages/core/test/plugin/host.ts` do the same, so unit and plugin-host
+  tests build).
+- Plugin: this repository, merged to `main` (`e477b36`), with the new E2E
   harness at `script/test-acp-tool-parts.mjs` and the regression harness
   `script/test-acp-integration.mjs` unchanged.
