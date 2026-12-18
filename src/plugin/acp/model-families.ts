@@ -8,6 +8,19 @@ export interface AcpRegistrationModel {
   tiers: readonly CatalogTier[]
 }
 
+/** Picks the representative wire id used for `acpModelLimits`: the
+ * `-high` tier's wire id when the family publishes `high`, otherwise the
+ * first tier in `TIER_ORDER` order, else the plain model id for
+ * non-family (tierless) registrations. Always returns a full wire id
+ * (`<base>-<tier>`) for families so `acpNativeModelKey` can strip the tier
+ * and resolve the native definition limit instead of the fallback. */
+export function acpRepresentativeWireId(registration: AcpRegistrationModel): string {
+  const tier = registration.tiers.includes("high")
+    ? "high"
+    : registration.tiers[0]
+  return tier ? `${registration.modelId}-${tier}` : registration.modelId
+}
+
 /** Groups ACP catalog models into variant families. A base ID becomes a
  * family only when 2+ of its tiered variants are published (e.g.
  * `gemini-4-hydrogen-low` … `-xhigh` collapse into `gemini-4-hydrogen` with

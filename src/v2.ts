@@ -19,7 +19,7 @@ import { createOpencodeSessionStore } from "./plugin/acp/host/opencode-session-s
 import { childRegistry } from "./plugin/acp/child-registry.ts"
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
 import { acpModelLimits } from "./plugin/acp/model-limits"
-import { acpVariantSettings, groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
+import { acpRepresentativeWireId, acpVariantSettings, groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
 import { probeAgentPresence } from "./plugin/acp/agent-presence.ts"
 import type { CredentialSource } from "./plugin/acp/ports.ts"
 import { AGY_OVERLAY_TEXT } from "./plugin/acp/agy-overlay.ts"
@@ -915,9 +915,7 @@ export const AntigravityV2Plugin = Plugin.define({
         const acpDisabled = acpFlags.tosDisabled || acpFlags.verificationRequired
         for (const modelInfo of groupAcpModelFamilies(acpModels)) {
           const id = String(Model.ID.make(modelInfo.modelId))
-          const representative = modelInfo.tiers.includes("high")
-            ? `${modelInfo.modelId}-high`
-            : modelInfo.tiers[0] ?? modelInfo.modelId
+          const representative = acpRepresentativeWireId(modelInfo)
           editor.models.update(ACP_PROVIDER_ID, id, (model) => {
             Object.assign(model, structuredClone(Model.Info.default(acpProviderID, Model.ID.make(modelInfo.modelId))), {
               name: modelInfo.name,

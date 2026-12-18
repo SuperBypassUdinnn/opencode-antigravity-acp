@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { ACP_STATIC_CATALOG } from "./catalog.ts"
-import { acpVariantSettings, groupAcpModelFamilies } from "./model-families.ts"
+import { acpRepresentativeWireId, acpVariantSettings, groupAcpModelFamilies } from "./model-families.ts"
 import { XHIGH_TIER_BUDGET } from "../config/models.ts"
 
 describe("groupAcpModelFamilies", () => {
@@ -52,5 +52,22 @@ describe("acpVariantSettings", () => {
     expect(acpVariantSettings("high")).toEqual({
       thinkingConfig: { includeThoughts: true, thinkingLevel: "high" },
     })
+  })
+})
+
+describe("acpRepresentativeWireId", () => {
+  it("picks the high tier wire id when high is published", () => {
+    expect(acpRepresentativeWireId({ modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", tiers: ["low", "medium", "high", "xhigh"] }))
+      .toBe("gemini-4-hydrogen-high")
+  })
+
+  it("picks the first TIER_ORDER tier wire id when high is absent", () => {
+    expect(acpRepresentativeWireId({ modelId: "some-family", name: "Some Family", tiers: ["minimal", "low"] }))
+      .toBe("some-family-minimal")
+  })
+
+  it("returns the plain model id for non-family registrations", () => {
+    expect(acpRepresentativeWireId({ modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", tiers: [] }))
+      .toBe("gemini-pro-orchestrator-neon")
   })
 })
