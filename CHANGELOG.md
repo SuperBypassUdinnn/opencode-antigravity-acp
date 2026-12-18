@@ -14,6 +14,7 @@
 - Config key `acp_thought_level` (`"low" | "medium" | "high" | "xhigh"`, default `"high"`): the reasoning effort (`thought_level`) applied to every `agy acp` session through `session/set_config_option` right after `session/set_model`, on new, loaded, and forked sessions. The user's own agy CLI settings never reach ACP sessions because the plugin always runs `agy acp --gemini-dir <managed dir>` with its own managed Gemini root, so `acp_thought_level` is the only lever.
 
 ### Changed
+- The ACP question bridge no longer times out after 30 seconds: the OpenCode form waits until the user replies, cancels, or the session ends, matching the built-in question tool.
 - The ACP provider now narrates tool calls with one short `[tool]` line per tool call by default (`acp_tool_narration: "summary"`): the label is agy's `toolSummary` or the tool title, truncated to 60 characters, and a failed, errored or cancelled call adds one failure line naming the status. The previous per-status-change narration stays available through `acp_tool_narration: "full"`, and `off` disables tool narration entirely.
 - `acp_mcp_scope` default changes from `isolated` to `managed`.
 - The ACP permission bridge now answers `session/request_permission` through OpenCode's permission rules; an allow answer grants execution in agy. The session stays in `default` mode, and the ACP answer no longer answers the handshake only.

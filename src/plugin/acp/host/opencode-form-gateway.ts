@@ -6,21 +6,18 @@ import type {
 import { mapElicitationSchema, mapFormAnswer, type AcpFormField } from "../elicitation"
 
 /**
- * How long the gateway waits for the user to reply to or cancel a form before
- * treating the turn as abandoned. A bound is required so a headless or
- * abandoned turn cannot leave a pending form behind (spec section 12.4).
- */
-const FORM_WAIT_MS = 30_000
-
-/**
  * OpenCode adapter of the `FormGateway` port. It evaluates the question
  * permission, maps the agy elicitation schema to an OpenCode form, creates the
  * form, waits for the user to reply or cancel, and maps the answer back to the
  * elicitation `content` agy expects.
  *
- * A headless turn, a denied question permission, an unsupported schema, a
- * cancellation, or a timeout answers `{ action: "error" }` so agy falls back
- * to the numbered text question and ends the turn; no form is left pending.
+ * There is no wait timeout, matching the built-in question tool: the user may
+ * take as long as needed. A headless turn, a denied question permission, an
+ * unsupported schema, a gateway failure, or an event stream that ends before
+ * settlement answers `{ action: "error" }`, which makes agy fall back to the
+ * numbered text question and end the turn; a cancelled form answers
+ * `{ action: "cancel" }` so agy skips the question tool. No form is left
+ * pending on any exit path.
  */
 export function createOpencodeFormGateway(options: {
   form: {
@@ -53,7 +50,7 @@ export function createOpencodeFormGateway(options: {
 }): FormGateway {
   const { form, events, assert, onDiagnostic } = options
   // Forms created by this gateway that are still awaiting a reply, keyed by
-  // form id so they can be cancelled on timeout, session deletion, and dispose.
+  // form id so they can be cancelled on session deletion and dispose.
   const pending = new Map<string, { sessionID: string; formID: string }>()
 
   async function request(
@@ -120,12 +117,14 @@ export function createOpencodeFormGateway(options: {
     }
     pending.set(formID, { sessionID: meta.openCodeSessionID, formID })
 
-    // The pending-form entry is cleared on every exit path of request, so an
-    // abandoned form (stream ended mid-wait) is cancelled rather than left
-    // behind for dispose or forgetSession to clean up.
+    // Wait until the user replies or cancels, with no timeout bound (the same
+    // behaviour as the built-in question tool). The pending-form entry is
+    // cleared on every exit path of request, so a form abandoned by an event
+    // stream that ends mid-wait is cancelled rather than left behind for
+    // dispose or forgetSession to clean up.
     let settled: SettledForm | undefined
     try {
-      settled = await waitForFormSettled(events, formID)
+      settled = await waitForFormEvent(events, formID)
     } catch {
       settled = undefined
     }
@@ -134,9 +133,6 @@ export function createOpencodeFormGateway(options: {
       // The form event stream ended before the form settled: abandon and cancel.
       await cancelForm(meta.openCodeSessionID, formID)
       result = { action: "error", message: "the form request was abandoned" }
-    } else if (settled.type === "timeout") {
-      await cancelForm(meta.openCodeSessionID, formID)
-      result = { action: "error", message: "the request for input timed out" }
     } else if (settled.type === "cancelled") {
       result = { action: "cancel" }
     } else {
@@ -168,23 +164,6 @@ export function createOpencodeFormGateway(options: {
 type SettledForm =
   | { type: "replied"; answer?: Record<string, unknown> }
   | { type: "cancelled" }
-  | { type: "timeout" }
-
-async function waitForFormSettled(
-  events: AsyncIterable<{
-    type: string
-    data?: { formID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
-  }>,
-  formID: string,
-): Promise<SettledForm> {
-  const raceResult = await Promise.race([
-    waitForFormEvent(events, formID),
-    new Promise<SettledForm>((resolve) => {
-      setTimeout(() => resolve({ type: "timeout" }), FORM_WAIT_MS)
-    }),
-  ])
-  return raceResult
-}
 
 async function waitForFormEvent(
   events: AsyncIterable<{
@@ -192,7 +171,7 @@ async function waitForFormEvent(
     data?: { formID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
   }>,
   formID: string,
-): Promise<{ type: "replied"; answer?: Record<string, unknown> } | { type: "cancelled" }> {
+): Promise<SettledForm> {
   for await (const event of events) {
     if (event.data?.formID !== formID) continue
     if (event.type === "form.replied") {
