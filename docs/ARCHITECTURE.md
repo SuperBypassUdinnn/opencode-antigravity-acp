@@ -462,7 +462,7 @@ OpenCode (AI SDK, provider "antigravity-acp")
             └─ SseSynthesizer       ACP session/update -> Gemini SSE chunks
 ```
 
-New code lives under `src/plugin/acp/` (transport, session map, dialect, synthesizer, catalog, family grouping) with registration in `src/v2.ts`. `src/plugin/acp/model-families.ts` groups tiered catalog model IDs into variant families (one registration per base ID carrying a variant per tier) and maps each tier to its Antigravity thinking settings. No changes to `src/plugin.ts` request transformation or any wire-path module.
+New code lives under `src/plugin/acp/` (transport, session map, dialect, synthesizer, catalog, family grouping) with registration in `src/v2.ts`. `src/plugin/acp/model-families.ts` groups tiered catalog model IDs into variant families (one registration per base ID carrying a variant per tier), maps each tier to its Antigravity thinking settings, and picks the representative wire id (`acpRepresentativeWireId`) whose native definition supplies the family's limits. No changes to `src/plugin.ts` request transformation or any wire-path module.
 
 Every `antigravity-acp` provider and model declares `package` as the resolved `@ai-sdk/google` module (`aisdk:<file-url>`, the same value the wire provider uses). Core's model resolver rejects an empty package with `UnsupportedPackageError` before any request is made, so an ACP registration without it fails every turn with `Unsupported package for antigravity-acp/<model>`. The loaded SDK is never used to reach Google: the provider-scoped `ctx.aisdk.hook("sdk")` replaces it with an instance whose fetch is the transport, so the package declaration only satisfies resolver bookkeeping.
 

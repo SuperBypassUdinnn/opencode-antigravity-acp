@@ -1,3 +1,26 @@
+/**
+ * Family grouping for the ACP model catalog.
+ *
+ * Purpose:
+ *     Collapse the tiered model ids agy advertises (`gemini-4-neon-high`,
+ *     `gemini-4-neon-low`, ...) into one OpenCode model per family with
+ *     native variants, and describe each variant's settings in the shape
+ *     OpenCode forwards (`thinkingLevel`, with the `xhigh` tier riding the
+ *     `XHIGH_TIER_BUDGET` sentinel the google wire format accepts).
+ *
+ * Data & Logic Flow:
+ *     groupAcpModelFamilies(catalog) -> ids are parsed with the tier
+ *     grammar, families with two or more tiers collapse into one
+ *     registration (base id, tier list, label-stripped name), and every
+ *     other id passes through unchanged with no tiers. The representative
+ *     wire id for the family's limits comes from the `high` tier when
+ *     published, else the first tier in `TIER_ORDER` order.
+ *
+ * Key Components:
+ *     AcpRegistrationModel (one OpenCode model), groupAcpModelFamilies
+ *     (catalog -> registrations), acpVariantSettings (tier -> variant
+ *     settings), acpRepresentativeWireId (family -> wire id for limits).
+ */
 import type { AcpModelInfo } from "./types.ts"
 import { CATALOG_TIER_SUFFIX, TIER_ORDER, type CatalogTier, TIER_LABEL } from "../config/models-v2.ts"
 import { XHIGH_TIER_BUDGET } from "../config/models.ts"
