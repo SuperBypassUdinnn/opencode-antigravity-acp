@@ -20,9 +20,11 @@ import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { AntigravityV2Plugin } from "./v2.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
 import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"
+import { groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
 import { type AgentPresence, probeAgentPresence, resetAgentPresenceCache } from "./plugin/acp/agent-presence"
 import { acpModelLimits } from "./plugin/acp/model-limits"
 import { OPENCODE_V2_MODEL_DEFINITIONS } from "./plugin/config/models-v2"
+import { XHIGH_TIER_BUDGET } from "./plugin/config/models.ts"
 import { AntigravityAccountsRpc } from "./plugin/account-rpc.ts"
 import { accountID, accountPoolIdentity } from "./plugin/account-management.ts"
 import { AccountManager } from "./plugin/accounts.ts"
@@ -567,20 +569,24 @@ describe("OpenCode V2 adapter", () => {
   it("registers the static ACP catalog models when the agy CLI is available", async () => {
     presence.result = { available: true, version: "1.5.30", minimum: "1.5.22" }
     const adapter = await host()
-    expect(adapter.models.has("gemini-4-neon-high")).toBe(true)
-    expect(adapter.models.get("gemini-4-neon-high")?.enabled).toBe(true)
-    expect(adapter.models.has("claude-opus-5-5-high")).toBe(true)
+    // Tiered wire ids collapse into family ids carrying native variants.
+    expect(adapter.models.has("gemini-4-neon")).toBe(true)
+    expect(adapter.models.has("gemini-4-neon-high")).toBe(false)
+    expect(adapter.models.get("gemini-4-neon")?.enabled).toBe(true)
+    expect(adapter.models.has("claude-sonnet-5-5")).toBe(true)
+    expect(adapter.models.has("claude-sonnet-5-5-high")).toBe(false)
+    expect(adapter.models.get("claude-sonnet-5-5")?.enabled).toBe(true)
   })
 
   it("registers the ACP models with the native limits", async () => {
     presence.result = { available: true, version: "1.5.30", minimum: "1.5.22" }
     const adapter = await host()
-    for (const modelInfo of ACP_STATIC_CATALOG) {
+    for (const modelInfo of groupAcpModelFamilies(ACP_STATIC_CATALOG)) {
       const model = adapter.models.get(modelInfo.modelId)
       expect(model).toBeDefined()
       expect(model?.limit).toEqual(acpModelLimits(modelInfo.modelId, OPENCODE_V2_MODEL_DEFINITIONS))
     }
-    expect(adapter.models.get("gemini-4-hydrogen-high")?.limit).toEqual({
+    expect(adapter.models.get("gemini-4-hydrogen")?.limit).toEqual({
       context: 1048576,
       output: 262144,
     })
@@ -2581,7 +2587,9 @@ describe("ACP transport registration", () => {
     const transportInstance = vi.mocked(AcpTransport).mock.results.at(-1)?.value
     expect(transportInstance).toBeDefined()
     expect(vi.mocked(transportInstance.ensureConnection)).not.toHaveBeenCalled()
-    expect(adapter.models.has("gemini-4-neon-high")).toBe(true)
+    // Registering models must not spawn the agy child; family ids are registered
+    expect(adapter.models.has("gemini-4-neon")).toBe(true)
+    expect(adapter.models.has("gemini-4-neon-high")).toBe(false)
   })
 
   it("refreshes the ACP catalog on the first ACP model request, coalesced", async () => {
@@ -2604,17 +2612,28 @@ describe("ACP transport registration", () => {
 
   it("registers antigravity-acp provider with static catalog models", async () => {
     const adapter = await host()
-    const neon = adapter.models.get("gemini-4-neon-high")
-    expect(neon?.name).toBe("Gemini 4 Neon (High)")
+    const neon = adapter.models.get("gemini-4-neon")
+    expect(neon).toBeDefined()
+    expect(neon?.name).toBe("Gemini 4 Neon")
     expect(neon?.enabled).toBe(true)
     // Core rejects a catalog model whose provider/model package is empty with
     // UnsupportedPackageError, so every ACP model must name a loadable package.
     expect(neon?.package).toMatch(/^aisdk:.*@ai-sdk\/google/)
-    const sonnet = adapter.models.get("claude-sonnet-5-5-high")
-    expect(sonnet?.name).toBe("Claude Sonnet 5.5 (High)")
+    // Neon publishes four tiers; xhigh rides the budget sentinel, others ride thinkingLevel.
+    expect(neon?.variants).toEqual([
+      { id: "low", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } } },
+      { id: "medium", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "medium" } } },
+      { id: "high", settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: "high" } } },
+      { id: "xhigh", settings: { thinkingConfig: { includeThoughts: true, thinkingBudget: XHIGH_TIER_BUDGET } } },
+    ])
+    const sonnet = adapter.models.get("claude-sonnet-5-5")
+    expect(sonnet?.name).toBe("Claude Sonnet 5.5")
     expect(sonnet?.enabled).toBe(true)
     expect(sonnet?.package).toMatch(/^aisdk:.*@ai-sdk\/google/)
-    // Carbon has no xhigh tier
+    expect(sonnet?.variants.map(variant => variant.id)).toEqual(["low", "medium", "high"])
+    // Tiered wire ids are no longer registered; carbon has no xhigh tier
+    expect(adapter.models.has("gemini-4-neon-high")).toBe(false)
+    expect(adapter.models.has("claude-sonnet-5-5-high")).toBe(false)
     expect(adapter.models.has("gemini-4-carbon-xhigh")).toBe(false)
   })
 

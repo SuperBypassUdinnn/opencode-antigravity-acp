@@ -19,6 +19,7 @@ import { createOpencodeSessionStore } from "./plugin/acp/host/opencode-session-s
 import { childRegistry } from "./plugin/acp/child-registry.ts"
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
 import { acpModelLimits } from "./plugin/acp/model-limits"
+import { acpRepresentativeWireId, acpVariantSettings, groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
 import { probeAgentPresence } from "./plugin/acp/agent-presence.ts"
 import type { CredentialSource } from "./plugin/acp/ports.ts"
 import { AGY_OVERLAY_TEXT } from "./plugin/acp/agy-overlay.ts"
@@ -483,7 +484,7 @@ export const AntigravityV2Plugin = Plugin.define({
       geminiDir: acpConfig.acp_gemini_dir,
       disableTelemetry: true,
       maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
-      thoughtLevel: acpConfig.acp_thought_level,
+      acp_thought_level: acpConfig.acp_thought_level,
       toolNarration: acpConfig.acp_tool_narration,
       ...(toolPartGateway ? { toolParts: toolPartGateway } : {}),
       onDiagnostic,
@@ -912,14 +913,23 @@ export const AntigravityV2Plugin = Plugin.define({
         }
         const acpFlags = acpTransport.getFlags()
         const acpDisabled = acpFlags.tosDisabled || acpFlags.verificationRequired
-        for (const modelInfo of acpModels) {
+        for (const modelInfo of groupAcpModelFamilies(acpModels)) {
           const id = String(Model.ID.make(modelInfo.modelId))
+          const representative = acpRepresentativeWireId(modelInfo)
           editor.models.update(ACP_PROVIDER_ID, id, (model) => {
             Object.assign(model, structuredClone(Model.Info.default(acpProviderID, Model.ID.make(modelInfo.modelId))), {
               name: modelInfo.name,
               enabled: !acpDisabled,
               package: GOOGLE_PACKAGE,
-              limit: acpModelLimits(modelInfo.modelId, modelDefinitions),
+              limit: acpModelLimits(representative, modelDefinitions),
+              ...(modelInfo.tiers.length > 0
+                ? {
+                    variants: modelInfo.tiers.map((tier) => ({
+                      id: Model.VariantID.make(tier),
+                      settings: acpVariantSettings(tier),
+                    })),
+                  }
+                : {}),
             })
           })
         }
@@ -930,6 +940,28 @@ export const AntigravityV2Plugin = Plugin.define({
           async (event) => {
             event.headers["x-opencode-session-id"] = event.sessionID
             event.headers["x-opencode-acp-kind"] = event.kind
+            // Read the selected variant from the event's model ref. The pinned
+            // @opencode/plugin types may not declare `variant` on the model.request
+            // hook event model, so read it through a targeted feature-detect cast
+            // instead of accessing `event.model.variant` directly (never `as any`).
+            // Forward it as the `x-opencode-model-variant` header when defined;
+            // the transport treats the header as authoritative over the request
+            // body's thinking config. A missing variant means no header is
+            // forwarded and the body fallback (if any) applies.
+            const modelRef = (event as { model?: { variant?: string } }).model
+            const variant = modelRef?.variant
+            if (variant) {
+              event.headers["x-opencode-model-variant"] = variant
+            }
+            // The pinned @opencode/plugin types may not declare `agent` on the
+            // model.request hook event, so read it through a targeted
+            // feature-detect cast instead of `event.agent` (never `as any`).
+            // A missing agent id means no header is forwarded: agy's default
+            // session mode applies.
+            const agentHeader = (event as { agent?: string }).agent
+            if (agentHeader !== undefined) {
+              event.headers["x-opencode-agent"] = agentHeader
+            }
           },
           { providerID: ACP_PROVIDER_ID },
         ),

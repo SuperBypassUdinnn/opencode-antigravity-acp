@@ -22,6 +22,7 @@ graph TD
 | **02** | [`02-agy-acp-integration.md`](./02-agy-acp-integration.md) | - | - | TypeScript plugin, agy CLI over ACP | In Progress | Persistent, OpenCode-hosted agy ACP backend: sessions, permissions, MCP, thinking, questions, and prompt adaptation. |
 | **03** | [`03-acp-streaming-limits.md`](./03-acp-streaming-limits.md) | #635 | 02 | TypeScript plugin, agy CLI over ACP | In Progress | Progressive ACP responses, correct model limits for compaction, and configurable reasoning effort. |
 | **04** | [`04-acp-tool-narration.md`](./04-acp-tool-narration.md) | #30 | 02 | TypeScript plugin, agy CLI over ACP | Done | One short narration line per ACP tool call, with a configurable level of detail. |
+| **05** | [`05-acp-variant-mode-mapping.md`](./05-acp-variant-mode-mapping.md) | - | 02 | TypeScript plugin, agy CLI over ACP | Done | One model per ACP family with native variants, the selected variant driving agy's thinking level per turn, and the plan agent mapped to agy's plan mode. |
 
 ---
 

@@ -8,7 +8,7 @@ import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { PermissionGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport, type AcpTransportConfig, validateSystemPromptAppend } from "./transport"
+import { AcpTransport, type AcpTransportConfig, resolveAcpMode, resolveAcpThinkingTier, resolveAcpThoughtLevel, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
@@ -1148,9 +1148,8 @@ describe("AcpTransport", () => {
     it("forwards thought_level to every fresh agy session", async () => {
       const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
       const transport = new AcpTransport({
-        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny", acp_thought_level: "medium" },
         cwd: "/tmp/agy-acp-transport-test",
-        thoughtLevel: "medium",
         spawnProcess: () => createFakeAgy("catalog", { setConfigOptionCalls: configCalls }),
       })
       const res = await post(transport, "gemini-4-hydrogen-high", { contents: contents("hi") })
@@ -1158,6 +1157,27 @@ describe("AcpTransport", () => {
       await transport.dispose()
       expect(
         configCalls.some((c) => c.configId === "thought_level" && c.value === "medium"),
+      ).toBe(true)
+    })
+
+    it("forwards the variant header tier as thought_level when the body has no thinking config", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("catalog", { setConfigOptionCalls: configCalls }),
+      })
+      const res = await post(
+        transport,
+        "gemini-4-hydrogen-high",
+        { contents: contents("hi") },
+        true,
+        { "x-opencode-model-variant": "low" },
+      )
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(
+        configCalls.some((c) => c.configId === "thought_level" && c.value === "low"),
       ).toBe(true)
     })
 
@@ -1177,9 +1197,8 @@ describe("AcpTransport", () => {
     it("rejected thought_level does not fail the turn", async () => {
       const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
       const transport = new AcpTransport({
-        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny", acp_thought_level: "medium" },
         cwd: "/tmp/agy-acp-transport-test",
-        thoughtLevel: "medium",
         spawnProcess: () =>
           createFakeAgy("catalog", { setConfigOptionCalls: configCalls, rejectConfigOption: true }),
       })
@@ -1198,6 +1217,7 @@ describe("AcpTransport", () => {
         ...spawnOpts(),
         idleMs: 5000,
         permissionFallback: "deny",
+        acp_thought_level: "medium",
         onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => {
           warnings.push({ level, message, fields })
         },
@@ -1205,7 +1225,6 @@ describe("AcpTransport", () => {
       const transport = new AcpTransport({
         config,
         cwd: "/tmp/agy-acp-transport-test",
-        thoughtLevel: "medium",
         spawnProcess: () =>
           createFakeAgy("catalog", { setConfigOptionCalls: configCalls, rejectConfigOption: true }),
       })
@@ -1218,6 +1237,91 @@ describe("AcpTransport", () => {
       expect(
         warnings.some((w) => w.level === "warn" && w.message.includes("thought_level")),
       ).toBe(true)
+    })
+
+    it("applies thought_level once per session and re-sends only when it changes", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const sessionID = "acy-per-turn-session"
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny", acp_thought_level: "medium" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () =>
+          createFakeAgy("catalog", { setConfigOptionCalls: configCalls, sessionCount: 3 }),
+      })
+      try {
+        // Turn 1: variant tier wins -> exactly one set_config_option.
+        await post(
+          transport,
+          "gemini-4-hydrogen-high",
+          { contents: contents("u1"), providerOptions: { google: { thinkingLevel: "low" } } },
+          true,
+          { "x-opencode-session-id": sessionID },
+        )
+        expect(
+          configCalls.filter((c) => c.configId === "thought_level").map((c) => c.value),
+        ).toEqual(["low"])
+
+        // Turn 2: same body reuses the agy session -> nothing new.
+        await post(
+          transport,
+          "gemini-4-hydrogen-high",
+          { contents: contents("u1"), providerOptions: { google: { thinkingLevel: "low" } } },
+          true,
+          { "x-opencode-session-id": sessionID },
+        )
+        expect(
+          configCalls.filter((c) => c.configId === "thought_level").map((c) => c.value),
+        ).toEqual(["low"])
+
+        // Turn 3: tier changes on the reused session -> exactly one new set_config_option.
+        await post(
+          transport,
+          "gemini-4-hydrogen-high",
+          { contents: contents("u1"), providerOptions: { google: { thinkingLevel: "xhigh" } } },
+          true,
+          { "x-opencode-session-id": sessionID },
+        )
+        expect(
+          configCalls.filter((c) => c.configId === "thought_level").map((c) => c.value),
+        ).toEqual(["low", "xhigh"])
+      } finally {
+        await transport.dispose()
+      }
+    })
+
+    it("retries a rejected config option on the next turn", async () => {
+      const configCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+      const sessionID = "acy-retry-session"
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny", acp_thought_level: "medium" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () =>
+          createFakeAgy("catalog", { setConfigOptionCalls: configCalls, rejectConfigOption: true }),
+      })
+      try {
+        const res = await post(
+          transport,
+          "gemini-4-hydrogen-high",
+          { contents: contents("u1"), providerOptions: { google: { thinkingLevel: "low" } } },
+          true,
+          { "x-opencode-session-id": sessionID },
+        )
+        expect(res.status).toBe(200)
+        expect(configCalls.some((c) => c.configId === "thought_level" && c.value === "low")).toBe(true)
+
+        // The rejection cleared the tracking entry, so the next turn retries.
+        await post(
+          transport,
+          "gemini-4-hydrogen-high",
+          { contents: contents("u2"), providerOptions: { google: { thinkingLevel: "low" } } },
+          true,
+          { "x-opencode-session-id": sessionID },
+        )
+        const retries = configCalls.filter((c) => c.configId === "thought_level" && c.value === "low")
+        expect(retries.length).toBeGreaterThanOrEqual(2)
+      } finally {
+        await transport.dispose()
+      }
     })
   })
 })
@@ -1290,5 +1394,86 @@ describe("validateSystemPromptAppend", () => {
     const result = await validateSystemPromptAppend(conn)
     expect(result.supported).toBe(false)
     expect(result.shape).toBe("unsupported")
+  })
+})
+
+describe("resolveAcpThinkingTier", () => {
+  it("resolves thinkingLevel directly from generationConfig", () => {
+    expect(
+      resolveAcpThinkingTier({ generationConfig: { thinkingConfig: { thinkingLevel: "low" } } }),
+    ).toBe("low")
+  })
+
+  it("maps the xhigh budget sentinel to xhigh, never clamping to high", () => {
+    expect(
+      resolveAcpThinkingTier({
+        generationConfig: { thinkingConfig: { thinkingBudget: 65536, includeThoughts: true } },
+      }),
+    ).toBe("xhigh")
+  })
+
+  it("returns undefined for an empty body", () => {
+    expect(resolveAcpThinkingTier({})).toBeUndefined()
+  })
+
+  it("resolves providerOptions.google.thinkingLevel", () => {
+    expect(resolveAcpThinkingTier({ providerOptions: { google: { thinkingLevel: "high" } } })).toBe(
+      "high",
+    )
+  })
+})
+
+describe("resolveAcpThoughtLevel", () => {
+  it("lets an advertised variant header win outright", () => {
+    expect(resolveAcpThoughtLevel("low", {})).toBe("low")
+    expect(resolveAcpThoughtLevel("xhigh", {})).toBe("xhigh")
+  })
+
+  it("ignores an unknown variant header and falls back to the body", () => {
+    expect(resolveAcpThoughtLevel("minimal", {})).toBeUndefined()
+    expect(resolveAcpThoughtLevel("", {})).toBeUndefined()
+    expect(resolveAcpThoughtLevel("default", {})).toBeUndefined()
+  })
+
+  it("falls back to the body thinking config when the header is absent", () => {
+    expect(
+      resolveAcpThoughtLevel(undefined, {
+        generationConfig: { thinkingConfig: { thinkingBudget: 65536 } },
+      }),
+    ).toBe("xhigh")
+  })
+
+  it("lets an advertised header win over a different body tier", () => {
+    expect(
+      resolveAcpThoughtLevel("medium", {
+        generationConfig: { thinkingConfig: { thinkingLevel: "low" } },
+      }),
+    ).toBe("medium")
+  })
+})
+
+describe("resolveAcpMode", () => {
+  it("maps the plan agent on a primary turn to agy's plan mode", () => {
+    expect(resolveAcpMode("plan", "primary")).toBe("plan")
+  })
+
+  it("sends undefined for the auto agent", () => {
+    expect(resolveAcpMode("auto", "primary")).toBeUndefined()
+  })
+
+  it("sends undefined for the accept-edits agent", () => {
+    expect(resolveAcpMode("accept-edits", "primary")).toBeUndefined()
+  })
+
+  it("sends undefined for a build agent", () => {
+    expect(resolveAcpMode("build", "primary")).toBeUndefined()
+  })
+
+  it("sends undefined when the agent header is missing", () => {
+    expect(resolveAcpMode(undefined, "primary")).toBeUndefined()
+  })
+
+  it("sends undefined for the plan agent on an aux title turn", () => {
+    expect(resolveAcpMode("plan", "title")).toBeUndefined()
   })
 })

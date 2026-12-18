@@ -78,7 +78,7 @@ function buildRuntime(
   fake: ReturnType<typeof createFakeAgy>,
   overrides: Partial<{
     onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
-    thoughtLevel: "low" | "medium" | "high" | "xhigh"
+    acpThoughtLevel?: string
     store: SessionStore
     identity: SessionIdentity
     spawnProcess: SpawnAcpProcess
@@ -88,9 +88,8 @@ function buildRuntime(
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
-    config: { ...engineConfig(), onDiagnostic: overrides.onDiagnostic },
+    config: { ...engineConfig(), acp_thought_level: overrides.acpThoughtLevel, onDiagnostic: overrides.onDiagnostic },
     cwd: "/tmp/agy-acp-runtime-test",
-    thoughtLevel: overrides.thoughtLevel,
     spawnProcess: overrides.spawnProcess ?? (() => fake),
     store: overrides.store ?? memoryStore(),
     identity: overrides.identity ?? identity,
@@ -592,35 +591,50 @@ describe("AcpRuntime", () => {
     }
   })
 
-  it("applies the thought level after every session creation path", async () => {
+  it("applies thought_level once per agy session and resends only on change", async () => {
     const sharedConfigOptionCalls: Array<{ sessionId: string; configId: string; value: string }> = []
     const { fake } = spawnSpy("pong")
     const runtime = buildRuntime(fake, {
-      thoughtLevel: "medium",
+      acpThoughtLevel: "medium",
       // Each (re)spawn gets its own fake, mirroring real child restarts; all
       // of them record into the shared call list so assertions span respawns.
-      spawnProcess: () => createFakeAgy("pong", { setConfigOptionCalls: sharedConfigOptionCalls }),
+      spawnProcess: () => createFakeAgy("pong", { setConfigOptionCalls: sharedConfigOptionCalls, sessionCount: 3 }),
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      // Turn 1: first turn creates a fresh agy session via session/new.
+      // Turn 1: fresh agy session via session/new, configured tier applied.
       const first = await (await runtime.startTurn(
-        { key, modelId, contents: [{ role: "user", parts: [{ text: "u1" }] }, { role: "user", parts: [{ text: "u2" }] }] },
+        {
+          key,
+          modelId,
+          contents: [
+            { role: "user", parts: [{ text: "u1" }] },
+            { role: "user", parts: [{ text: "u2" }] },
+          ],
+          thoughtLevel: "medium",
+        },
         sink,
       )).done
       expect(typeof first.sessionId).toBe("string")
 
-      // Turn 2: contents diverge from the stored tail -> forkAndContinue,
-      // which creates a forked agy session via session/fork.
+      // Turn 2: contents diverge from the stored tail -> forkAndContinue
+      // creates a new agy session; the configured tier is applied to the new
+      // session id.
       const second = await (await runtime.startTurn(
-        { key, modelId, contents: [{ role: "user", parts: [{ text: "u1" }] }, { role: "user", parts: [{ text: "u3" }] }] },
+        {
+          key,
+          modelId,
+          contents: [
+            { role: "user", parts: [{ text: "u1" }] },
+            { role: "user", parts: [{ text: "u3" }] },
+          ],
+          thoughtLevel: "medium",
+        },
         sink,
       )).done
       expect(typeof second.sessionId).toBe("string")
       expect(second.sessionId).not.toBe(first.sessionId)
 
-      // A config option was applied after each creation, with the configured
-      // value.
       let calls = sharedConfigOptionCalls
       expect(calls).toHaveLength(2)
       expect(calls[0]!.sessionId).toBe(first.sessionId)
@@ -630,8 +644,8 @@ describe("AcpRuntime", () => {
         expect(call.value).toBe("medium")
       }
 
-      // Reuse the mapped session without respawn (delta, appending u4): no
-      // new config option call.
+      // Turn 3: reuse the mapped session (delta) with the same tier -> no new
+      // config option call.
       await (await runtime.startTurn(
         {
           key,
@@ -639,59 +653,101 @@ describe("AcpRuntime", () => {
           contents: [
             { role: "user", parts: [{ text: "u1" }] },
             { role: "user", parts: [{ text: "u3" }] },
-            { role: "user", parts: [{ text: "u4" }] },
           ],
+          thoughtLevel: "medium",
         },
         sink,
       )).done
       expect(sharedConfigOptionCalls).toHaveLength(2)
 
-      // Simulate a child respawn: the next turn re-plans as delta over the
-      // stored mapping (appended u5 keeps contents longer than the stored
-      // fingerprints, so replayFresh does not win), the else branch takes
-      // session/load (wasRespawned), which is the third creation path and
-      // receives the option.
-      const conn = await runtime.ensureConnection()
-      conn.process.kill()
-      await conn.process.exited()
-      const third = await (await runtime.startTurn(
+      // Turn 4: same reused session but the variant tier switches to "low" ->
+      // exactly one new config option call.
+      await (await runtime.startTurn(
         {
           key,
           modelId,
           contents: [
             { role: "user", parts: [{ text: "u1" }] },
             { role: "user", parts: [{ text: "u3" }] },
-            { role: "user", parts: [{ text: "u4" }] },
-            { role: "user", parts: [{ text: "u5" }] },
           ],
+          thoughtLevel: "low",
         },
         sink,
       )).done
-      expect(typeof third.sessionId).toBe("string")
-
       calls = sharedConfigOptionCalls
       expect(calls).toHaveLength(3)
-      expect(calls[2]!.sessionId).toBe(second.sessionId)
       expect(calls[2]!.configId).toBe("thought_level")
-      expect(calls[2]!.value).toBe("medium")
+      expect(calls[2]!.value).toBe("low")
+      expect(typeof calls[2]!.sessionId).toBe("string")
     } finally {
       await runtime.dispose()
     }
   })
 
-  it("keeps the turn alive when the option is rejected", async () => {
-    const warns: Array<{ level: string; message: string }> = []
-    const { fake, writeSpy, methodCount } = spawnSpy("pong", { rejectConfigOption: true })
+  it("resends config after connection respawn clears per-session tracking", async () => {
+    const sharedConfigOptionCalls: Array<{ sessionId: string; configId: string; value: string }> = []
+    const { fake } = spawnSpy("pong")
     const runtime = buildRuntime(fake, {
-      thoughtLevel: "medium",
+      acpThoughtLevel: "medium",
+      spawnProcess: () => createFakeAgy("pong", { setConfigOptionCalls: sharedConfigOptionCalls, sessionCount: 3 }),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      // Turn 1: fresh session, config applied and tracked per agy session id.
+      const first = await (await runtime.startTurn(
+        {
+          key,
+          modelId,
+          contents: [{ role: "user", parts: [{ text: "u1" }] }],
+          thoughtLevel: "medium",
+        },
+        sink,
+      )).done
+      expect(typeof first.sessionId).toBe("string")
+      expect(sharedConfigOptionCalls).toHaveLength(1)
+      expect(sharedConfigOptionCalls[0]!.sessionId).toBe(first.sessionId)
+      expect(sharedConfigOptionCalls[0]!.value).toBe("medium")
+
+      // The child dies: every agy session of this connection dies with it, so
+      // the per-session config tracking must be cleared.
+      const conn = await runtime.ensureConnection()
+      conn.process.kill()
+      await conn.process.exited()
+
+      // Turn 2: session/load re-establishes the same agy session id on the new
+      // connection. With the tracking entry gone, the config must be re-sent
+      // instead of skipped as "unchanged".
+      const second = await (await runtime.startTurn(
+        {
+          key,
+          modelId,
+          contents: [{ role: "user", parts: [{ text: "u1" }] }],
+          thoughtLevel: "medium",
+        },
+        sink,
+      )).done
+      expect(typeof second.sessionId).toBe("string")
+      expect(sharedConfigOptionCalls).toHaveLength(2)
+      expect(sharedConfigOptionCalls[1]!.configId).toBe("thought_level")
+      expect(sharedConfigOptionCalls[1]!.value).toBe("medium")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("keeps the turn alive when the option is rejected and retries next turn", async () => {
+    const warns: Array<{ level: string; message: string }> = []
+    const { fake, writeSpy, methodCount } = spawnSpy("pong", { rejectConfigOption: true, sessionCount: 2 })
+    const runtime = buildRuntime(fake, {
+      acpThoughtLevel: "medium",
       onDiagnostic: (level, message) => warns.push({ level, message }),
     })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
     try {
-      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      // Turn 1: the option is sent, agy rejects it, and the turn still succeeds.
+      const outcome = await (await runtime.startTurn({ key, modelId, contents, thoughtLevel: "medium" }, sink)).done
       expect(typeof outcome.sessionId).toBe("string")
       expect(outcome.result?.stopReason).toBe("end_turn")
-      // The option was sent, agy rejected it, and the turn still succeeded.
       const calls = fake.setConfigOptionCalls
       expect(calls).toHaveLength(1)
       expect(calls[0]!.sessionId).toBe(outcome.sessionId)
@@ -700,6 +756,11 @@ describe("AcpRuntime", () => {
       expect(methodCount("session/prompt")).toBe(1)
       const warning = warns.find((w) => w.level === "warn" && w.message.includes("thought_level"))
       expect(warning).toBeDefined()
+
+      // Turn 2: the rejection cleared the tracking entry, so the next turn
+      // retries set_config_option for the same session.
+      await (await runtime.startTurn({ key, modelId, contents, thoughtLevel: "medium" }, sink)).done
+      expect(fake.setConfigOptionCalls).toHaveLength(2)
     } finally {
       await runtime.dispose()
       writeSpy.mockRestore()

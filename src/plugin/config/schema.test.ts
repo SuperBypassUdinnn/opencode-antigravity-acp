@@ -310,10 +310,10 @@ describe("acp mcp config", () => {
 });
 
 describe("acp_thought_level config", () => {
-  it("defaults acp_thought_level to high, agy's own reasoning-effort default", () => {
+  it("leaves acp_thought_level unset so the variant tier or agy's default applies", () => {
     const parsed = AntigravityConfigSchema.parse({})
-    expect(parsed.acp_thought_level).toBe("high")
-    expect(DEFAULT_CONFIG).toHaveProperty("acp_thought_level", "high")
+    expect(parsed.acp_thought_level).toBeUndefined()
+    expect(DEFAULT_CONFIG).not.toHaveProperty("acp_thought_level")
   })
 
   it("accepts every thought level member", () => {

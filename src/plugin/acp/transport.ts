@@ -40,6 +40,7 @@ import type { AcpToolNarrationMode } from "./dialect"
 import type { GeminiContent } from "./session-map"
 import { createOpencodeSessionIdentity, requestKindFromHeader } from "./host/opencode-session-identity"
 import type {
+  AcpRequestKind,
   AcpSessionRecord,
   FormGateway,
   McpCatalog,
@@ -49,6 +50,8 @@ import type {
   ToolPartGateway,
 } from "./ports"
 import { createOpencodePermissionGateway } from "./host/opencode-permission-gateway"
+import { extractVariantThinkingConfig } from "../request-helpers"
+import { budgetToGemini3Level } from "../transform/model-resolver"
 
 /**
  * Extract the system prompt text from a Gemini `systemInstruction` value,
@@ -69,6 +72,64 @@ function systemPromptText(systemInstruction: unknown): string | undefined {
       if (texts.length > 0) return texts.join("\n")
     }
   }
+  return undefined
+}
+
+/**
+ * Resolve the selected variant thinking tier from a parsed request body.
+ * `thinkingLevel` wins directly; otherwise a numeric `thinkingBudget` maps
+ * through `budgetToGemini3Level`. The `xhigh` variant arrives serialized as
+ * the `XHIGH_TIER_BUDGET` sentinel, so the budget channel maps back to
+ * `xhigh` and must never be clamped to `high`. Returns `undefined` when the
+ * body carries no thinking config.
+ */
+export function resolveAcpThinkingTier(body: Record<string, unknown>): string | undefined {
+  const config = extractVariantThinkingConfig(
+    body.providerOptions as Record<string, unknown> | undefined,
+    body.generationConfig as Record<string, unknown> | undefined,
+  )
+  if (config?.thinkingLevel) return config.thinkingLevel
+  if (typeof config?.thinkingBudget === "number") return budgetToGemini3Level(config.thinkingBudget)
+  return undefined
+}
+
+/**
+ * The thinking tiers agy advertises through `session/set_config_option("thought_level")`.
+ * Any variant id outside this set is ignored: an unknown tier never sends an
+ * invalid value to agy.
+ */
+const THOUGHT_LEVELS = new Set(["low", "medium", "high", "xhigh"])
+
+/**
+ * Resolve the turn's reasoning tier. The `x-opencode-model-variant` header,
+ * forwarded by the `model.request` hook from the selected model ref, is
+ * authoritative: when it names an advertised tier it wins outright. Otherwise
+ * the request body's thinking config is the fallback via
+ * `resolveAcpThinkingTier`, so hosts that forward a tier in the body still
+ * work. Returns `undefined` when neither source names an advertised tier.
+ */
+export function resolveAcpThoughtLevel(
+  variantHeader: string | undefined,
+  body: Record<string, unknown>,
+): string | undefined {
+  if (variantHeader !== undefined && THOUGHT_LEVELS.has(variantHeader)) {
+    return variantHeader
+  }
+  return resolveAcpThinkingTier(body)
+}
+
+/**
+ * Resolve the agy session mode carried by an OpenCode turn. Only the `plan`
+ * agent on a primary (`chat`) turn maps to agy's `plan` session mode. Every
+ * other agent id, a missing header, and aux request kinds (`title`,
+ * `compaction`, `generate`) resolve to `undefined`: send nothing and let
+ * agy's default apply. `accept-edits` and `auto` must never be sent -- agy's
+ * permission gateway is the only approval path, and those modes would approve
+ * edits inside agy without asking OpenCode. A custom OpenCode agent literally
+ * named `auto` or `accept-edits` therefore still resolves to `undefined`.
+ */
+export function resolveAcpMode(agentHeader: string | undefined, kind: AcpRequestKind): string | undefined {
+  if (agentHeader === "plan" && kind === "primary") return "plan"
   return undefined
 }
 
@@ -107,6 +168,9 @@ export interface AcpTransportConfig {
   // transcript as native tool parts on cores that expose ctx.session.toolPart.
   // Undefined on older cores; the synthesizer then narrates tool calls as text.
   toolParts?: ToolPartGateway
+  // The `thought_level` applied when a turn carries no variant thinking tier;
+  // unset leaves agy's own default in place and never sends `session/set_config_option`.
+  acp_thought_level?: string
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
@@ -133,7 +197,6 @@ export class AcpTransport {
     registry?: ChildRegistry
     permission?: PermissionGateway
     forms?: FormGateway
-    thoughtLevel?: "low" | "medium" | "high" | "xhigh"
   }) {
     this.config = opts.config
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
@@ -157,7 +220,6 @@ export class AcpTransport {
           fallback: opts.config.permissionFallback,
           onDiagnostic: opts.config.onDiagnostic ?? (() => {}),
         }),
-        thoughtLevel: opts.thoughtLevel,
       })
   }
 
@@ -219,16 +281,20 @@ export class AcpTransport {
 
     const systemPrompt =
       systemInstruction !== undefined ? systemPromptText(systemInstruction) : undefined
-
     const headers =
       input instanceof Request
         ? input.headers
         : init?.headers !== undefined
           ? new Headers(init.headers)
           : new Headers()
+
+    const variantHeader = headers.get("x-opencode-model-variant") ?? undefined
+    const thoughtLevel = resolveAcpThoughtLevel(variantHeader, body)
     const sessionID = headers.get("x-opencode-session-id") ?? headers.get("x-opencode-session") ?? undefined
     const requestKind = requestKindFromHeader(headers.get("x-opencode-acp-kind") ?? undefined)
     const key = this.identity.resolve({ sessionID, requestKind })
+    const agentHeader = headers.get("x-opencode-agent") ?? undefined
+    const mode = resolveAcpMode(agentHeader, requestKind)
     // A turn is headless when OpenCode does not identify its client (the
     // `x-opencode-client` header sent by `opencode run` is absent). Headless
     // turns never elicit a form: agy falls back to the numbered text question.
@@ -250,7 +316,7 @@ export class AcpTransport {
     synthesizer.start()
 
     const handle = await this.runtime.startTurn(
-      { key, modelId, contents, systemPrompt, headless },
+      { key, modelId, contents, systemPrompt, headless, thoughtLevel, mode },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
     handle.done.then((outcome) => {

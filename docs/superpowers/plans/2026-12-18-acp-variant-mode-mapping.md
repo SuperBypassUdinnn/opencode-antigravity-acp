@@ -74,11 +74,28 @@
 - Consumes: `extractVariantThinkingConfig` (`src/plugin/request-helpers.ts:818`), `budgetToGemini3Level` (`src/plugin/transform/model-resolver.ts:420`).
 - Produces: `resolveAcpThinkingTier(body: Record<string, unknown>): string | undefined` (exported from `transport.ts` for tests) - `thinkingLevel` direct, else `budgetToGemini3Level(thinkingBudget)`; and `AcpTurnInput.thoughtLevel?: string`, set by `fetch` from the parsed body and forwarded to `runtime.startTurn`.
 
+> **Amendment (controller ruling, live-verified after the final review):** a variant selection does NOT reach the request body on stock OpenCode 2.6.3 - the core resolves a variant into `model.settings`/`model.body`, which the AI SDK google provider does not turn into a REST-body thinking config. The `model.request` hook does see `event.model.variant`. The authoritative variant source is therefore the hook, which forwards it as `x-opencode-model-variant`; the transport resolves the tier header-first (`low`, `medium`, `high`, `xhigh` only) and keeps the body extraction as a fallback.
+
 - [ ] **Step 1: Write the failing test** in `transport.test.ts`: `resolveAcpThinkingTier({ generationConfig: { thinkingConfig: { thinkingLevel: "low" } } })` is `"low"`; `resolveAcpThinkingTier({ generationConfig: { thinkingConfig: { thinkingBudget: 65536, includeThoughts: true } } })` is `"xhigh"`; `{}` is `undefined`; `providerOptions.google.thinkingLevel` shape also resolves.
 - [ ] **Step 2: Run** `npx vitest run src/plugin/acp/transport.test.ts -t "resolveAcpThinkingTier"` - expected FAIL.
 - [ ] **Step 3: Implement** `resolveAcpThinkingTier` and thread `input.thoughtLevel = resolveAcpThinkingTier(body)` into the `runtime.startTurn` call.
 - [ ] **Step 4: Run** the test - expected PASS.
 - [ ] **Step 5: Commit** `feat(acp): resolve the selected variant tier from the request body`.
+
+### Task 3a: Take the selected variant from the model request hook (amendment)
+
+**Files:**
+- Modify: `src/v2.ts` (`model.request` hook), `src/plugin/acp/transport.ts`, `src/plugin/acp/transport.test.ts`, `README.md`, `docs/ARCHITECTURE.md`, `CHANGELOG.md`
+
+**Interfaces:**
+- Consumes: the model reference on the `model.request` hook event (`event.model.variant`), read through a targeted feature-detect cast (never `as any`).
+- Produces: the `x-opencode-model-variant` request header, and a pure `resolveAcpThoughtLevel(variantHeader, body)` in `transport.ts` that returns the header's tier when it is one of agy's four advertised values and otherwise falls back to `resolveAcpThinkingTier(body)`.
+
+- [ ] **Step 1: Write the failing test** for `resolveAcpThoughtLevel`: header `"low"` -> `"low"`; header `"xhigh"` -> `"xhigh"`; header `"minimal"` / empty / unknown -> the body tier (or `undefined`); header present with a different body tier -> the header wins.
+- [ ] **Step 2: Run** `npx vitest run src/plugin/acp/transport.test.ts -t "resolveAcpThoughtLevel"` - expected FAIL.
+- [ ] **Step 3: Implement** the hook forwarding and the header-first resolution; remove the temporary controller diagnostics.
+- [ ] **Step 4: Run** the test, the full suite, the typecheck, and `verify_pipeline.py --fast` - all PASS.
+- [ ] **Step 5: Commit** `fix(acp): take the selected variant from the model request hook`.
 
 ### Task 4: Per-turn config application in the runtime
 
