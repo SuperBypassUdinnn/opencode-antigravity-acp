@@ -190,6 +190,19 @@ function toolNarration(events) {
   return occurrences
 }
 
+/**
+ * True when two narration markers share one line, which means the tool calls
+ * were rendered as one stacked run instead of one line per tool call.
+ */
+function narrationStacked(events) {
+  return events.some(
+    (event) =>
+      event.type === "text" &&
+      typeof event.part?.text === "string" &&
+      /\[tool\][^\n]*\[tool\]/.test(event.part.text),
+  )
+}
+
 function recordFinding(name, status, detail, evidence) {
   findings.push({ name, status, detail, evidence })
   if (status === "FAIL") failCount += 1
@@ -398,7 +411,8 @@ async function scenarioPermissionAllow() {
     const exactlyOne = narration.length === 1
     const noFailureWord = narration.every((event) => !/(failed|error|cancelled)/i.test(event.text))
     const outputReached = turn.output.includes(marker)
-    if (!exactlyOne || !noFailureWord || !outputReached) {
+    const onePerLine = !narrationStacked(turn.events)
+    if (!exactlyOne || !noFailureWord || !outputReached || !onePerLine) {
       return recordFinding(name, "FAIL", `allowed bash did not meet the narration contract: narrationLines=${narration.length}, noFailureWord=${noFailureWord}, outputReached=${outputReached}, tail=${turn.output.slice(-500)}`)
     }
     return recordFinding(name, "PASS", "allowed bash ran: exactly one narration line, no failure word, and its command output reached the transcript")
@@ -419,8 +433,9 @@ async function scenarioNarrationSummary() {
     const label = exactlyOne ? narration[0].text.slice("[tool] ".length) : ""
     const labelShort = label.length <= 60
     const outputReached = turn.output.includes(marker)
-    if (!exactlyOne || !labelShort || !outputReached) {
-      return recordFinding(name, "FAIL", `summary narration contract not met: narrationLines=${narration.length}, labelLength=${label.length}, outputReached=${outputReached}, tail=${turn.output.slice(-500)}`)
+    const onePerLine = !narrationStacked(turn.events)
+    if (!exactlyOne || !labelShort || !outputReached || !onePerLine) {
+      return recordFinding(name, "FAIL", `summary narration contract not met: narrationLines=${narration.length}, labelLength=${label.length}, outputReached=${outputReached}, onePerLine=${onePerLine}, tail=${turn.output.slice(-500)}`)
     }
     return recordFinding(name, "PASS", "summary mode emits one narration line whose label is at most 60 characters, and the command output reached the transcript")
   } catch (error) {

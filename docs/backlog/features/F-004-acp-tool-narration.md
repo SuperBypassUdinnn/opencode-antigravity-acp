@@ -47,7 +47,11 @@ Out of scope: the ACP protocol contract, the way OpenCode renders tool parts (th
 | `npm run build:schema && npx vitest run src/plugin/config/schema.test.ts` | PASS | the generated `assets/antigravity.schema.json` now carries every configuration key, including all 12 `acp_*` keys; a parity test fails when the asset and the zod schema diverge |
 | `npm run build && npm run test:e2e:acp` | 14 passed, 0 failed, 3 not performed | Summary mode PASS (one narration line, label <= 60 chars); off mode PASS (no narration, output arrives); full mode PASS (4 narration occurrences with status words); permission allow PASS; MCP include/exclude PASS. Not performed: permission deny and ask/wait (default auto-allow, no rule-creation endpoint), question single-select (agy did not elicit a question). No scenario assertion was weakened or deleted. |
 
-## 4. Rulings
+## 4. Follow-up Fix: One Narration Line Per Tool Call
+
+The narration was emitted as text deltas without a separator, so consecutive tool calls rendered as one stacked run (`[tool] a[tool] b[tool] c`) instead of one line each. `SseSynthesizer` now emits every narration and failure line through `enqueueNarrationLine`, which newline-terminates the line, so each tool call occupies its own line and a following answer starts on its own line. The unit suite pins the separator (`synthesizer.test.ts`, "puts each narration line on its own line"), and the live integration harness now fails a scenario when two narration markers share a line (`script/test-acp-integration.mjs`, `narrationStacked`).
+
+## 5. Rulings
 
 - **Failure-line contract.** When a tool call's first observed status is already a failure status (`failed`, `error`, `cancelled`), only the failure line `[tool] <label> <status>` is emitted; when the failure arrives after a non-failure status, the summary line `[tool] <label>` is emitted first and one extra failure line follows. Reason: a call that fails immediately must not print a redundant summary line above its failure line. Cost if wrong: a failing call shows one line instead of two, but the failure is still named. This matches the implementation in `src/plugin/acp/synthesizer.ts` and `src/plugin/acp/dialect.ts`.
 - **Id-less degradation.** The narration identity chain is `toolCallId`, then `id`, then the title, then the status. Without an id, two calls that share a title collapse into one narration line; every payload that carries an id (the real agy wire) keeps one line per call.

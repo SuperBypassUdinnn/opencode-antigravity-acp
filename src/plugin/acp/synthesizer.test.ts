@@ -311,6 +311,30 @@ describe("SseSynthesizer", () => {
     expect(narrations[0]!).toContain("failed")
   })
 
+  it("puts each narration line on its own line", () => {
+    const s = synth()
+    s.onUpdate(toolCall("first call", "execute", "call_1"))
+    s.onUpdate(toolCall("second call", "execute", "call_2"))
+    s.onTurnDone(result)
+    const text = s.chunks()
+      .map((chunk) => JSON.parse(chunk.slice(5).slice(0, -2)).candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      .join("")
+    expect(text).toContain("[tool] first call\n[tool] second call")
+    // No two narration markers share a line.
+    expect(/\[tool\][^\n]*\[tool\]/.test(text)).toBe(false)
+  })
+
+  it("starts the answer that follows a narration on its own line", () => {
+    const s = synth()
+    s.onUpdate(toolCall("first call", "execute", "call_1"))
+    s.onUpdate(messageChunk("the answer"))
+    s.onTurnDone(result)
+    const text = s.chunks()
+      .map((chunk) => JSON.parse(chunk.slice(5).slice(0, -2)).candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      .join("")
+    expect(text).toBe("[tool] first call\nthe answer")
+  })
+
   it("emits no narration in off mode", () => {
     const s = new SseSynthesizer({ modelId: "gemini-4-neon-high", toolNarration: "off" })
     s.start()

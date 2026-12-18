@@ -271,7 +271,7 @@ export class SseSynthesizer {
       this.lastStatus = statusStr
       const narration = formatToolNarration(call, "full")
       if (narration) {
-        this.enqueueTextDelta(narration)
+        this.enqueueNarrationLine(narration)
       }
       return
     }
@@ -291,7 +291,7 @@ export class SseSynthesizer {
         this.reportedFailureKeys.add(key)
         const failure = formatToolFailure(call)
         if (failure) {
-          this.enqueueTextDelta(failure)
+          this.enqueueNarrationLine(failure)
         }
       }
       return
@@ -301,12 +301,12 @@ export class SseSynthesizer {
       this.reportedFailureKeys.add(key)
       const failure = formatToolFailure(call)
       if (failure) {
-        this.enqueueTextDelta(failure)
+        this.enqueueNarrationLine(failure)
       }
     } else {
       const narration = formatToolNarration(call, "summary")
       if (narration) {
-        this.enqueueTextDelta(narration)
+        this.enqueueNarrationLine(narration)
       }
     }
   }
@@ -399,6 +399,15 @@ export class SseSynthesizer {
     if (this.controller !== null) {
       this.controller.close()
     }
+  }
+
+  /**
+   * Emits one narration line. The line is newline-terminated so consecutive
+   * tool calls occupy one line each in the transcript instead of running
+   * together, and so a following answer starts on its own line.
+   */
+  private enqueueNarrationLine(line: string): void {
+    this.enqueueTextDelta(`${line}\n`)
   }
 
   private enqueueTextDelta(text: string): void {

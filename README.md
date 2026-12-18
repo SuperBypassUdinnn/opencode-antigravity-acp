@@ -83,7 +83,7 @@ With `acp_tool_narration: "summary"` (the default), each agy tool call produces 
 [tool] <label>
 ```
 
-`<label>` is agy's `toolSummary` when available, otherwise the tool title, truncated to 60 characters (longer labels end with `...`). A call that ends in a failed, errored or cancelled status emits one additional failure line naming the status (`[tool] <label> <status>`). `full` restores the previous per-status-change narration (one line per status change, repeating the title); `off` emits no tool narration. The narration label is truncated to 60 characters and is never repeated on every status change.
+`<label>` is agy's `toolSummary` when available, otherwise the tool title, truncated to 60 characters (longer labels end with `...`). Each narration line is newline-terminated, so consecutive tool calls occupy one line each instead of running together. A call that ends in a failed, errored or cancelled status emits one additional failure line naming the status (`[tool] <label> <status>`). `full` restores the previous per-status-change narration (one line per status change, repeating the title); `off` emits no tool narration. The narration label is truncated to 60 characters and is never repeated on every status change.
 
 ### What an ACP model is and is not
 
