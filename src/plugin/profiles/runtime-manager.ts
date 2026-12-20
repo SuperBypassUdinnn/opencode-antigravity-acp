@@ -22,6 +22,8 @@ import type { FormGateway, McpCatalog, PermissionGateway, SessionIdentity } from
 import { createSessionProfileStore, type SessionProfileStore } from "./store"
 import { buildProfileEnvironment } from "./dotfiles"
 import type { ProfileInfo } from "./service"
+import type { ProfileHealthStore } from "./health"
+import type { AcpNotice } from "../acp/dialect"
 
 export interface ProfileStack {
   transport: AcpTransport
@@ -41,6 +43,9 @@ export interface ProfileRuntimeManagerOptions {
   mcp?: McpCatalog
   forms?: FormGateway
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  // Persistent health store used to bench a profile when its runtime surfaces
+  // a TOS, verification, or license notice.
+  healthStore?: ProfileHealthStore
   buildProfileEnvironment: typeof buildProfileEnvironment
   baseEnv?: NodeJS.ProcessEnv
   blockedVariables?: readonly string[]
@@ -67,6 +72,7 @@ export class ProfileRuntimeManager {
   private readonly buildProfileEnvironment: typeof buildProfileEnvironment
   private readonly baseEnv: NodeJS.ProcessEnv
   private readonly blockedVariables: readonly string[]
+  private readonly healthStore: ProfileHealthStore | undefined
   private disposed = false
 
   constructor(opts: ProfileRuntimeManagerOptions) {
@@ -84,6 +90,7 @@ export class ProfileRuntimeManager {
     this.buildProfileEnvironment = opts.buildProfileEnvironment
     this.baseEnv = opts.baseEnv ?? process.env
     this.blockedVariables = opts.blockedVariables ?? []
+    this.healthStore = opts.healthStore
   }
 
   getStack(profile: ProfileInfo): ProfileStack {
@@ -176,6 +183,22 @@ export class ProfileRuntimeManager {
       permission: runtimePermission,
       forms: this.forms,
       onDiagnostic: this.onDiagnostic,
+      // Bench this profile when the runtime surfaces a benching notice. The
+      // health store persists it so the bench survives restarts and disposal.
+      onNotice: (notice: AcpNotice): void => {
+        if (
+          this.healthStore !== undefined &&
+          (notice.kind === "tos_disabled" ||
+            notice.kind === "verification_required" ||
+            notice.kind === "license_required")
+        ) {
+          void this.healthStore.bench(profile.id, {
+            kind: notice.kind,
+            message: notice.message,
+            appealUrl: notice.appealUrl,
+          })
+        }
+      },
     })
     const transport = new AcpTransport({
       config,

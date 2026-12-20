@@ -14,6 +14,7 @@ import type {
 } from "./ports"
 import type { AcpUpdate } from "./types"
 import type { GeminiContent } from "./session-map"
+import type { AcpNotice } from "./dialect"
 import { AcpConnection, type SpawnAcpProcess } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import { AcpRuntime } from "./runtime"
@@ -85,6 +86,7 @@ function buildRuntime(
     mcp: McpCatalog
     permission: PermissionGateway
     forms: FormGateway
+    onNotice?: (notice: AcpNotice) => void
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
@@ -100,6 +102,7 @@ function buildRuntime(
       cancelAll: async (): Promise<void> => undefined,
     },
     onDiagnostic: overrides.onDiagnostic,
+    onNotice: overrides.onNotice,
   })
 }
 
@@ -1016,5 +1019,92 @@ describe("AcpRuntime", () => {
     } finally {
       await runtime.dispose()
     }
+  })
+})
+
+describe("AcpRuntime notice callback", () => {
+  it("invokes onNotice and fails the turn for a TOS notice, then blocks the next turn", async () => {
+    const notices: AcpNotice[] = []
+    const { fake } = spawnSpy("tos-notice")
+    const runtime = buildRuntime(fake, {
+      onNotice: (notice: AcpNotice) => notices.push(notice),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+    await expect(handle.done).rejects.toThrow()
+    expect(notices.length).toBeGreaterThanOrEqual(1)
+    expect(notices.some((n) => n.kind === "tos_disabled")).toBe(true)
+    expect(runtime.getFlags().tosDisabled).toBe(true)
+    // The bench flag makes the next turn fail immediately.
+    await expect(runtime.startTurn({ key, modelId, contents }, sink)).rejects.toThrow()
+    await runtime.dispose()
+  })
+
+  it("invokes onNotice and fails the turn for a verification notice, then blocks the next turn", async () => {
+    const notices: AcpNotice[] = []
+    const { fake } = spawnSpy("verification-notice")
+    const runtime = buildRuntime(fake, {
+      onNotice: (notice: AcpNotice) => notices.push(notice),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+    await expect(handle.done).rejects.toThrow()
+    expect(notices.length).toBeGreaterThanOrEqual(1)
+    expect(notices.some((n) => n.kind === "verification_required")).toBe(true)
+    expect(runtime.getFlags().verificationRequired).toBe(true)
+    await expect(runtime.startTurn({ key, modelId, contents }, sink)).rejects.toThrow()
+    await runtime.dispose()
+  })
+
+  it("invokes onNotice and fails the turn for a license notice, then blocks the next turn", async () => {
+    const notices: AcpNotice[] = []
+    const { fake } = spawnSpy("license-notice")
+    const runtime = buildRuntime(fake, {
+      onNotice: (notice: AcpNotice) => notices.push(notice),
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+    await expect(handle.done).rejects.toThrow()
+    expect(notices.length).toBeGreaterThanOrEqual(1)
+    expect(notices.some((n) => n.kind === "license_required")).toBe(true)
+    expect(runtime.getFlags().licenseRequired).toBe(true)
+    await expect(runtime.startTurn({ key, modelId, contents }, sink)).rejects.toThrow()
+    await runtime.dispose()
+  })
+
+  it("keeps security_warning non-benching: the turn succeeds and no bench flag is set", async () => {
+    const { fake } = spawnSpy("security-warning")
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+    expect(typeof outcome.sessionId).toBe("string")
+    expect(runtime.getFlags().tosDisabled).toBe(false)
+    expect(runtime.getFlags().verificationRequired).toBe(false)
+    expect(runtime.getFlags().licenseRequired).toBe(false)
+    await runtime.dispose()
+  })
+
+  it("keeps quota_exhausted non-benching: no bench flag is set", async () => {
+    const { fake } = spawnSpy("quota-notice")
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+    expect(typeof outcome.sessionId).toBe("string")
+    expect(runtime.getFlags().tosDisabled).toBe(false)
+    expect(runtime.getFlags().verificationRequired).toBe(false)
+    expect(runtime.getFlags().licenseRequired).toBe(false)
+    await runtime.dispose()
+  })
+
+  it("answers auth_failure without setting a bench flag", async () => {
+    const { fake } = spawnSpy("auth-failure")
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    await expect(runtime.startTurn({ key, modelId, contents }, sink)).rejects.toThrow()
+    // auth_failure invalidates sessions but does not set a persistent bench flag.
+    expect(runtime.getFlags().tosDisabled).toBe(false)
+    expect(runtime.getFlags().verificationRequired).toBe(false)
+    expect(runtime.getFlags().licenseRequired).toBe(false)
+    await runtime.dispose()
   })
 })

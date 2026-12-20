@@ -287,11 +287,11 @@ export class AcpTransport {
     return this.runtime.isAlive()
   }
 
-  markFlagged(flag: "tosDisabled" | "verificationRequired"): void {
+  markFlagged(flag: "tosDisabled" | "verificationRequired" | "licenseRequired"): void {
     this.runtime.markFlagged(flag)
   }
 
-  getFlags(): { tosDisabled: boolean; verificationRequired: boolean } {
+  getFlags(): { tosDisabled: boolean; verificationRequired: boolean; licenseRequired: boolean } {
     return this.runtime.getFlags()
   }
 

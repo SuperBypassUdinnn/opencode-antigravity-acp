@@ -1,6 +1,7 @@
 export type AcpNoticeKind =
   | "tos_disabled"
   | "verification_required"
+  | "license_required"
   | "quota_exhausted"
   | "security_warning"
   | "auth_failure"
@@ -31,6 +32,17 @@ export function classifyNoticeText(text: string): AcpNotice {
 
   if (lowered.includes("verify your account")) {
     return { kind: "verification_required", message: text }
+  }
+
+  // A license rejection benches the profile like TOS/verification, but does not
+  // necessarily carry the Antigravity appeal URL, so it is checked before quota
+  // and never misclassified as TOS (which requires the terms-of-service anchor
+  // or the appeal URL).
+  if (
+    lowered.includes("license") &&
+    (lowered.includes("required") || lowered.includes("accept") || lowered.includes("rejected"))
+  ) {
+    return { kind: "license_required", message: text }
   }
 
   if (

@@ -44,7 +44,7 @@ import { AcpConnection, type AcpConnectionOptions } from "./connection"
 import type { SpawnAcpProcess } from "./connection"
 import { AcpSessionMap, geminiPartsToAcpBlocks } from "./session-map"
 import type { GeminiContent, TurnPlan } from "./session-map"
-import { classifyNoticeText } from "./dialect"
+import { classifyNoticeText, type AcpNotice } from "./dialect"
 import { selectPermissionOption } from "./permission-map"
 import { filterReasoningParts } from "./prompt-policy"
 import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
@@ -110,6 +110,10 @@ export interface AcpRuntimeOptions {
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   permission: PermissionGateway
   forms?: FormGateway
+  // Invoked with every classified notice (TOS, verification, license, auth,
+  // quota, security) after classification. Benching kinds (TOS, verification,
+  // license) are persisted by the caller; auth/quota/security are non-benching.
+  onNotice?: (notice: AcpNotice) => void
 }
 
 export interface AcpTurnInput {
@@ -197,6 +201,7 @@ export class AcpRuntime {
   private flags = {
     tosDisabled: false,
     verificationRequired: false,
+    licenseRequired: false,
   }
   private readonly sessionMap = new AcpSessionMap()
   private noticeMessage = ""
@@ -209,6 +214,7 @@ export class AcpRuntime {
   private systemPromptDegraded = false
   private isolatedDir: string | null = null
   private readonly onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  private readonly onNotice?: (notice: AcpNotice) => void
   // Last applied session config values per agy session id, so a reused session
   // only receives `session/set_config_option` for values that changed.
   private readonly appliedConfig = new Map<string, { thoughtLevel?: string; mode?: string }>()
@@ -232,6 +238,7 @@ export class AcpRuntime {
     this.permissionWaitMs = opts.config.permissionWaitMs ?? PERMISSION_WAIT_MS
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
+    this.onNotice = opts.onNotice
   }
 
   ensureConnection(): Promise<AcpConnection> {
@@ -257,11 +264,11 @@ export class AcpRuntime {
     return this.activityCount > 0
   }
 
-  markFlagged(flag: "tosDisabled" | "verificationRequired"): void {
+  markFlagged(flag: "tosDisabled" | "verificationRequired" | "licenseRequired"): void {
     this.flags[flag] = true
   }
 
-  getFlags(): { tosDisabled: boolean; verificationRequired: boolean } {
+  getFlags(): { tosDisabled: boolean; verificationRequired: boolean; licenseRequired: boolean } {
     return { ...this.flags }
   }
 
@@ -512,6 +519,9 @@ export class AcpRuntime {
     }
     if (flags.verificationRequired) {
       throw new Error(this.noticeMessage)
+    }
+    if (flags.licenseRequired) {
+      throw new Error(`${this.noticeMessage}${this.noticeAppealUrl ? " " + this.noticeAppealUrl : ""}`.trim())
     }
 
     const queueKey = input.key.openCodeSessionID
@@ -826,12 +836,15 @@ export class AcpRuntime {
         const noticeText = noticeTextFromUpdate(update)
         if (noticeText !== undefined) {
           const notice = classifyNoticeText(noticeText)
+          if (notice.kind !== "none") {
+            this.onNotice?.(notice)
+          }
           if (notice.kind !== "none" && notice.kind !== "security_warning") {
-            // tos_disabled -> tosDisabled + invalidateAll; auth_failure ->
-            // invalidateAll WITHOUT any flag; verification_required ->
-            // verificationRequired only.
-            if (notice.kind === "tos_disabled") {
-              this.markFlagged("tosDisabled")
+            // tos_disabled and license_required -> flag + invalidateAll;
+            // verification_required -> verificationRequired only;
+            // auth_failure -> invalidateAll WITHOUT any flag.
+            if (notice.kind === "tos_disabled" || notice.kind === "license_required") {
+              this.markFlagged(notice.kind === "license_required" ? "licenseRequired" : "tosDisabled")
               this.noticeMessage = notice.message
               this.noticeAppealUrl = notice.appealUrl ?? ""
               this.invalidateAllSessions()
@@ -842,7 +855,7 @@ export class AcpRuntime {
               this.invalidateAllSessions()
             }
             const msg =
-              notice.kind === "tos_disabled" && notice.appealUrl
+              (notice.kind === "tos_disabled" || notice.kind === "license_required") && notice.appealUrl
                 ? `${notice.message} ${notice.appealUrl}`
                 : notice.message
             failure = new Error(msg)
@@ -1236,15 +1249,21 @@ export class AcpRuntime {
   private enrichTurnFailure(err: unknown): Error {
     const message = err instanceof Error ? err.message : String(err)
     const notice = classifyNoticeText(message)
-    if (notice.kind === "tos_disabled") {
-      this.markFlagged("tosDisabled")
+    if (notice.kind !== "none") {
+      this.onNotice?.(notice)
+    }
+    if (notice.kind === "tos_disabled" || notice.kind === "license_required") {
+      this.markFlagged(notice.kind === "license_required" ? "licenseRequired" : "tosDisabled")
       this.invalidateAllSessions()
     } else if (notice.kind === "verification_required") {
       this.markFlagged("verificationRequired")
     } else if (notice.kind === "auth_failure") {
       this.invalidateAllSessions()
     }
-    const appeal = notice.kind === "tos_disabled" && notice.appealUrl ? ` ${notice.appealUrl}` : ""
+    const appeal =
+      (notice.kind === "tos_disabled" || notice.kind === "license_required") && notice.appealUrl
+        ? ` ${notice.appealUrl}`
+        : ""
     return new Error(`${message}${appeal}`)
   }
 

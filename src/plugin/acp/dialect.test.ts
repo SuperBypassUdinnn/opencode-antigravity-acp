@@ -38,6 +38,26 @@ describe("classifyNoticeText", () => {
     expectNotice(classifyNoticeText("please verify your account before continuing"), "verification_required")
   })
 
+  it("classifies a license rejection as license_required", () => {
+    const notice = classifyNoticeText("This model requires a license acceptance to continue. Please review the license terms.")
+    expectNotice(notice, "license_required")
+    expect(notice.appealUrl).toBeUndefined()
+  })
+
+  it("classifies a license rejection containing 'accept' as license_required", () => {
+    const notice = classifyNoticeText("license acceptance required to use this model")
+    expectNotice(notice, "license_required")
+  })
+
+  it("does not classify a license rejection as TOS", () => {
+    const notice = classifyNoticeText("This model requires a license acceptance to continue.")
+    expect(notice.kind).toBe("license_required")
+  })
+
+  it("keeps security_warning as non-benching", () => {
+    expectNotice(classifyNoticeText("agy.security.warning: token mismatch"), "security_warning")
+  })
+
   it("classifies quota exhausted", () => {
     expectNotice(classifyNoticeText("your quota has been exhausted"), "quota_exhausted")
   })

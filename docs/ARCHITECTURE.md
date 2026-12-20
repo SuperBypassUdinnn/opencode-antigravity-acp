@@ -175,10 +175,37 @@ previous binding, and does not dispatch. An unknown profile returns
 
 In `src/v2.ts`, the provider-scoped `ctx.aisdk.hook("sdk")` injects
 `router.fetch` as the SDK fetch (replacing direct `acpTransport.fetch`), model
-enabled/disabled is derived from the agy presence probe only (per-profile benches
-are enforced at request time in a later task), and disposal runs through
-`router.dispose()`. The direct `acpTransport.getFlags()` model disabling is
-removed.
+enabled/disabled is derived from the agy presence probe only, and disposal runs
+through `router.dispose()`. The direct `acpTransport.getFlags()` model disabling
+is removed.
+
+### Profiles: persistent notice benches
+
+`src/plugin/profiles/health.ts` provides `createProfileHealthStore`, a versioned
+`profile/health` map in the OpenCode session store with serialized updates, and
+`ProfileHealthService`. A TOS, verification, or license notice benches a profile
+persistently: the bench record (`kind: "tos_disabled" | "verification_required"
+| "license_required"`, `message`, optional `appealUrl`, `recordedAt`) survives
+restarts and is cleared only by an explicit `retryAfterReview` -- never by a
+plugin restart, a successful status probe, or clock passage. Only the bench
+record is stored; no full user prompt and no raw identity is persisted.
+
+`src/plugin/profiles/runtime-manager.ts` passes each profile's bench callback
+into its `AcpRuntime` stack via `onNotice`, so when a runtime surfaces a
+benching notice it is persisted through the health store. `AcpRuntime`
+(`src/plugin/acp/runtime.ts`) sets a `licenseRequired` bench flag alongside the
+existing `tosDisabled` and `verificationRequired` flags and calls `onNotice`
+with every classified notice; auth, quota, and security notices are reported
+but never bench a profile.
+
+`src/plugin/profiles/router.ts` enforces the bench before dispatch: its
+`throwIfBenched` reads the stored bench via `healthService.get(profile.id)`
+before `getStack`, so a benched profile is never spawned or dispatched to and
+every turn on it fails immediately with the stored message and appeal URL. A
+notice on one profile leaves every other profile usable. `retryAfterReview`
+clears only the named bench, disposes only that profile's stack, and clears its
+stored session records so the next turn starts fresh; other profiles are
+untouched.
 
 ---
 

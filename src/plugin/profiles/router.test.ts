@@ -15,6 +15,8 @@ import { createSessionProfileStore } from "./store"
 import { ProfileService } from "./service"
 import { ProfileRuntimeManager } from "./runtime-manager"
 import { ProfileRequestRouter } from "./router"
+import { createProfileHealthStore, type ProfileHealthStore } from "./health"
+import { ProfileHealthService } from "./health"
 
 const roots: string[] = []
 afterEach(() => {
@@ -94,6 +96,13 @@ function makeFixture(overrides: { replaySupported?: boolean } = {}) {
     blockedVariables: S1_BLOCKED_ENV_VARIABLES,
     buildProfileEnvironment,
   })
+  const healthStore: ProfileHealthStore = createProfileHealthStore(opencodeStorage)
+  const healthService = new ProfileHealthService({
+    store: healthStore,
+    manager,
+    sessionBindings,
+    storage: opencodeStorage,
+  })
   const profileService = new ProfileService({
     paths,
     realHome,
@@ -109,6 +118,7 @@ function makeFixture(overrides: { replaySupported?: boolean } = {}) {
     manager,
     profileService,
     sessionBindings,
+    healthService,
     replaySupported: overrides.replaySupported ?? true,
   })
   const defaultInfo = profile("default", realHome)
@@ -117,7 +127,26 @@ function makeFixture(overrides: { replaySupported?: boolean } = {}) {
   writeFileSync(join(alphaHome, ".opencode-antigravity-acp-owner.json"), JSON.stringify({ version: 1, profileId: "alpha" }), "utf8")
   const alphaInfo = profile("alpha", alphaHome)
   writeConfig({ ...DEFAULT_CONFIG, profiles: { alpha: { home: alphaHome } } })
-  return { root, paths, env, realHome, profileService, manager, sessionBindings, router, defaultInfo, alphaInfo, writeConfig, getSpawnCount: () => spawnCount, registry, storage, opencodeStorage, alphaHome }
+  return {
+    root,
+    env,
+    paths,
+    realHome,
+    profileService,
+    manager,
+    sessionBindings,
+    router,
+    healthStore,
+    healthService,
+    defaultInfo,
+    alphaInfo,
+    writeConfig,
+    getSpawnCount: () => spawnCount,
+    registry,
+    storage,
+    opencodeStorage,
+    alphaHome,
+  }
 }
 
 function postInput(sessionID?: string): { input: string; init: RequestInit } {
@@ -282,6 +311,144 @@ describe("ProfileRequestRouter", () => {
     expect(result).toEqual({ ok: false, code: "profile-not-found", message: expect.any(String) })
     expect(defaultStack.transport.fetch).not.toHaveBeenCalled()
     expect(await sessionBindings.get("ses_1")).toBeUndefined()
+    await manager.dispose()
+  })
+})
+
+describe("ProfileRequestRouter bench guard", () => {
+  it("throws before dispatching when the resolved profile is benched, with message and appeal URL", async () => {
+    const { router, manager, healthStore, defaultInfo } = makeFixture()
+    await healthStore.bench("default", {
+      kind: "tos_disabled",
+      message: "tos disabled this account",
+      appealUrl: "https://antigravity.google.com/appeal",
+    })
+    const defaultStack = manager.getStack(defaultInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    await expect(router.fetch(postInput("ses_1").input, postInput("ses_1").init)).rejects.toThrow(
+      /tos disabled this account/,
+    )
+    await expect(router.fetch(postInput("ses_1").input, postInput("ses_1").init)).rejects.toThrow(/https:\/\/antigravity\.google\.com\/appeal/)
+    // The benched profile is never spawned or dispatched to.
+    expect(defaultStack.transport.fetch).not.toHaveBeenCalled()
+    await manager.dispose()
+  })
+
+  it("never calls another profile when the bound profile is benched", async () => {
+    const { router, manager, healthStore, sessionBindings, defaultInfo, alphaInfo } = makeFixture()
+    await sessionBindings.set("ses_1", "alpha")
+    await healthStore.bench("alpha", { kind: "license_required", message: "license required" })
+    const defaultStack = manager.getStack(defaultInfo)
+    const alphaStack = manager.getStack(alphaInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+    vi.spyOn(alphaStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    await expect(router.fetch(postInput("ses_1").input, postInput("ses_1").init)).rejects.toThrow(/license required/)
+    expect(alphaStack.transport.fetch).not.toHaveBeenCalled()
+    expect(defaultStack.transport.fetch).not.toHaveBeenCalled()
+    await manager.dispose()
+  })
+
+  it("a second turn fails immediately even after runtime disposal, without spawning", async () => {
+    const { router, manager, healthStore, getSpawnCount, defaultInfo, env, root, opencodeStorage, sessionBindings, profileService } = makeFixture()
+    await healthStore.bench("default", { kind: "verification_required", message: "verify your account" })
+    const defaultStack = manager.getStack(defaultInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    await expect(router.fetch(postInput("ses_1").input, postInput("ses_1").init)).rejects.toThrow(/verify your account/)
+    expect(manager.hasLiveRuntime("default")).toBe(false)
+    expect(getSpawnCount()).toBe(0)
+
+    await manager.dispose()
+    // A fresh manager over the same storage still sees the persistent bench and
+    // fails without spawning a child.
+    const freshManager = new ProfileRuntimeManager({
+      sessionBindings,
+      storage: opencodeStorage,
+      transportConfig: baseConfig as never,
+      cwd: root,
+      spawnProcess: () => createFakeAgy("catalog"),
+      registry: new ChildRegistry(4),
+      baseEnv: env,
+      blockedVariables: S1_BLOCKED_ENV_VARIABLES,
+      buildProfileEnvironment,
+    })
+    const freshHealthStore = createProfileHealthStore(opencodeStorage)
+    const freshHealthService = new ProfileHealthService({
+      store: freshHealthStore,
+      manager: freshManager,
+      sessionBindings,
+      storage: opencodeStorage,
+    })
+    const freshRouter = new ProfileRequestRouter({
+      manager: freshManager,
+      profileService,
+      sessionBindings,
+      healthService: freshHealthService,
+    })
+    const freshStack = freshManager.getStack(defaultInfo)
+    vi.spyOn(freshStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+    await expect(freshRouter.fetch(postInput("ses_2").input, postInput("ses_2").init)).rejects.toThrow(/verify your account/)
+    expect(freshManager.hasLiveRuntime("default")).toBe(false)
+    expect(getSpawnCount()).toBe(0)
+    await freshManager.dispose()
+  })
+
+  it("retryAfterReview clears only after the explicit call, disposes only that stack, and permits a new child", async () => {
+    const { router, manager, healthStore, healthService, defaultInfo, alphaInfo, sessionBindings } = makeFixture()
+    await healthStore.bench("default", { kind: "tos_disabled", message: "tos disabled" })
+    await healthStore.bench("alpha", { kind: "license_required", message: "license required" })
+
+    // Bring both stacks live.
+    const defaultStack = manager.getStack(defaultInfo)
+    const alphaStack = manager.getStack(alphaInfo)
+    await defaultStack.transport.ensureConnection()
+    await alphaStack.transport.ensureConnection()
+    expect(manager.hasLiveRuntime("default")).toBe(true)
+    expect(manager.hasLiveRuntime("alpha")).toBe(true)
+
+    // Before retry, both benches persist and both profiles fail.
+    await expect(router.fetch(postInput("ses_1").input, postInput("ses_1").init)).rejects.toThrow(/tos disabled/)
+    await sessionBindings.set("ses_2", "alpha")
+    await expect(router.fetch(postInput("ses_2").input, postInput("ses_2").init)).rejects.toThrow(/license required/)
+
+    // retryAfterReview clears only the alpha bench.
+    await healthService.retryAfterReview("alpha")
+    expect(await healthStore.getBench("alpha")).toBeUndefined()
+    expect(await healthStore.getBench("default")).toMatchObject({ kind: "tos_disabled" })
+
+    // Only alpha's stack was disposed; default remains live.
+    expect(manager.hasLiveRuntime("alpha")).toBe(false)
+    expect(manager.hasLiveRuntime("default")).toBe(true)
+
+    // Alpha now permits a new child.
+    const newAlphaStack = manager.getStack(alphaInfo)
+    expect(newAlphaStack).not.toBe(alphaStack)
+    await newAlphaStack.transport.ensureConnection()
+    expect(manager.hasLiveRuntime("alpha")).toBe(true)
+    await manager.dispose()
+  })
+
+  it("a notice on profile A leaves profile B usable", async () => {
+    const { router, manager, healthStore, sessionBindings, defaultInfo, alphaInfo } = makeFixture()
+    await healthStore.bench("alpha", { kind: "tos_disabled", message: "alpha tos", appealUrl: "https://antigravity.google.com/appeal" })
+
+    const defaultStack = manager.getStack(defaultInfo)
+    const alphaStack = manager.getStack(alphaInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+    vi.spyOn(alphaStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    // A session bound to alpha fails.
+    await sessionBindings.set("ses-a", "alpha")
+    await expect(router.fetch(postInput("ses-a").input, postInput("ses-a").init)).rejects.toThrow(/alpha tos/)
+
+    // A session bound to default (profile B) still dispatches to its own stack.
+    await sessionBindings.set("ses-b", "default")
+    const res = await router.fetch(postInput("ses-b").input, postInput("ses-b").init)
+    expect(res.status).toBe(200)
+    expect(defaultStack.transport.fetch).toHaveBeenCalledTimes(1)
+    expect(alphaStack.transport.fetch).not.toHaveBeenCalled()
     await manager.dispose()
   })
 })

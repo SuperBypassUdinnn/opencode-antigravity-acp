@@ -13,6 +13,7 @@ import type { ProfileInfo } from "./service"
 import { ProfileService } from "./service"
 import { ProfileRuntimeManager } from "./runtime-manager"
 import type { SessionProfileStore } from "./store"
+import type { ProfileHealthService } from "./health"
 
 function requestHeaders(input: string | URL | Request, init?: RequestInit): Headers {
   if (input instanceof Request) {
@@ -27,6 +28,9 @@ export interface ProfileRequestRouterOptions {
   manager: ProfileRuntimeManager
   profileService: ProfileService
   sessionBindings: SessionProfileStore
+  // Health service used to reject turns on benched profiles before they are
+  // dispatched to a stack.
+  healthService: ProfileHealthService
   // Whether context replay into a fresh agy session on another profile is
   // supported (spike S6). When false, switching a session that has stored
   // history is refused with `replay-required`.
@@ -45,26 +49,42 @@ export class ProfileRequestRouter {
   private readonly manager: ProfileRuntimeManager
   private readonly profileService: ProfileService
   private readonly sessionBindings: SessionProfileStore
+  private readonly healthService: ProfileHealthService
   private readonly replaySupported: boolean
 
   constructor(opts: ProfileRequestRouterOptions) {
     this.manager = opts.manager
     this.profileService = opts.profileService
     this.sessionBindings = opts.sessionBindings
+    this.healthService = opts.healthService
     this.replaySupported = opts.replaySupported ?? true
   }
 
   async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
     const sessionID = requestHeaders(input, init).get("x-opencode-session-id") ?? undefined
     const profile = await this.resolveProfile(sessionID)
+    await this.throwIfBenched(profile)
     const stack = this.manager.getStack(profile)
     return stack.transport.fetch(input, init)
   }
 
   async ensureDefaultConnection(): Promise<void> {
     const profile = await this.resolveProfile(undefined)
+    await this.throwIfBenched(profile)
     const stack = this.manager.getStack(profile)
     await stack.transport.ensureConnection()
+  }
+
+  /**
+   * Reject the request before spawning or dispatching when the resolved
+   * profile is benched. The thrown error carries the stored message and appeal
+   * URL so the caller can surface them to the user.
+   */
+  private async throwIfBenched(profile: ProfileInfo): Promise<void> {
+    const bench = await this.healthService.get(profile.id)
+    if (bench !== undefined) {
+      throw new Error(`${bench.message}${bench.appealUrl ? " " + bench.appealUrl : ""}`.trim())
+    }
   }
 
   async resolveProfileForRequest(input: string | URL | Request, init?: RequestInit): Promise<ProfileInfo> {

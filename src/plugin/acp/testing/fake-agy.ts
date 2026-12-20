@@ -5,7 +5,7 @@ import type { AcpProcess } from "../connection"
 export type FakeAgyScenario =
   | "catalog" | "pong" | "tool-allow" | "tool-deny" | "fork"
   | "load-replay" | "tos-notice" | "tos-notice-mid-stream"
-  | "verification-notice" | "quota-notice" | "auth-failure"
+  | "verification-notice" | "license-notice" | "quota-notice" | "auth-failure"
   | "security-warning" | "crash-mid-turn" | "elicit-accept"
 
 /** The in-process agy test double returned by `createFakeAgy`, including the
@@ -273,11 +273,6 @@ export function createFakeAgy(
             notice: "quota exceeded",
           })
         }
-        if (scenario === "verification-notice") {
-          notify(sessionId, "verification_required", {
-            notice: "account verification required",
-          })
-        }
         break
       }
 
@@ -317,6 +312,23 @@ export function createFakeAgy(
         if (scenario === "tos-notice") {
           notify(sessionId, "tos_disable", {
             notice: "Terms of service disabled this account",
+          })
+          endTurn(id as number | string, sessionId, { stopReason: "end_turn" })
+          break
+        }
+        if (scenario === "verification-notice") {
+          notify(sessionId, "verification_required", {
+            notice: "Please verify your account before continuing.",
+          })
+          endTurn(id as number | string, sessionId, { stopReason: "end_turn" })
+          break
+        }
+        if (scenario === "license-notice") {
+          notify(sessionId, "agent_message_chunk", {
+            content: {
+              type: "text",
+              text: "This model requires a license acceptance to continue. Please review the license terms.",
+            },
           })
           endTurn(id as number | string, sessionId, { stopReason: "end_turn" })
           break

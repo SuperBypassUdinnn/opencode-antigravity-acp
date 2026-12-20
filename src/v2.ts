@@ -31,6 +31,7 @@ import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager.ts"
 import { ProfileService } from "./plugin/profiles/service.ts"
 import { createSessionProfileStore } from "./plugin/profiles/store.ts"
 import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./plugin/profiles/dotfiles.ts"
+import { createProfileHealthStore, ProfileHealthService } from "./plugin/profiles/health.ts"
 
 const ACP_PROVIDER_ID = "antigravity-acp"
 const ACP_API_KEY = "antigravity-acp-oauth"
@@ -100,6 +101,9 @@ export const AntigravityV2Plugin = Plugin.define({
 
     const acpIdentity = createOpencodeSessionIdentity()
     const sessionBindings = createSessionProfileStore(ctx.storage)
+    // Persistent per-profile health: notice benches are stored here and are
+    // checked by the router before a profile stack is spawned or dispatched to.
+    const healthStore = createProfileHealthStore(ctx.storage)
     const toolPartAPI = detectToolPartAPI(ctx.session)
     const toolPartGateway = toolPartAPI
       ? createOpencodeToolPartGateway({ toolPart: toolPartAPI, onDiagnostic })
@@ -212,6 +216,7 @@ export const AntigravityV2Plugin = Plugin.define({
       buildProfileEnvironment,
       baseEnv: process.env,
       blockedVariables: S1_BLOCKED_ENV_VARIABLES,
+      healthStore,
     })
     const profileService = new ProfileService({
       paths: resolvePluginPaths(process.env),
@@ -225,10 +230,17 @@ export const AntigravityV2Plugin = Plugin.define({
       },
       onDiagnostic: (message: string) => log.debug(message),
     })
+    const healthService = new ProfileHealthService({
+      store: healthStore,
+      manager,
+      sessionBindings,
+      storage: ctx.storage,
+    })
     const router = new ProfileRequestRouter({
       manager,
       profileService,
       sessionBindings,
+      healthService,
       replaySupported: true,
     })
 
