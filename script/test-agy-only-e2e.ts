@@ -132,6 +132,14 @@ function buildConfigTree(base: string, extraConfig: Record<string, unknown> = {}
     acp_permission_fallback: "deny",
     ...extraConfig,
   }
+  // Owner-run live mode: point the default profile at a persistent, owner-
+  // authenticated HOME (AGP_E2E_PROFILE_HOME). The owner signs in to agy in
+  // that HOME themselves; the harness never copies credentials.
+  const profileHome = process.env.AGP_E2E_PROFILE_HOME
+  if (profileHome) {
+    antigravityConfig.profiles = { live: { home: profileHome } }
+    antigravityConfig.default_profile = "live"
+  }
   writeFileSync(join(config, "antigravity.json"), JSON.stringify(antigravityConfig))
   writeFileSync(join(config, "opencode.json"), JSON.stringify({
     plugins: [loaderPackage],

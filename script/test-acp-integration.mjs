@@ -242,6 +242,14 @@ async function startServer(extraConfig, reuseDir = false) {
     acp_permission_fallback: "deny",
     ...(extraConfig ?? {}),
   }
+  // Owner-run live mode: point the default profile at a persistent, owner-
+  // authenticated HOME (ACP_INTEGRATION_PROFILE_HOME). The owner signs in to
+  // agy in that HOME themselves; the harness never copies credentials.
+  const profileHome = process.env.ACP_INTEGRATION_PROFILE_HOME
+  if (profileHome) {
+    antigravityConfig.profiles = { live: { home: profileHome } }
+    antigravityConfig.default_profile = "live"
+  }
   writeFileSync(join(config, "antigravity.json"), JSON.stringify(antigravityConfig))
   const mcpServers = {}
   if (extraConfig?.mcpServers) {
