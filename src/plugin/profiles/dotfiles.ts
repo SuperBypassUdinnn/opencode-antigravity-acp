@@ -150,11 +150,18 @@ function isExcludedDotfile(relativePath: string): boolean {
  * Build the child environment for a profile. `HOME` is set to the profile
  * home, every blocked variable is removed, unrelated host variables are
  * retained, and the real HOME is never used as a fallback.
+ *
+ * When `isDefaultHome` is false (a named profile whose HOME differs from the
+ * real user home), `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` is pinned so agy
+ * cannot resolve tokens through an OS credential manager that ignores HOME
+ * (spike S8: verified file-path token storage under a fresh profile HOME).
+ * Default-HOME sessions are byte-identical to before -- no pin is applied.
  */
 export function buildProfileEnvironment(input: {
   baseEnv: NodeJS.ProcessEnv;
   profileHome: string;
   blockedVariables?: readonly string[];
+  isDefaultHome?: boolean;
 }): NodeJS.ProcessEnv {
   const blocked = input.blockedVariables ?? S1_BLOCKED_ENV_VARIABLES;
   const env: NodeJS.ProcessEnv = { ...input.baseEnv };
@@ -162,5 +169,10 @@ export function buildProfileEnvironment(input: {
     delete env[variable];
   }
   env.HOME = input.profileHome;
+  if (input.isDefaultHome !== true) {
+    // Force file-based token storage under the profile HOME so named profiles
+    // do not leak credentials to an OS keyring that ignores HOME (S8 shipped).
+    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "true";
+  }
   return env;
 }

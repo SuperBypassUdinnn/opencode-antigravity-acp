@@ -1107,4 +1107,39 @@ describe("AcpRuntime notice callback", () => {
     expect(runtime.getFlags().licenseRequired).toBe(false)
     await runtime.dispose()
   })
+
+  it("quota exhaustion fails fast on the first attempt with no retry loop and no bench flag", async () => {
+    const notices: AcpNotice[] = []
+    const { fake, writeSpy, methodCount } = spawnSpy("catalog", {
+      failPromptWith: "quota exhausted for this model",
+    })
+    const runtime = buildRuntime(fake, { onNotice: (notice: AcpNotice) => notices.push(notice) })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+    await expect(handle.done).rejects.toThrow()
+    // Exactly one prompt attempt: no retry loop on a quota error.
+    expect(methodCount("session/prompt")).toBe(1)
+    expect(notices.some((n) => n.kind === "quota_exhausted")).toBe(true)
+    // Quota is non-benching per Task 8 semantics: no persistent bench flag.
+    expect(runtime.getFlags().tosDisabled).toBe(false)
+    expect(runtime.getFlags().verificationRequired).toBe(false)
+    expect(runtime.getFlags().licenseRequired).toBe(false)
+    await runtime.dispose()
+    writeSpy.mockRestore()
+  })
+
+  it("license required benches on first occurrence and fails once with no retry loop", async () => {
+    const notices: AcpNotice[] = []
+    const { fake, writeSpy, methodCount } = spawnSpy("license-notice")
+    const runtime = buildRuntime(fake, { onNotice: (notice: AcpNotice) => notices.push(notice) })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const handle = await runtime.startTurn({ key, modelId, contents }, sink)
+    await expect(handle.done).rejects.toThrow()
+    // Exactly one prompt attempt: no retry loop on a license error.
+    expect(methodCount("session/prompt")).toBe(1)
+    expect(notices.some((n) => n.kind === "license_required")).toBe(true)
+    expect(runtime.getFlags().licenseRequired).toBe(true)
+    await runtime.dispose()
+    writeSpy.mockRestore()
+  })
 })

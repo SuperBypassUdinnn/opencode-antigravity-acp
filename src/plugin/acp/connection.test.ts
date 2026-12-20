@@ -117,6 +117,41 @@ describe("AcpConnection", () => {
     await connection.close()
   })
 
+  function spawnWithAuth(authenticateError?: string) {
+    const fake = createFakeAgy("catalog", { authenticateError })
+    const writeSpy = vi.spyOn(fake.stdin, "write")
+    return { fake, writeSpy, spawnProcess: () => fake }
+  }
+
+  it("sends authenticate with methodId oauth-personal after initialize", async () => {
+    const { writeSpy, spawnProcess } = spawnWithAuth()
+    const connection = await AcpConnection.spawn(spawnOpts({ spawnProcess }))
+    const frames = writeSpy.mock.calls.map((call) => String(call[0]))
+    const initIdx = frames.findIndex((frame) => frame.includes('"initialize"'))
+    const authIdx = frames.findIndex((frame) => frame.includes('"authenticate"'))
+    expect(authIdx).toBeGreaterThan(initIdx)
+    expect(frames[authIdx]).toContain('"methodId":"oauth-personal"')
+    expect(connection.initialize.protocolVersion).toBe(1)
+    await connection.close()
+    writeSpy.mockRestore()
+  })
+
+  it("treats an already-authenticated authenticate error as success", async () => {
+    const { writeSpy, spawnProcess } = spawnWithAuth("already authenticated: session exists")
+    const connection = await AcpConnection.spawn(spawnOpts({ spawnProcess }))
+    expect(connection.initialize.protocolVersion).toBe(1)
+    await connection.close()
+    writeSpy.mockRestore()
+  })
+
+  it("authenticate errors do not fail connection establishment", async () => {
+    const { writeSpy, spawnProcess } = spawnWithAuth("not signed in: run agy login")
+    const connection = await AcpConnection.spawn(spawnOpts({ spawnProcess }))
+    expect(connection.initialize.protocolVersion).toBe(1)
+    await connection.close()
+    writeSpy.mockRestore()
+  })
+
   it("advertises the elicitation capability", async () => {
     const { proc, stdin, stdout } = makeProc()
     const writeSpy = vi.spyOn(proc.stdin, "write")
@@ -693,6 +728,10 @@ describe("AcpConnection", () => {
           },
         }) + "\n",
       )
+      // authenticate follows initialize; reply to it so establishment completes.
+      const authLine = await waitLine(stdin)
+      const authId = JSON.parse(authLine).id
+      stdout.write(JSON.stringify({ jsonrpc: "2.0", id: authId, result: {} }) + "\n")
       const connection = await handshake
 
       const updates: AcpUpdate[] = []
@@ -703,7 +742,7 @@ describe("AcpConnection", () => {
       )
 
       // Drive replay notifications + the load response on the server side.
-      // The session/load request id is 1 (initialize consumed id 0).
+      // initialize consumed id 0, authenticate consumed id 1, so session/load is id 2.
       const notify = (sessionUpdate: string, update: Record<string, unknown> = {}): void => {
         stdout.write(
           JSON.stringify({
@@ -719,7 +758,7 @@ describe("AcpConnection", () => {
       stdout.write(
         JSON.stringify({
           jsonrpc: "2.0",
-          id: 1,
+          id: 2,
           result: { sessionId: "fake-session-1", models: { availableModels: [], currentModelId: "" } },
         }) + "\n",
       )

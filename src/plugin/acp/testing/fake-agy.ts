@@ -39,6 +39,10 @@ interface FakeOpts {
   rejectSetModel?: boolean
   /** When set, session/set_config_option replies with a JSON-RPC error (to exercise the swallow path). */
   rejectConfigOption?: boolean
+  /** When set, session/authenticate replies with this JSON-RPC error message;
+   *  otherwise authenticate replies successfully. A message matching
+   *  "already authenticated" is treated as benign by AcpConnection. */
+  authenticateError?: string
   /** Records the modelId values received on session/set_model, in call order. */
   setModelCalls?: string[]
   /** Records the { sessionId, configId, value } triples received on session/set_config_option, in call order. */
@@ -228,6 +232,19 @@ export function createFakeAgy(
           ],
         })
         break
+
+      case "authenticate": {
+        if (opts.authenticateError !== undefined) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: opts.authenticateError },
+          })
+        } else {
+          reply(id as number | string, {})
+        }
+        break
+      }
 
       case "session/new": {
         if (scenario === "auth-failure") {

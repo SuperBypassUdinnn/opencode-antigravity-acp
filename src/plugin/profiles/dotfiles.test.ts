@@ -246,4 +246,32 @@ describe("buildProfileEnvironment", () => {
     expect(env.FOO).toBeUndefined();
     expect(env.SECRET).toBe("s3cret");
   });
+
+  it("pins the file-token-storage env for named profiles (non-default HOME)", () => {
+    const env = buildProfileEnvironment({
+      baseEnv: { FOO: "bar" },
+      profileHome: "/state/profiles/alpha/home",
+      isDefaultHome: false,
+    });
+    expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("true");
+    expect(env.HOME).toBe("/state/profiles/alpha/home");
+  });
+
+  it("leaves the builtin default-HOME environment byte-identical (no pin)", () => {
+    const env = buildProfileEnvironment({
+      baseEnv: { FOO: "bar" },
+      profileHome: "/home/user",
+      isDefaultHome: true,
+    });
+    expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+    expect(env.HOME).toBe("/home/user");
+  });
+
+  it("applies the pin when isDefaultHome is unset for a named profile home", () => {
+    const env = buildProfileEnvironment({
+      baseEnv: { FOO: "bar" },
+      profileHome: "/state/profiles/alpha/home",
+    });
+    expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("true");
+  });
 });

@@ -178,7 +178,37 @@ export class AcpConnection {
       )
     }
 
+    // Explicit authenticate after initialize (spec 7.1.1): tell agy which auth
+    // method the profile uses. It is fired and forgotten so a slow or
+    // non-responsive `authenticate` cannot hang connection establishment; a
+    // benign already-authenticated result is logged at debug level, and any
+    // other result is surfaced as a diagnostic without failing the connection.
+    // A signed-out profile therefore fails fast on its first turn (via the
+    // existing auth_failure notice path) instead of mid-turn.
+    void connection.authenticate().catch((err) => {
+      if (isAlreadyAuthenticatedError(err)) {
+        connection.onDiagnostic("debug", "ACP authenticate: already authenticated", {
+          command: opts.command,
+        })
+      } else {
+        connection.onDiagnostic(
+          "warn",
+          "ACP authenticate: sign in to continue",
+          { command: opts.command, error: err instanceof Error ? err.message : String(err) },
+        )
+      }
+    })
+
     return connection
+  }
+
+  /**
+   * Call the official ACP `authenticate` method with `methodId: "oauth-personal"`
+   * after the initialize handshake. Resolves on success or on a benign
+   * already-authenticated error; rejects otherwise.
+   */
+  async authenticate(): Promise<void> {
+    await this.request("authenticate", { methodId: "oauth-personal" })
   }
 
   async request(
@@ -655,4 +685,10 @@ export function versionGte(observed: string, required: string): boolean {
     }
   }
   return true
+}
+
+/** A benign authenticate error meaning agy already has an active session. */
+function isAlreadyAuthenticatedError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /already (authenticated|signed in|logged in)/i.test(message)
 }

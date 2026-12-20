@@ -207,6 +207,35 @@ clears only the named bench, disposes only that profile's stack, and clears its
 stored session records so the next turn starts fresh; other profiles are
 untouched.
 
+### Profiles: on-demand quota and profile-scoped auth
+
+`src/plugin/profiles/command-runner.ts` provides `runCommand`, which spawns an
+agy admin subprocess with stdin ignored, a bounded timeout that kills the child,
+and a nonzero exit returned as a result (code plus sanitized streams) instead of
+throwing. Command output is captured but never logged, so no token or credential
+material reaches plugin logs. Paths are passed as argv entries, so paths with
+spaces are safe when the caller builds `args` as an array.
+
+`src/plugin/profiles/quota.ts` provides `parseAgyUsageJson` and `QuotaService`.
+Quota is fetched on demand via `agy usage --json` under the profile child
+environment, cached for exactly `QUOTA_CACHE_TTL_MS` (60 seconds) using an
+injected clock, and never polled in the background (no `setInterval`, no
+background task). The structured `command.data.groups[].buckets[]` payload is
+parsed first and always wins over a defensive text fallback from the top-level
+`response` field; malformed or missing data returns an error shape, never a
+throw. No raw login identity is returned or persisted -- only bucket summaries.
+
+`src/plugin/profiles/auth.ts` provides `createAgyAuthService`, which exposes
+`status` (`agy login --status`) and `login` (`agy login`) scoped to a profile's
+child environment. Status returns only signed-in state plus a generic message --
+never the raw identity stream. Login rechecks status after a successful login
+and, on failure or timeout, returns the exact manual
+`HOME="<quoted profile home>" agy login --no-browser` command as the degraded
+fallback. For named profiles (non-default HOMEs) the child environment pins
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` so agy resolves tokens through file-based
+storage under the profile HOME rather than an OS credential manager that ignores
+HOME (spike S8 shipped). Default-HOME sessions are byte-identical to before.
+
 ---
 
 ## Request Flow
