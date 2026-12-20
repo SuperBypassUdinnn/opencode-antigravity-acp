@@ -60,7 +60,8 @@
         "test:e2e:models": "npx tsx script/test-models.ts",
         "test:e2e:regression": "npx tsx script/test-regression.ts",
         "test:e2e:v2": "node script/test-opencode-v2.mjs",
-        "test:e2e:acp": "node script/test-acp-integration.mjs"
+        "test:e2e:acp": "node script/test-acp-integration.mjs",
+        "test:e2e:agy-only": "npx tsx script/test-agy-only-e2e.ts"
     },
     "devDependencies": {
         "@ai-sdk/provider": "^3.0.19",

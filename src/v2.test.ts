@@ -17,6 +17,7 @@ import { acpModelLimits } from "./plugin/acp/model-limits"
 import { loadConfig } from "./plugin/config/index.ts"
 import type { LoadedConfig } from "./plugin/config/index.ts"
 import { XHIGH_TIER_BUDGET } from "./plugin/config/models.ts"
+import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager.ts"
 import { deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "./plugin/compaction/alignment.ts"
 import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "./plugin/acp/model-windows.ts"
 
@@ -28,6 +29,7 @@ const state = vi.hoisted(() => ({
   modelTransformCalls: 0 as number,
   integrationAccessed: false as boolean,
   toolTransformCalled: false as boolean,
+  sessionToolPart: undefined as { start: unknown; complete: unknown; fail: unknown } | undefined,
   presence: { available: true, version: "1.5.30", minimum: "1.5.22" } as AgentPresence,
 }))
 
@@ -193,6 +195,7 @@ async function host() {
       },
     },
     session: {
+      ...(state.sessionToolPart !== undefined ? { toolPart: state.sessionToolPart } : {}),
       hook: vi.fn(
         async (_name: string, _callback: unknown, _options?: { providerID?: string }) => {
           state.sessionHookCalls.push([_name, _callback, _options])
@@ -233,6 +236,7 @@ beforeEach(() => {
   state.modelTransformCalls = 0
   state.integrationAccessed = false
   state.toolTransformCalled = false
+  state.sessionToolPart = undefined
   state.presence = { available: true, version: "1.5.30", minimum: "1.5.22" }
 })
 
@@ -367,5 +371,50 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     const adapter = await host()
     await adapter.cleanup()
     expect(adapter.rpcDispose).toHaveBeenCalledTimes(1)
+  })
+
+  function transportOptions() {
+    return (vi.mocked(ProfileRuntimeManager).mock.calls[0]?.[0] as { transportConfig?: { toolParts?: unknown; toolNarration?: unknown } } | undefined)?.transportConfig
+  }
+
+  it("selects native tool display when the host exposes the tool-part capability", async () => {
+    state.sessionToolPart = { start: vi.fn(async () => true), complete: vi.fn(async () => true), fail: vi.fn(async () => true) }
+    await host()
+    expect(transportOptions()?.toolParts).toBeDefined()
+    expect(transportOptions()?.toolNarration).toBe("summary")
+  })
+
+  it("selects narration mode when the host lacks the tool-part capability", async () => {
+    await host()
+    expect(transportOptions()?.toolParts).toBeUndefined()
+    expect(transportOptions()?.toolNarration).toBe("summary")
+  })
+
+  it("forces narration off in native mode even when config says full", async () => {
+    const previous = acpConfigMock.acp_tool_narration
+    acpConfigMock.acp_tool_narration = "full"
+    try {
+      state.sessionToolPart = { start: vi.fn(async () => true), complete: vi.fn(async () => true), fail: vi.fn(async () => true) }
+      await host()
+      expect(transportOptions()?.toolParts).toBeDefined()
+    } finally {
+      acpConfigMock.acp_tool_narration = previous
+    }
+  })
+
+  it("keeps model catalog loading lazy and registers no native hooks", async () => {
+    state.sessionToolPart = { start: vi.fn(async () => true), complete: vi.fn(async () => true), fail: vi.fn(async () => true) }
+    const adapter = await host()
+    const { ProfileRequestRouter } = await import("./plugin/profiles/router.ts")
+    const routerInstance = vi.mocked(ProfileRequestRouter).mock.results.at(-1)?.value
+    expect(routerInstance).toBeDefined()
+    expect(vi.mocked(routerInstance.fetch)).not.toHaveBeenCalled()
+    expect(vi.mocked(routerInstance.ensureDefaultConnection)).not.toHaveBeenCalled()
+    for (const id of adapter.models.keys()) {
+      expect(id).not.toMatch(/^gemini-native-/)
+    }
+    expect(state.integrationAccessed).toBe(false)
+    expect(state.toolTransformCalled).toBe(false)
+    expect(state.aisdkHookCalls.find(([, , scope]) => scope.providerID === "google")).toBeUndefined()
   })
 })

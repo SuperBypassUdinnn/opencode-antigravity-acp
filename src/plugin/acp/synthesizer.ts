@@ -86,6 +86,7 @@ function asNumber(value: unknown): number | undefined {
 
 export class SseSynthesizer {
   private readonly modelId: string
+  public readonly displayMode: "native" | "narration"
   private readonly onToolObservation: ((observation: AcpToolCallObservation) => Promise<boolean>) | undefined
   private frames: string[] = []
   private text = ""
@@ -125,6 +126,13 @@ export class SseSynthesizer {
 
   constructor(opts: {
     modelId: string
+    /**
+     * "native" when the host exposes display-only tool parts (narration is
+     * then gated on the gateway: displayed calls never enter model text, a
+     * refused reflection falls back to narration); "narration" otherwise,
+     * controlled by `acp_tool_narration`.
+     */
+    displayMode?: "native" | "narration"
     toolNarration?: AcpToolNarrationMode
     /**
      * When wired (OpenCode core with display-only tool parts), every tool_call
@@ -142,6 +150,7 @@ export class SseSynthesizer {
     onVerifiedWindow?: (modelId: string, window: VerifiedWindow) => void
   }) {
     this.modelId = opts.modelId
+    this.displayMode = opts.displayMode ?? "narration"
     this.toolNarration = opts.toolNarration ?? "summary"
     this.onToolObservation = opts.onToolObservation
     this.onVerifiedWindow = opts.onVerifiedWindow

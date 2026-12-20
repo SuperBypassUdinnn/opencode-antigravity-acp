@@ -512,3 +512,52 @@ describe("SseSynthesizer tool-part gateway", () => {
     expect(s.chunks().some((c) => c.includes("[tool] echo test"))).toBe(true)
   })
 })
+
+describe("SseSynthesizer display mode", () => {
+  it("reports narration mode by default", () => {
+    expect(synth().displayMode).toBe("narration")
+  })
+
+  it("reports native display mode when constructed for native tool parts", () => {
+    const s = new SseSynthesizer({ modelId: "gemini-4-neon-high", displayMode: "native" })
+    s.start()
+    expect(s.displayMode).toBe("native")
+  })
+
+  it("in native mode a displayed tool call contributes no model text and never leaks raw input", async () => {
+    const s = new SseSynthesizer({
+      modelId: "gemini-4-neon-high",
+      displayMode: "native",
+      onToolObservation: async () => true,
+    })
+    s.start()
+    s.onUpdate(
+      toolCallFull({
+        sessionUpdate: "tool_call",
+        toolCallId: "call_1",
+        name: "run_command",
+        title: "echo hi",
+        status: "in_progress",
+        rawInput: { CommandLine: "echo hi", token: "secret" },
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const joined = s.chunks().join("")
+    expect(joined).not.toContain("[tool]")
+    expect(joined).not.toContain("CommandLine")
+    expect(joined).not.toContain("echo hi")
+    expect(joined).not.toContain("secret")
+  })
+
+  it("in native mode falls back to narration when the host refuses the reflection", async () => {
+    const s = new SseSynthesizer({
+      modelId: "gemini-4-neon-high",
+      displayMode: "native",
+      onToolObservation: async () => false,
+    })
+    s.start()
+    s.onUpdate(toolCall("echo test", "execute"))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(s.chunks().some((c) => c.includes("[tool] echo test"))).toBe(true)
+  })
+})

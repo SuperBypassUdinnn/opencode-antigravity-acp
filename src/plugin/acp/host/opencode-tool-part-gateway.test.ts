@@ -134,4 +134,58 @@ describe("createOpencodeToolPartGateway", () => {
       input: undefined,
     })
   })
+
+  it("maps an edit-family agy tool to the native edit_file name and redacts its input", async () => {
+    const api = recordingAPI()
+    const { result } = reflect(
+      {
+        toolCallId: "call_1",
+        name: "str_replace_editor",
+        status: "in_progress",
+        rawInput: { path: "/tmp/x", old_str: "a", new_str: "b", secret: "shh" },
+      },
+      api,
+    )
+    expect(await result).toBe(true)
+    expect(api.calls).toEqual([
+      {
+        method: "start",
+        input: { sessionID: "ses_1", id: "call_1", name: "edit_file", input: { path: "/tmp/x", old_str: "a", new_str: "b" } },
+      },
+    ])
+  })
+
+  it("keeps an unmapped agy tool under its own name with no input (collision avoidance)", async () => {
+    const api = recordingAPI()
+    const { result } = reflect({
+      toolCallId: "call_1",
+      name: "fiddle_sticks",
+      status: "completed",
+      rawInput: { path: "/tmp/x", secret: "shh" },
+    }, api)
+    expect(await result).toBe(true)
+    expect(api.calls).toEqual([
+      {
+        method: "start",
+        input: { sessionID: "ses_1", id: "call_1", name: "fiddle_sticks", input: undefined },
+      },
+      { method: "complete", input: { sessionID: "ses_1", id: "call_1", output: undefined } },
+    ])
+  })
+
+  it("runs the shell command family through run_command", async () => {
+    const api = recordingAPI()
+    const { result } = reflect(
+      { toolCallId: "call_1", name: "shell", status: "completed", content: [{ type: "text", text: "ok" }] },
+      api,
+    )
+    expect(await result).toBe(true)
+    expect(api.calls.map((call) => call.method)).toEqual(["start", "complete"])
+    expect(api.calls[0]?.input).toEqual({
+      sessionID: "ses_1",
+      id: "call_1",
+      name: "run_command",
+      input: undefined,
+    })
+  })
 })

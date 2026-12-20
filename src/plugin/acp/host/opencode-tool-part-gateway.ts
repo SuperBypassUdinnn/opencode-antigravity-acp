@@ -26,6 +26,7 @@
  *     (runtime feature detection), outputText/displayName helpers.
  */
 import type { AcpToolCallObservation, ToolPartGateway } from "../ports"
+import { mapToolForDisplay, redactInput } from "../tool-display"
 
 /**
  * Host API shape of `ctx.session.toolPart` as shipped by OpenCode cores that
@@ -105,22 +106,28 @@ export function createOpencodeToolPartGateway(options: {
     }
     const status = (observation.status ?? "in_progress").toLowerCase()
     const fields = { openCodeSessionID: sessionID, toolCallId: id, status }
+    // The L2 mapping table translates the agy tool name/kind into a native
+    // display name and allowlisted input fields; everything else is redacted,
+    // so tool events carry only tool name, status, and redacted metadata.
+    const spec = mapToolForDisplay(observation.name ?? observation.title ?? "tool")
+    const displayName = spec.name
+    const input = redactInput(observation.rawInput, spec.inputFields)
     try {
       if (FAILURE_STATUSES.has(status)) {
-        const message = outputText(observation) ?? `Tool call ${observation.title ?? displayName(observation)} ${status}`
+        const message = outputText(observation) ?? `Tool call ${observation.title ?? displayName} ${status}`
         return await toolPart.fail({ sessionID, id, message })
       }
       if (status === COMPLETED_STATUS) {
         // The first observation of a call may already be terminal, so make
         // sure the running part exists before settling it.
-        await toolPart.start({ sessionID, id, name: displayName(observation), input: observation.rawInput })
+        await toolPart.start({ sessionID, id, name: displayName, input })
         return await toolPart.complete({
           sessionID,
           id,
           output: outputText(observation),
         })
       }
-      return await toolPart.start({ sessionID, id, name: displayName(observation), input: observation.rawInput })
+      return await toolPart.start({ sessionID, id, name: displayName, input })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       onDiagnostic("debug", "ACP: tool part reflection failed; falling back to narration", {

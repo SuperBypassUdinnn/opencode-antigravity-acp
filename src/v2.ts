@@ -7,9 +7,11 @@ import { Model, Plugin, Provider } from "@opencode/plugin"
 
 import { createOpencodeFormGateway } from "./plugin/acp/host/opencode-form-gateway.ts"
 import { createOpencodeToolPartGateway, detectToolPartAPI } from "./plugin/acp/host/opencode-tool-part-gateway"
+import { selectToolDisplay } from "./plugin/acp/tool-display"
 import { createOpencodeMcpCatalog } from "./plugin/acp/host/opencode-mcp-catalog.ts"
 import { createOpencodePermissionGateway } from "./plugin/acp/host/opencode-permission-gateway.ts"
 import { applyPromptPolicy } from "./plugin/acp/host/opencode-prompt-policy.ts"
+import type { AcpToolNarrationMode } from "./plugin/acp/dialect"
 import { createOpencodeSessionIdentity } from "./plugin/acp/host/opencode-session-identity.ts"
 import type { AcpFormField } from "./plugin/acp/elicitation.ts"
 import { createOpencodeSessionStore } from "./plugin/acp/host/opencode-session-store.ts"
@@ -18,7 +20,7 @@ import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog.ts"
 import { acpModelLimits } from "./plugin/acp/model-limits"
 import { acpRepresentativeWireId, acpVariantSettings, groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
 import { probeAgentPresence } from "./plugin/acp/agent-presence.ts"
-import type { CredentialSource } from "./plugin/acp/ports.ts"
+import type { CredentialSource, ToolPartGateway } from "./plugin/acp/ports.ts"
 import { AGY_OVERLAY_TEXT } from "./plugin/acp/agy-overlay.ts"
 import { createPromptPolicy } from "./plugin/acp/prompt-policy.ts"
 import { createLogger } from "./plugin/logger.ts"
@@ -146,6 +148,23 @@ export const AntigravityV2Plugin = Plugin.define({
     const toolPartGateway = toolPartAPI
       ? createOpencodeToolPartGateway({ toolPart: toolPartAPI, onDiagnostic })
       : undefined
+    // Native tool parts are preferred automatically whenever the host
+    // exposes the capability; text narration is the fallback. The display
+    // mode is pure and never mutates requests or forwards tool definitions.
+    let toolParts: ToolPartGateway | undefined = toolPartGateway
+    let narrationMode: AcpToolNarrationMode = acpConfig.acp_tool_narration
+    if (toolPartAPI && toolPartGateway) {
+      const mode = selectToolDisplay({
+        capability: toolPartAPI,
+        gateway: toolPartGateway,
+        narration: acpConfig.acp_tool_narration,
+      })
+      if (mode.kind === "native") {
+        toolParts = mode.gateway
+      } else {
+        narrationMode = mode.narration
+      }
+    }
     const acpPermission = createOpencodePermissionGateway({
       assert: (input) =>
         ctx.permission.assert({
@@ -236,9 +255,9 @@ export const AntigravityV2Plugin = Plugin.define({
       disableTelemetry: true,
       maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
       acp_thought_level: acpConfig.acp_thought_level,
-      toolNarration: acpConfig.acp_tool_narration,
+      toolNarration: narrationMode,
       auxRequests: acpConfig.acp_aux_requests,
-      ...(toolPartGateway ? { toolParts: toolPartGateway } : {}),
+      ...(toolParts ? { toolParts } : {}),
       onDiagnostic,
     }
     const manager = new ProfileRuntimeManager({
