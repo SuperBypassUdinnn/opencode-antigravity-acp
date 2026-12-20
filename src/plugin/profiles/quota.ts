@@ -14,7 +14,7 @@ import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./dotfiles"
 import { runCommand, type CommandResult } from "./command-runner"
 import type { ProfileInfo } from "./service"
 
-export const QUOTA_CACHE_TTL_MS = 60_000
+const QUOTA_CACHE_TTL_MS = 60_000
 const QUOTA_COMMAND_TIMEOUT_MS = 30_000
 
 export interface QuotaBucket {

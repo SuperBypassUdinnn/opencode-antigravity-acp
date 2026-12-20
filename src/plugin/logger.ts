@@ -32,13 +32,6 @@ function writeConsoleLog(level: LogLevel, ...args: unknown[]): void {
   console[level](...args)
 }
 
-/**
- * Initialize the logger with the plugin client.
- * Must be called during plugin initialization to enable TUI logging.
- */
-export function initLogger(client: { app?: { log?: (input: unknown) => Promise<void> } }): void {
-  _client = client;
-}
 
 /**
  * Create a logger instance for a specific module.

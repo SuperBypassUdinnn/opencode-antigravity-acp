@@ -1,4 +1,4 @@
-export interface ProviderModel {
+interface ProviderModel {
   limit: { context: number; output: number };
 }
 
@@ -41,7 +41,7 @@ export type OpencodeModelDefinitions = Record<string, OpencodeModelDefinition>;
  */
 export type QuotaGroupId = "claude" | "gemini";
 
-export interface QuotaBucketDescriptor {
+interface QuotaBucketDescriptor {
   id: QuotaGroupId;
   /** Human-readable label shown in CLI quota status. */
   label: string;
@@ -55,7 +55,7 @@ export interface QuotaBucketDescriptor {
   defaultModelMatchers: readonly RegExp[];
 }
 
-export const QUOTA_BUCKET_REGISTRY: readonly QuotaBucketDescriptor[] = [
+const QUOTA_BUCKET_REGISTRY: readonly QuotaBucketDescriptor[] = [
   {
     id: "claude",
     label: "Claude",
@@ -74,8 +74,7 @@ export const QUOTA_BUCKET_REGISTRY: readonly QuotaBucketDescriptor[] = [
   },
 ];
 
-export const QUOTA_BUCKET_ORDER: readonly QuotaGroupId[] = QUOTA_BUCKET_REGISTRY.map(bucket => bucket.id);
-export const QUOTA_BUCKET_BY_ID: ReadonlyMap<QuotaGroupId, QuotaBucketDescriptor> = new Map(
+const QUOTA_BUCKET_BY_ID: ReadonlyMap<QuotaGroupId, QuotaBucketDescriptor> = new Map(
   QUOTA_BUCKET_REGISTRY.map(bucket => [bucket.id, bucket]),
 );
 
@@ -538,11 +537,7 @@ export const V2_FALLBACK_MODEL_IDS: readonly string[] = REGISTRY.v2FallbackIds;
 export const PRO_TIER_MODEL_BASES: ReadonlySet<string> = REGISTRY.proTierBases;
 export const FREE_TIER_MODEL_BASES: ReadonlySet<string> = REGISTRY.freeTierBases;
 export const RETIRED_MODEL_IDS: ReadonlySet<string> = REGISTRY.retiredBases;
-export const SEEDED_TIER_SUFFIX_FAMILIES: ReadonlyArray<readonly [string, readonly ModelThinkingLevel[]]> =
-  REGISTRY.tierSuffixFamilies;
-export const SEEDED_ADVERTISED_TIER_SUFFIX_IDS: readonly string[] = REGISTRY.advertisedTierSuffixIds;
-export const SEEDED_MODEL_ALIASES: Readonly<Record<string, string>> = REGISTRY.aliases;
-export const NON_THINKING_CLAUDE_FALLBACK_IDS: ReadonlySet<string> = REGISTRY.nonThinkingClaudeFallbackIds;
+
 const QUOTA_GROUPS_BY_BASE: ReadonlyMap<string, QuotaGroupId> = REGISTRY.quotaGroupsByBase;
 
 /**

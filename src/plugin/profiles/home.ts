@@ -17,8 +17,8 @@ import { join } from "node:path";
 
 import type { PluginPaths } from "../paths";
 
-export const OWNER_MARKER_FILENAME = ".opencode-antigravity-acp-owner.json";
-export const OWNER_MARKER_VERSION = 1;
+const OWNER_MARKER_FILENAME = ".opencode-antigravity-acp-owner.json";
+const OWNER_MARKER_VERSION = 1;
 
 // Directories reserved by the operating system; never usable as a profile home.
 const SYSTEM_DIRS = ["/usr", "/etc", "/var", "/bin", "/boot", "/proc", "/sys", "/dev"];
@@ -29,7 +29,7 @@ export interface PreparedProfileHome {
   created: boolean;
 }
 
-export type PrepareHomeErrorCode =
+type PrepareHomeErrorCode =
   | "invalid-path"
   | "reserved-path"
   | "system-path"

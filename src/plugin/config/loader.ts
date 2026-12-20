@@ -48,7 +48,7 @@ export interface ConfigDiagnostic {
   message: string;
 }
 
-export interface ConfigSource {
+interface ConfigSource {
   scope: "user" | "project";
   path: string;
   exists: boolean;
@@ -388,20 +388,4 @@ export function loadConfig(directory: string): AntigravityConfig {
   return loadConfigState(directory).config;
 }
 
-// =============================================================================
-// Compatibility helpers (kept for existing index.ts exports)
-// =============================================================================
 
-/**
- * Check whether a config file exists at the given path.
- */
-export function configExists(path: string): boolean {
-  return existsSync(path);
-}
-
-/**
- * Get the default logs directory.
- */
-export function getDefaultLogsDir(): string {
-  return join(getConfigDir(), "antigravity-logs");
-}

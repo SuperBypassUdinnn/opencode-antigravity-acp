@@ -31,7 +31,7 @@ const COMPACTION_PERCENT_MIN = 50
 const COMPACTION_PERCENT_MAX = 95
 const COMPACTION_TOKEN_FLOOR = 131_072
 
-export interface DoctorIncident {
+interface DoctorIncident {
   scope: "profile" | "config" | "runtime"
   message: string
   appealUrl?: string
@@ -104,7 +104,7 @@ export interface CollectDoctorReportInput {
  * Section 5.2. `antigravity-accounts.json` is included only when it still
  * exists, i.e. when cleanup left it in place or never ran.
  */
-export const LEGACY_ARTIFACT_NAMES = [
+const LEGACY_ARTIFACT_NAMES = [
   "antigravity-accounts.json.bak",
   "antigravity-signature-cache.json",
   "antigravity-version-cache.json",

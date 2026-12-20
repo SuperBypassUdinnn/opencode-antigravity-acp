@@ -321,6 +321,11 @@ definitions.
 - `selectToolDisplay(input)` — native vs narration mode selection.
 - `deriveCompactionPlan(input)` — compaction env and window derivation.
 
+Dead native-era exports and constants (OAuth client identity, `initLogger`,
+`DEFAULT_COMPACTION_OVERRIDE`, and unused config, compaction, model, quota,
+doctor, and logger exports) were pruned from the source surface; no documented
+behavior or public API changed.
+
 ## Debugging
 
 - `createLogger("module-name")` for structured logging; `console.log` only for

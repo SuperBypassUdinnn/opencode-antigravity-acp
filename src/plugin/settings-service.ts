@@ -46,7 +46,7 @@ export interface SettingView {
   projectOverride?: { value: unknown; path: string };
 }
 
-export interface MigrationSummary {
+interface MigrationSummary {
   path: string;
   backup?: BackupInfo;
   removedKeys: string[];

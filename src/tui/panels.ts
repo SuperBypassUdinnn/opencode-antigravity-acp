@@ -40,7 +40,7 @@ export interface DashboardContext {
   now?: () => number
 }
 
-export const QUOTA_CACHE_TTL_MS = 60_000
+const QUOTA_CACHE_TTL_MS = 60_000
 
 export function formatQuotaCacheState(fetchedAt: number, now: number): { fresh: boolean; ageSeconds: number; label: string } {
   const ageMs = now - fetchedAt

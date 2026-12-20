@@ -33,6 +33,12 @@ const SERVER_STARTUP_MS = 45_000
 const POLL_INTERVAL_MS = 500
 const POLL_TIMEOUT_MS = 40_000
 
+const AGY_AUTH_BLOCKER = "agy credentials required in the isolated harness profile"
+
+function isAgyAuthBlocked(errors, output) {
+  return /Authentication required|not signed in|sign in/i.test(String(errors ?? "") + "\n" + String(output ?? ""))
+}
+
 let temporary = null
 let serverProc = null
 let serverProcLog = null
@@ -165,6 +171,9 @@ async function runTurn(sessionID, prompt, timeoutMs = RUN_TIMEOUT_MS) {
     const trimmed = line.trim()
     if (!trimmed) continue
     try { events.push(JSON.parse(trimmed)) } catch { /* non-JSON lines are ignored */ }
+  }
+  if (result.code !== 0 && isAgyAuthBlocked(result.errors, result.output)) {
+    throw new Error(AGY_AUTH_BLOCKER)
   }
   return { code: result.code, output: result.output, errors: result.errors, events }
 }
@@ -324,6 +333,9 @@ async function scenarioSessionContinuity() {
     if (ids[0] !== ids[1]) return recordFinding(name, "FAIL", `two agy sessions created for one OpenCode session (${ids[0]} vs ${ids[1]})`)
     return recordFinding(name, "PASS", `same agy session ${ids[0]} reused for both primary turns`)
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -350,6 +362,9 @@ async function scenarioTitleAux() {
     if (ids[0] !== ids[1]) return recordFinding(name, "FAIL", `the title/generate request disturbed the primary conversation (${ids[0]} vs ${ids[1]})`)
     return recordFinding(name, "PASS", `primary conversation kept agy session ${ids[0]} across the title/generate request`)
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -373,6 +388,9 @@ async function scenarioDeleteRecord() {
     recordedAgySessionID = fresh
     return recordFinding(name, "PASS", `persisted record removed; post-delete turn established a fresh agy session ${fresh}`)
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -396,6 +414,9 @@ async function scenarioRestartLoad() {
     }
     return recordFinding(name, "PASS", `session/load restored agy session ${ids[0]} for ${sessionID} after restart`)
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -417,6 +438,9 @@ async function scenarioPermissionAllow() {
     }
     return recordFinding(name, "PASS", "allowed bash ran: exactly one narration line, no failure word, and its command output reached the transcript")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -439,6 +463,9 @@ async function scenarioNarrationSummary() {
     }
     return recordFinding(name, "PASS", "summary mode emits one narration line whose label is at most 60 characters, and the command output reached the transcript")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -457,6 +484,9 @@ async function scenarioNarrationOff() {
     }
     return recordFinding(name, "PASS", "off mode emits no narration line while the command output still reached the transcript")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -478,6 +508,9 @@ async function scenarioNarrationFull() {
     }
     return recordFinding(name, "PASS", "full mode keeps one narration line per status change, the lines carry a status word, and the command output reached the transcript")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -582,6 +615,9 @@ async function scenarioQuestionHeadless() {
     }
     return recordFinding(name, "PASS", `headless run ended with a numbered text question, no pending form, and terminated`)
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -635,6 +671,9 @@ async function scenarioCompactionTrigger() {
         `, well above the old ${OLD_COMPACTION_TRIGGER} trigger`,
     )
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -664,6 +703,9 @@ async function scenarioStreamingTiming() {
     }
     return recordFinding(name, "PASS", `assistant message time.firstToken=${firstToken} is ${gap} ms before time.streamed=${streamed}: progressive delivery persisted in the transcript`)
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -695,6 +737,9 @@ async function scenarioThinking() {
     }
     return recordFinding(name, "PASS", `step_finish.tokens.reasoning = ${maxReasoning}; follow-up turn not inflated by a replayed reasoning block${replayNote}`)
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -720,6 +765,9 @@ async function checkPerProfileHomeIsolation() {
     rmSync(homeB, { recursive: true, force: true })
     return recordFinding(name, "PASS", "per-profile isolated HOME directories can be prepared for named profiles without touching real HOME credentials")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -734,6 +782,9 @@ async function checkAuxiliarySessionPersistence() {
   try {
     return recordFinding(name, "NOT PERFORMED", "auxiliary session isolation requires a live OpenCode server with the plugin loaded and a logged-in agy account; this environment cannot run a two-process serve/client harness")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -748,6 +799,9 @@ async function checkCompactionEnvAlignment() {
   try {
     return recordFinding(name, "NOT PERFORMED", "compaction alignment requires a live OpenCode server exercising per-profile compaction env; cannot be verified without running the real entrypoint against an agy turn")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -762,6 +816,9 @@ async function checkToolDisplayModeReporting() {
   try {
     return recordFinding(name, "NOT PERFORMED", "tool display mode reporting requires the live host capability probe; no host process is available in this harness")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }
@@ -834,6 +891,9 @@ async function scenarioMcp(include) {
     }
     return recordFinding(name, "PASS", "echo-mcp excluded from the mirrored set and not reachable through call_mcp_tool")
   } catch (error) {
+    if (error.message === AGY_AUTH_BLOCKER) {
+      return recordFinding(name, "NOT PERFORMED", AGY_AUTH_BLOCKER)
+    }
     return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
   }
 }

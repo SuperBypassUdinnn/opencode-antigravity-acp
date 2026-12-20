@@ -16,9 +16,8 @@ export {
   type AntigravityConfig,
   DEFAULT_CONFIG,
   SETTINGS,
-  type SettingDefinition,
-  type SettingKey,
   settingDefinition,
+  type SettingKey,
 } from "./registry";
 
 /**

@@ -10,7 +10,7 @@ import {
   type ModelThinkingLevel,
   type OpencodeModelDefinition,
 } from "./models"
-export interface AvailableModel {
+interface AvailableModel {
   maxTokens?: number
   maxOutputTokens?: number
   disabled?: boolean
@@ -21,15 +21,7 @@ export interface AvailableModel {
 }
 import { z } from "zod"
 
-export const ModelCatalogCacheSchema = z.object({
-  version: z.literal(4),
-  identity: z.string(), updatedAt: z.number(),
-  accounts: z.record(z.string(), z.array(z.string())),
-  models: z.record(z.string(), z.object({
-    displayName: z.string().optional(), maxTokens: z.number().positive().optional(), maxOutputTokens: z.number().positive().optional(),
-    supportsImages: z.boolean().optional(), supportsThinking: z.boolean().optional(), disabled: z.boolean().optional(), selectable: z.boolean().optional(),
-  })),
-})
+
 
 // Used before login or when discovery is unavailable. Once connected, Google's
 // catalog replaces this list, including model IDs, names and token limits.
@@ -46,16 +38,7 @@ const fallbackModels: Record<string, OpencodeModelDefinition> = Object.fromEntri
  * free account never receives them. Derived dynamically from models.ts. */
 const PRE_DISCOVERY_GATED_MODEL_BASES: ReadonlySet<string> = PRO_TIER_MODEL_BASES
 
-/**
- * Strips a leading `antigravity-` prefix (case-insensitive), a trailing
- * `-(minimal|low|medium|high|xhigh)` tier suffix, and an optional `-thinking`
- * decoration, lowercases, then checks membership in
- * `PRE_DISCOVERY_GATED_MODEL_BASES`. This gate only applies before the
- * per-account discovery catalog is loaded.
- */
-export function isPreDiscoveryGatedModel(catalogKey: string): boolean {
-  return isProTierModelId(catalogKey, PRE_DISCOVERY_GATED_MODEL_BASES)
-}
+
 
 function definition(model: OpencodeModelDefinition) {
   return {
@@ -82,10 +65,7 @@ function definition(model: OpencodeModelDefinition) {
   }
 }
 
-export const OPENCODE_V2_MODEL_DEFINITIONS = Object.fromEntries(
-  Object.entries(fallbackModels).map(([id, model]) => [id, definition(model)]),
-)
-export type V2ModelDefinitions = typeof OPENCODE_V2_MODEL_DEFINITIONS
+
 
 export const TIER_ORDER = ["minimal", "low", "medium", "high", "xhigh"] as const
 export type CatalogTier = (typeof TIER_ORDER)[number]
@@ -144,20 +124,7 @@ function collapsibleFamilies(
     .map(([base, found]) => [base, TIER_ORDER.filter(tier => found.has(tier))]))
 }
 
-/** Maps every published catalog ID to the model ID this plugin exposes for it. */
-export function modelKeyMap(
-  models: Record<string, AvailableModel>,
-  retiredBases: ReadonlySet<string> = RETIRED_MODEL_IDS,
-): Map<string, string> {
-  const families = collapsibleFamilies(models, retiredBases)
-  const keys = new Map<string, string>()
-  for (const [id, model] of Object.entries(models)) {
-    if (!isChatModel(id, model, retiredBases)) continue
-    const parsed = tierOf(id)
-    keys.set(id, `antigravity-${parsed && families.has(parsed.base) ? parsed.base : id}`)
-  }
-  return keys
-}
+
 
 function limitsOf(model: AvailableModel | undefined, known: OpencodeModelDefinition | undefined) {
   return {
@@ -170,43 +137,4 @@ function modalitiesOf(model: AvailableModel | undefined): ModelModalities {
   return { input: model?.supportsImages === false ? ["text"] : ["text", "image", "pdf"], output: ["text"] }
 }
 
-export function buildAccountModelDefinitions(
-  models: Record<string, AvailableModel>,
-  options: { retiredBases?: ReadonlySet<string> } = {},
-): V2ModelDefinitions {
-  const retiredBases = options.retiredBases ?? RETIRED_MODEL_IDS
-  const definitions: V2ModelDefinitions = {}
-  const families = collapsibleFamilies(models, retiredBases)
-  const collapsed = new Set([...families].flatMap(([base, tiers]) => tiers.map(tier => `${base}-${tier}`)))
 
-  for (const [id, model] of Object.entries(models)) {
-    if (!isChatModel(id, model, retiredBases) || collapsed.has(id)) continue
-    const key = `antigravity-${id}`
-    const known = OPENCODE_MODEL_DEFINITIONS[key]
-    definitions[key] = definition({
-      name: `${model.displayName ?? id} (Antigravity)`,
-      limit: limitsOf(model, known),
-      modalities: modalitiesOf(model),
-      variants: known?.variants,
-    })
-  }
-
-  for (const [base, tiers] of families) {
-    const tierModels = tiers.map(tier => models[`${base}-${tier}`])
-    const representative = tierModels[tiers.indexOf("high")] ?? tierModels[0]
-    if (!representative) continue
-    const key = `antigravity-${base}`
-    const known = OPENCODE_MODEL_DEFINITIONS[key]
-    const name = representative.displayName?.replace(TIER_LABEL, "")
-      || known?.name.replace(/\s*\(Antigravity\)$/i, "")
-      || base
-    definitions[key] = definition({
-      name: `${name} (Antigravity)`,
-      limit: limitsOf(representative, known),
-      modalities: modalitiesOf(representative),
-      variants: Object.fromEntries(tiers.map((tier): [string, { thinkingLevel: ModelThinkingLevel }] => [tier, { thinkingLevel: tier }])),
-    })
-  }
-
-  return definitions
-}

@@ -40,10 +40,8 @@ export const OPENCODE_COMPACTION_RATIO = 0.85
 /** S3 proved AGY_CLI_AUTO_COMPACT_OVERRIDE changes the real agy compaction point. */
 export const OVERRIDE_CHANGES_THRESHOLD = true
 
-/** The default override text applied when the user configures no override. */
-export const DEFAULT_COMPACTION_OVERRIDE = "85%"
-
 /**
+
  * The result of deriving a compaction plan for one model.
  */
 export interface CompactionPlan {

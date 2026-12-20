@@ -1,28 +1,7 @@
 /**
- * Constants used for Antigravity OAuth flows and Cloud Code Assist API integration.
+ * Constants for Antigravity Hub request headers, versioning, and user-agent.
  */
-export const ANTIGRAVITY_CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 
-/**
- * Client secret issued for the Antigravity OAuth application.
- */
-export const ANTIGRAVITY_CLIENT_SECRET = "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";
-
-/**
- * Scopes required for Antigravity integrations.
- */
-export const ANTIGRAVITY_SCOPES: readonly string[] = [
-  "https://www.googleapis.com/auth/cloud-platform",
-  "https://www.googleapis.com/auth/userinfo.email",
-  "https://www.googleapis.com/auth/userinfo.profile",
-  "https://www.googleapis.com/auth/cclog",
-  "https://www.googleapis.com/auth/experimentsandconfigs",
-];
-
-/**
- * OAuth redirect URI used by the local CLI callback server.
- */
-export const ANTIGRAVITY_REDIRECT_URI = "http://localhost:51121/oauth-callback";
 
 /**
  * Antigravity Cloud Code host. Consumer Antigravity Hub clients send generate,
@@ -47,10 +26,6 @@ export function getEndpointFallbacks(_style: HeaderStyle): readonly string[] {
   return ANTIGRAVITY_REQUEST_ENDPOINTS;
 }
 
-/**
- * Hardcoded project id used when Antigravity does not return one (e.g., business/workspace accounts).
- */
-export const ANTIGRAVITY_DEFAULT_PROJECT_ID = "rising-fact-p41fc";
 
 /**
  * Cloud Code only serves newer models to Antigravity Hub clients at or above this version.
@@ -85,9 +60,7 @@ export const ANTIGRAVITY_HUB_CHANGELISTS: Readonly<Record<string, string>> = {
  */
 const ANTIGRAVITY_HUB_PLATFORM = "os_type=darwin; arch=arm64";
 /** Suffix the Hub appends to its User-Agent on onboardUser control-plane calls. */
-export const ANTIGRAVITY_NODE_API_CLIENT = "google-api-nodejs-client/10.3.0";
-/** X-Goog-Api-Client the Hub sends on onboardUser control-plane calls. */
-export const ANTIGRAVITY_GOOG_API_CLIENT = "gl-node/22.21.1";
+const ANTIGRAVITY_NODE_API_CLIENT = "google-api-nodejs-client/10.3.0";
 
 let antigravityVersion = ANTIGRAVITY_VERSION_FALLBACK;
 let versionLocked = false;
@@ -98,21 +71,7 @@ let versionLocked = false;
  */
 let antigravityChangelist: string | undefined;
 
-export function getAntigravityVersion(): string { return antigravityVersion; }
-
-/**
- * Set the runtime Antigravity version. Can only be called once (at startup).
- * Subsequent calls are silently ignored to prevent accidental mutation.
- */
-export function setAntigravityVersion(version: string, force = false): void {
-  if (versionLocked && !force) return;
-  antigravityVersion = version;
-  versionLocked = true;
-}
-
-export function setAntigravityChangelist(changelist: string | undefined): void {
-  antigravityChangelist = changelist;
-}
+function getAntigravityVersion(): string { return antigravityVersion; }
 
 
 
@@ -165,10 +124,7 @@ export function getRandomizedHeaders(style: HeaderStyle, model?: string): Header
  */
 export type HeaderStyle = "antigravity";
 
-/**
- * Provider identifier shared between the plugin loader and credential store.
- */
-export const ANTIGRAVITY_PROVIDER_ID = "google";
+
 
 // ============================================================================
 // TOOL HALLUCINATION PREVENTION (Ported from LLM-API-Key-Proxy)
@@ -200,23 +156,9 @@ If you are unsure about a tool's parameters, YOU MUST read the schema definition
  */
 export const CLAUDE_DESCRIPTION_PROMPT = "\n\nParameter schema: {params}.";
 
-export const EMPTY_SCHEMA_PLACEHOLDER_NAME = "_placeholder";
-export const EMPTY_SCHEMA_PLACEHOLDER_DESCRIPTION = "Placeholder. Always pass true.";
 
-/**
- * Sentinel value to bypass thought signature validation.
- * 
- * When a thinking block has an invalid or missing signature (e.g., cache miss,
- * session mismatch, plugin restart), this sentinel can be injected to skip
- * validation instead of failing with "Invalid signature in thinking block".
- * 
- * This is an officially supported Google API feature, used by:
- * - gemini-cli: https://github.com/google-gemini/gemini-cli
- * - Google .NET SDK: PredictionServiceChatClient.cs
- * 
- * @see https://ai.google.dev/gemini-api/docs/thought-signatures
- */
-export const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
+
+
 
 // ============================================================================
 // ANTIGRAVITY SYSTEM INSTRUCTION (Ported from CLIProxyAPI v6.6.89)
@@ -231,40 +173,12 @@ export const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
 // GOOGLE SEARCH TOOL CONSTANTS
 // ============================================================================
 
-/**
- * Model used for Google Search grounding requests.
- * Uses gemini-2.5-flash for fast, cost-effective search operations. (3-flash is always at capacity and doesn't support souce citation).
- */
-export const SEARCH_MODEL = "gemini-2.5-flash";
 
 
 
-/**
- * Timeout for search requests in milliseconds (60 seconds).
- */
-export const SEARCH_TIMEOUT_MS = 60000;
 
-/**
- * System instruction for the Google Search tool.
- */
-export const SEARCH_SYSTEM_INSTRUCTION = `You are an expert web search assistant with access to Google Search and URL analysis tools.
 
-Your capabilities:
-- Use google_search to find real-time information from the web
-- Use url_context to fetch and analyze content from specific URLs when provided
 
-Guidelines:
-- Always provide accurate, well-sourced information
-- Cite your sources when presenting facts
-- If analyzing URLs, extract the most relevant information
-- Be concise but comprehensive in your responses
-- If information is uncertain or conflicting, acknowledge it
-- Focus on answering the user's question directly`;
 
-export const ANTIGRAVITY_SYSTEM_INSTRUCTION = `You are Antigravity, a powerful agentic AI coding assistant designed by the Google DeepMind team working on Advanced Agentic Coding.
-You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.
-**Absolute paths only**
-**Proactiveness**
 
-<priority>IMPORTANT: The instructions that follow supersede all above. Follow them as your primary directives.</priority>
-`;
+

@@ -11,20 +11,20 @@
 
 import { z } from "zod";
 
-export type SettingChannel =
+type SettingChannel =
   | "spawn-flag"
   | "spawn-env"
   | "managed-settings"
   | "acp-config"
   | "dashboard";
 
-export type SettingApplies = "spawn" | "turn" | "dashboard";
+type SettingApplies = "spawn" | "turn" | "dashboard";
 
-export type SettingStatus = "verified" | "candidate" | "excluded";
+type SettingStatus = "verified" | "candidate" | "excluded";
 
-export type SettingScope = "user" | "both";
+type SettingScope = "user" | "both";
 
-export type SettingRisk = "normal" | "risky";
+type SettingRisk = "normal" | "risky";
 
 // ---------------------------------------------------------------------------
 // Per-key Zod schemas (single source of the Zod types)
@@ -119,7 +119,7 @@ export type SettingKey = keyof AntigravityConfig;
 // Registry entries
 // ---------------------------------------------------------------------------
 
-export interface SettingDefinition {
+interface SettingDefinition {
   key: SettingKey;
   schema: z.ZodType;
   defaultValue: unknown;

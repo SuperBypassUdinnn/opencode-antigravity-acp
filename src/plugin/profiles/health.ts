@@ -19,7 +19,7 @@ import type { ProfileRuntimeManager } from "./runtime-manager"
 import type { SessionProfileStore } from "./store"
 import { sessionKeyId } from "../acp/ports"
 
-export type BenchKind = "tos_disabled" | "verification_required" | "license_required"
+type BenchKind = "tos_disabled" | "verification_required" | "license_required"
 
 export interface BenchRecord {
   kind: BenchKind
@@ -128,7 +128,7 @@ export interface ProfileHealthService {
   retryAfterReview(profileID: string): Promise<void>
 }
 
-export interface ProfileHealthServiceDeps {
+interface ProfileHealthServiceDeps {
   store: ProfileHealthStore
   manager: ProfileRuntimeManager
   sessionBindings: SessionProfileStore

@@ -29,7 +29,7 @@ export interface SoftFailurePattern {
 export const SOFT_FAILURE_REGISTRY_VERSION = 1
 
 /** Registered soft-failure patterns, tested in order. */
-export const SOFT_FAILURE_PATTERNS: readonly SoftFailurePattern[] = [
+const SOFT_FAILURE_PATTERNS: readonly SoftFailurePattern[] = [
   {
     id: "max-message-tokens-zero",
     version: SOFT_FAILURE_REGISTRY_VERSION,
