@@ -3,83 +3,83 @@
   "type": "object",
   "properties": {
     "$schema": {
-      "type": "string"
-    },
-    "quiet_mode": {
-      "default": false,
-      "type": "boolean",
-      "description": "Suppress most toast notifications (rate limit, account switching). Recovery toasts always shown."
-    },
-    "rotate_on_risk_signal": {
-      "default": false,
-      "type": "boolean",
-      "description": "When true, restores the legacy behavior of rotating to other accounts after a Terms of Service or account-verification 403. Default false stops the turn immediately and surfaces the rejection to the caller."
-    },
-    "sanitize_payload_scope": {
-      "default": "all",
       "type": "string",
-      "enum": [
-        "system",
-        "all"
-      ],
-      "description": "Scope of competing-client fingerprint sanitization. 'system' sanitizes the system instruction only (the function-level default); 'all' also sanitizes tool descriptions and contents text, never tool names or thinking parts. Schema default is 'all'."
+      "description": "JSON Schema reference for IDE support."
     },
-    "compact_system_prompt": {
-      "default": false,
-      "type": "boolean",
-      "description": "Rebuild the upstream system prompt as the preserved Antigravity identity plus a truncated instruction block, so a large manual is not re-sent on every request while the Antigravity identity stays intact. Opt-in because it changes what the model reads."
-    },
-    "compact_system_prompt_chars": {
-      "default": 8000,
+    "config_version": {
+      "default": 2,
       "type": "number",
-      "minimum": 1000,
-      "maximum": 100000,
-      "description": "Maximum characters of the truncated instruction block when compact_system_prompt is enabled, cut at the last newline with an explicit truncation marker (1000-100000, default 8000)."
+      "const": 2,
+      "description": "Config file format version. Literal 2; absence marks legacy input, not an error by itself. Written by explicit save or migration only; not editable as a dashboard setting."
     },
-    "native_envelope": {
-      "default": false,
-      "type": "boolean",
-      "description": "Experimental: aligns requestId/sessionId/tool shape with the native Antigravity client (negative int64 sessionId, agent/<id>/<ts>/<trajectory>/<step> requestId, one functionDeclaration per tool object). Opt-in because it changes the wire envelope. Default false."
+    "profiles": {
+      "default": {},
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "home": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "home"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Named profile map of profile id to { home: string }. Profile ids match ^[a-z0-9][a-z0-9_-]{0,31}$; default is reserved. User-config only."
     },
-    "toast_scope": {
-      "default": "root_only",
+    "default_profile": {
+      "default": "default",
+      "type": "string",
+      "description": "Profile id used for new or unmapped sessions. Must be default or an existing named profile id. User-config only."
+    },
+    "max_profiles": {
+      "default": 5,
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "description": "Upper bound on named profiles. Integer from 1 to 10; counts named profiles only, excluding the built-in default. User-config only."
+    },
+    "acp_aux_requests": {
+      "default": "agy",
       "type": "string",
       "enum": [
-        "root_only",
-        "all"
+        "agy",
+        "skip"
       ],
-      "description": "Controls which sessions show toast notifications. 'root_only' (default) shows in root session only, 'all' shows in all sessions."
+      "description": "How auxiliary OpenCode requests (title, compaction, generate) are handled: agy routes them through isolated agy ACP sessions; skip fails them locally without spawning agy."
     },
-    "debug": {
-      "default": false,
-      "type": "boolean",
-      "description": "Enable debug logging to file."
-    },
-    "debug_tui": {
-      "default": false,
-      "type": "boolean"
-    },
-    "log_dir": {
+    "acp_auto_compact_override": {
+      "default": "85%",
       "type": "string",
-      "description": "Custom directory for debug logs."
+      "description": "Compaction threshold sent to agy as AGY_CLI_AUTO_COMPACT_OVERRIDE. Integer percentage 50% through 95%, or absolute integer tokens (optional K or M suffix) of at least 128K (131072). Out-of-window values fall back to 85% at model selection."
     },
     "agy_path": {
       "default": "agy",
-      "type": "string"
+      "type": "string",
+      "description": "Executable name or path of the agy binary used for all agy subprocesses."
     },
     "acp_min_version": {
       "default": "1.5.22",
-      "type": "string"
+      "type": "string",
+      "description": "Minimum agy protocol version accepted by the presence probe; models are hidden when agy reports an older version."
     },
     "acp_sandbox": {
       "default": false,
-      "type": "boolean"
+      "type": "boolean",
+      "description": "Run the ACP transport in sandbox mode (no real model calls)."
     },
     "acp_idle_ms": {
       "default": 600000,
       "type": "integer",
       "minimum": 1,
-      "maximum": 9007199254740991
+      "maximum": 9007199254740991,
+      "description": "Idle timeout in milliseconds before the ACP transport session is closed. Positive integer."
     },
     "acp_permission_fallback": {
       "default": "deny",
@@ -87,11 +87,13 @@
       "enum": [
         "deny",
         "allow"
-      ]
+      ],
+      "description": "Default permission decision when the ACP transport cannot determine the user's intent: deny blocks, allow proceeds. Risky when allow."
     },
     "acp_auto_approve": {
       "default": false,
-      "type": "boolean"
+      "type": "boolean",
+      "description": "Opt-in tool execution for the ACP transport: agy is spawned with --dangerously-skip-permissions. Risky when true."
     },
     "acp_mcp_scope": {
       "default": "managed",
@@ -101,31 +103,36 @@
         "isolated",
         "inherit",
         "custom"
-      ]
+      ],
+      "description": "Scope of the agy child's Gemini root: managed (persistent shared directory), isolated (temporary per connection), inherit (the user's own root), or custom (acp_gemini_dir)."
     },
     "acp_gemini_dir": {
       "default": "",
-      "type": "string"
+      "type": "string",
+      "description": "Gemini/agy settings directory used when acp_mcp_scope is custom, passed to agy acp --gemini-dir unchanged. Never credential isolation."
     },
     "acp_mcp_include": {
       "default": [],
       "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "description": "MCP server names included when mirroring OpenCode MCP servers into agy sessions. An empty list includes every enabled server."
     },
     "acp_mcp_exclude": {
       "default": [],
       "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "description": "MCP server names excluded from the mirrored catalog. Exclude always wins over include."
     },
     "acp_max_concurrent_children": {
       "default": 4,
       "type": "integer",
       "minimum": 1,
-      "maximum": 9007199254740991
+      "maximum": 9007199254740991,
+      "description": "Maximum concurrent agy acp child processes across all host locations. Requests beyond the cap wait FIFO; they are never failed fast."
     },
     "acp_thought_level": {
       "type": "string",
@@ -134,7 +141,8 @@
         "medium",
         "high",
         "xhigh"
-      ]
+      ],
+      "description": "Reasoning effort applied to an agy ACP session when the request carries no variant tier: low, medium, high, or xhigh. Unset leaves agy's default."
     },
     "acp_tool_narration": {
       "default": "summary",
@@ -143,336 +151,13 @@
         "summary",
         "full",
         "off"
-      ]
-    },
-    "keep_thinking": {
-      "default": false,
-      "type": "boolean",
-      "description": "Preserve thinking blocks for Claude models using signature caching. May cause signature errors."
-    },
-    "thinking_warmup": {
-      "default": false,
-      "type": "boolean",
-      "description": "Send the separate Claude thinking warmup request; default false obtains the signature from the first real request instead of spending an extra request on a dummy warmup call."
-    },
-    "session_recovery": {
-      "default": true,
-      "type": "boolean",
-      "description": "Enable automatic session recovery from tool_result_missing errors."
-    },
-    "auto_resume": {
-      "default": false,
-      "type": "boolean",
-      "description": "Automatically send resume prompt after successful recovery."
-    },
-    "resume_text": {
-      "default": "continue",
-      "type": "string",
-      "description": "Custom text to send when auto-resuming after recovery."
-    },
-    "signature_cache": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "default": true,
-          "type": "boolean",
-          "description": "Enable disk caching of thinking block signatures."
-        },
-        "memory_ttl_seconds": {
-          "default": 3600,
-          "type": "number",
-          "minimum": 60,
-          "maximum": 86400,
-          "description": "In-memory TTL in seconds."
-        },
-        "disk_ttl_seconds": {
-          "default": 172800,
-          "type": "number",
-          "minimum": 3600,
-          "maximum": 604800,
-          "description": "Disk TTL in seconds."
-        },
-        "write_interval_seconds": {
-          "default": 60,
-          "type": "number",
-          "minimum": 10,
-          "maximum": 600,
-          "description": "Background write interval in seconds."
-        }
-      },
-      "required": [
-        "enabled",
-        "memory_ttl_seconds",
-        "disk_ttl_seconds",
-        "write_interval_seconds"
       ],
-      "additionalProperties": false,
-      "description": "Signature cache configuration for persisting thinking block signatures. Only used when keep_thinking is enabled."
+      "description": "How agy tool calls are narrated into the transcript: summary (one line per call), full (per status change), or off. Fallback while native tool parts are unavailable."
     },
-    "empty_response_max_attempts": {
-      "default": 4,
-      "type": "number",
-      "minimum": 1,
-      "maximum": 10,
-      "description": "Maximum retry attempts when Antigravity returns an empty response (no candidates)."
-    },
-    "empty_response_retry_delay_ms": {
-      "default": 2000,
-      "type": "number",
-      "minimum": 500,
-      "maximum": 10000,
-      "description": "Delay in milliseconds between empty response retries."
-    },
-    "tool_id_recovery": {
-      "default": true,
-      "type": "boolean",
-      "description": "Enable tool ID orphan recovery. Matches mismatched tool responses by function name or creates placeholders."
-    },
-    "claude_tool_hardening": {
-      "default": true,
-      "type": "boolean",
-      "description": "Enable tool hallucination prevention for Claude models. Injects parameter signatures and strict usage rules."
-    },
-    "claude_prompt_auto_caching": {
+    "debug": {
       "default": false,
       "type": "boolean",
-      "description": "Enable Claude prompt auto-caching by adding top-level cache_control when absent."
-    },
-    "proactive_token_refresh": {
-      "default": true,
-      "type": "boolean",
-      "description": "Enable proactive background token refresh before expiry, ensuring requests never block."
-    },
-    "proactive_refresh_buffer_seconds": {
-      "default": 1800,
-      "type": "number",
-      "minimum": 60,
-      "maximum": 7200,
-      "description": "Seconds before token expiry to trigger proactive refresh."
-    },
-    "proactive_refresh_check_interval_seconds": {
-      "default": 300,
-      "type": "number",
-      "minimum": 30,
-      "maximum": 1800,
-      "description": "Interval between proactive refresh checks in seconds."
-    },
-    "max_rate_limit_wait_seconds": {
-      "default": 300,
-      "type": "number",
-      "minimum": 0,
-      "maximum": 3600
-    },
-    "account_selection_strategy": {
-      "default": "hybrid",
-      "type": "string",
-      "enum": [
-        "sticky",
-        "round-robin",
-        "hybrid"
-      ]
-    },
-    "pid_offset_enabled": {
-      "default": false,
-      "type": "boolean"
-    },
-    "free_account_first": {
-      "default": true,
-      "type": "boolean",
-      "description": "Spend one request on a free account whose weekly quota window has not started yet, so its weekly countdown begins, then fall back to normal ranking. Each free account is warmed once per process."
-    },
-    "free_tier_first": {
-      "default": false,
-      "type": "boolean",
-      "description": "For free-tier model requests (the hydrogen family), drain the pool's free accounts first on every rotation round; a pro account is only selected when no free account passes the standard availability filters (rate limits, soft quota, cooldown, license bench). Default false keeps free accounts out of the first-pick rotation so free weekly quota is conserved."
-    },
-    "switch_on_first_rate_limit": {
-      "default": false,
-      "type": "boolean",
-      "description": "Switch to another account immediately on the first rate limit (after a 1s delay). When false (default), a first 429 retries the same account before rotating, which avoids burning the pool on transient capacity signals."
-    },
-    "scheduling_mode": {
-      "default": "cache_first",
-      "type": "string",
-      "enum": [
-        "cache_first",
-        "balance",
-        "performance_first"
-      ],
-      "description": "Rate limit scheduling strategy. 'cache_first' (default) waits for cooldowns, 'balance' distributes across accounts, 'performance_first' picks fastest available."
-    },
-    "max_cache_first_wait_seconds": {
-      "default": 60,
-      "type": "number",
-      "minimum": 5,
-      "maximum": 300,
-      "description": "Maximum seconds to wait for a rate-limited account in cache_first mode before switching."
-    },
-    "failure_ttl_seconds": {
-      "default": 3600,
-      "type": "number",
-      "minimum": 60,
-      "maximum": 7200,
-      "description": "Time in seconds before a failed account is eligible for retry."
-    },
-    "default_retry_after_seconds": {
-      "default": 60,
-      "type": "number",
-      "minimum": 1,
-      "maximum": 300
-    },
-    "max_backoff_seconds": {
-      "default": 60,
-      "type": "number",
-      "minimum": 5,
-      "maximum": 300
-    },
-    "request_jitter_max_ms": {
-      "default": 750,
-      "type": "number",
-      "minimum": 0,
-      "maximum": 5000,
-      "description": "Maximum random jitter in milliseconds added to outgoing requests to avoid thundering herd. Default 750ms."
-    },
-    "soft_quota_threshold_percent": {
-      "default": 90,
-      "type": "number",
-      "minimum": 1,
-      "maximum": 100,
-      "description": "Percentage of quota usage that triggers soft quota warnings and preemptive account switching."
-    },
-    "weekly_soft_quota_threshold_percent": {
-      "default": 99,
-      "type": "number",
-      "minimum": 1,
-      "maximum": 100,
-      "description": "Percentage of weekly quota usage that triggers preemptive account switching on two-tier accounts (takes priority over 5-hour quota). Set to 100 to disable."
-    },
-    "quota_refresh_interval_minutes": {
-      "default": 15,
-      "type": "number",
-      "minimum": 0,
-      "maximum": 60,
-      "description": "Interval in minutes between quota usage checks. Set to 0 to disable periodic checks."
-    },
-    "quota_sweep_jitter_ms": {
-      "default": 250,
-      "type": "number",
-      "minimum": 0,
-      "maximum": 10000
-    },
-    "max_requests_per_account_per_hour": {
-      "default": 30,
-      "type": "number",
-      "minimum": 0,
-      "maximum": 10000,
-      "description": "Soft per-account cap on successful requests per rolling hour; 0 disables the cap. Default 30."
-    },
-    "soft_quota_cache_ttl_minutes": {
-      "default": "auto",
-      "anyOf": [
-        {
-          "type": "string",
-          "const": "auto"
-        },
-        {
-          "type": "number",
-          "minimum": 1,
-          "maximum": 120
-        }
-      ],
-      "description": "TTL for cached soft quota data. 'auto' (default) calculates from refresh interval, or set a fixed number of minutes."
-    },
-    "health_score": {
-      "type": "object",
-      "properties": {
-        "initial": {
-          "default": 70,
-          "type": "number",
-          "minimum": 0,
-          "maximum": 100
-        },
-        "success_reward": {
-          "default": 1,
-          "type": "number",
-          "minimum": 0,
-          "maximum": 10
-        },
-        "rate_limit_penalty": {
-          "default": -10,
-          "type": "number",
-          "minimum": -50,
-          "maximum": 0
-        },
-        "failure_penalty": {
-          "default": -20,
-          "type": "number",
-          "minimum": -100,
-          "maximum": 0
-        },
-        "recovery_rate_per_hour": {
-          "default": 2,
-          "type": "number",
-          "minimum": 0,
-          "maximum": 20
-        },
-        "min_usable": {
-          "default": 50,
-          "type": "number",
-          "minimum": 0,
-          "maximum": 100
-        },
-        "max_score": {
-          "default": 100,
-          "type": "number",
-          "minimum": 50,
-          "maximum": 100
-        }
-      },
-      "required": [
-        "initial",
-        "success_reward",
-        "rate_limit_penalty",
-        "failure_penalty",
-        "recovery_rate_per_hour",
-        "min_usable",
-        "max_score"
-      ],
-      "additionalProperties": false
-    },
-    "token_bucket": {
-      "type": "object",
-      "properties": {
-        "max_tokens": {
-          "default": 50,
-          "type": "number",
-          "minimum": 1,
-          "maximum": 1000
-        },
-        "regeneration_rate_per_minute": {
-          "default": 6,
-          "type": "number",
-          "minimum": 0.1,
-          "maximum": 60
-        },
-        "initial_tokens": {
-          "default": 50,
-          "type": "number",
-          "minimum": 1,
-          "maximum": 1000
-        }
-      },
-      "required": [
-        "max_tokens",
-        "regeneration_rate_per_minute",
-        "initial_tokens"
-      ],
-      "additionalProperties": false
-    },
-    "auto_update": {
-      "default": true,
-      "type": "boolean",
-      "description": "Enable automatic plugin updates."
+      "description": "Enable debug logging to plugin-owned state. No secrets are logged."
     }
   },
   "additionalProperties": false

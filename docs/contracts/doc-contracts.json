@@ -11,6 +11,7 @@
       ],
       "docPaths": [
         "docs/ARCHITECTURE.md",
+        "docs/SETTINGS.md",
         "README.md"
       ],
       "prohibitedStaleReferences": []

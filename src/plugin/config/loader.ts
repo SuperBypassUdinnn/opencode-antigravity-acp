@@ -89,7 +89,7 @@ function loadConfigFile(path: string): Partial<AntigravityConfig> | null {
 }
 
 /**
- * Deep merge two config objects, with override taking precedence.
+ * Merge two config objects, with override taking precedence per key.
  */
 function mergeConfigs(
   base: AntigravityConfig,
@@ -98,13 +98,6 @@ function mergeConfigs(
   return {
     ...base,
     ...override,
-    // Deep merge signature_cache if both exist
-    signature_cache: override.signature_cache
-      ? {
-          ...base.signature_cache,
-          ...override.signature_cache,
-        }
-      : base.signature_cache,
   };
 }
 
@@ -151,14 +144,4 @@ export function configExists(path: string): boolean {
  */
 export function getDefaultLogsDir(): string {
   return join(getConfigDir(), "antigravity-logs");
-}
-
-let runtimeConfig: AntigravityConfig | null = null;
-
-export function initRuntimeConfig(config: AntigravityConfig): void {
-  runtimeConfig = config;
-}
-
-export function getKeepThinking(): boolean {
-  return runtimeConfig?.keep_thinking ?? false;
 }

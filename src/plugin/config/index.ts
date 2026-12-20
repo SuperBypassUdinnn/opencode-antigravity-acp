@@ -6,18 +6,20 @@
  * import { loadConfig, type AntigravityConfig } from "./config";
  * 
  * const config = loadConfig(directory);
- * if (config.session_recovery) {
- *   // Enable session recovery
+ * if (config.debug) {
+ *   // Enable debug logging to file
  * }
  * ```
  */
 
 export {
   AntigravityConfigSchema,
-  SignatureCacheConfigSchema,
   DEFAULT_CONFIG,
   type AntigravityConfig,
-  type SignatureCacheConfig,
+  SETTINGS,
+  settingDefinition,
+  type SettingDefinition,
+  type SettingKey,
 } from "./schema";
 
 export {
@@ -26,6 +28,4 @@ export {
   getProjectConfigPath,
   getDefaultLogsDir,
   configExists,
-  initRuntimeConfig,
-  getKeepThinking,
 } from "./loader";
