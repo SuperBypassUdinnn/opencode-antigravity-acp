@@ -79,7 +79,26 @@ validation).
 absent is a no-op; present files are copied to `legacy-backups/`, verified by
 size and SHA-256, and only then unlinked. The account file is never parsed or
 logged, backups are never deleted, and any failure preserves the original with
-a reason. Cleanup is not wired into startup in this release.
+a reason.
+
+`src/plugin/startup.ts` provides `runStartup`: it loads the effective config
+through `loadConfigState`, runs `cleanupLegacyAccounts` once when the config is
+usable (skipping it and returning `usable: false` on invalid JSON), reports
+cleanup failures without throwing, and starts the agy capability probe
+fire-and-forget so startup never blocks or fails on agy; probe errors are
+caught and reported through `onDiagnostic`. `src/v2.ts` wires `runStartup` into
+plugin setup with the resolved `PluginPaths` and exposes the last doctor report
+through `getDoctorReport` for the dashboard service.
+
+`src/plugin/doctor.ts` provides `collectDoctorReport` (read-only collection of
+the agy path, version, reachability and error, ACP capabilities, the active
+profile with its ownership class, benches, config diagnostics, ignored keys and
+provenance, migration backups, legacy artifacts, compaction configured value,
+effective override and bounds plus diagnostic, tool-part mode and narration,
+stale session mappings, and incidents) and `listLegacyArtifacts`. Doctor never
+writes, repairs, or deletes during collection, never reads backup contents, and
+never emits secrets, tokens, emails, or raw identity in
+`JSON.stringify(report)`.
 
 ### Profiles: HOME validation, ownership, and safe dotfiles
 

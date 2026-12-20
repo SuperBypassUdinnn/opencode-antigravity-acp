@@ -25,6 +25,8 @@ import { createLogger } from "./plugin/logger.ts"
 import { loadConfigState } from "./plugin/config/index.ts"
 import { writeUserConfig } from "./plugin/config/writer.ts"
 import { resolvePluginPaths } from "./plugin/paths.ts"
+import { runStartup } from "./plugin/startup.ts"
+import type { DoctorReport } from "./plugin/doctor.ts"
 import { ProfileRequestRouter } from "./plugin/profiles/router.ts"
 import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager.ts"
 import { ProfileService } from "./plugin/profiles/service.ts"
@@ -56,6 +58,14 @@ type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 type AcpAssertInput = Parameters<Plugin.Context["permission"]["assert"]>[0]
 
 let acpCredentialDescribed = false
+
+// The last doctor report captured from startup diagnostics (probe errors).
+// Shared with the Task 13 dashboard service through `getDoctorReport`.
+let doctorReport: DoctorReport | undefined
+
+export function getDoctorReport(): DoctorReport | undefined {
+  return doctorReport
+}
 
 const DISPOSED_MESSAGE = "Antigravity plugin has been disposed"
 
@@ -93,6 +103,27 @@ export const AntigravityV2Plugin = Plugin.define({
     })
     const onDiagnostic = (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) =>
       level === "warn" ? log.warn(message, fields) : log.debug(message, fields)
+
+    // Startup wiring: load config, run legacy account cleanup once when the
+    // config is usable, and start the agy capability probe without awaiting it
+    // so startup can never block or fail on agy. Probe errors are reported
+    // through the shared doctor report.
+    const paths = resolvePluginPaths(process.env)
+    await runStartup({
+      directory: ctx.location.directory,
+      env: process.env,
+      paths,
+      probe: async () => {
+        const presence = await probeAgentPresence({
+          command: acpConfig.agy_path,
+          minVersion: acpConfig.acp_min_version,
+        })
+        return { agyVersion: presence.version, acpOk: presence.available }
+      },
+      onDiagnostic: (report) => {
+        doctorReport = report
+      },
+    })
 
     const acpCachedResult = AcpCatalogCacheSchema.safeParse(await ctx.storage.get(ACP_MODEL_CATALOG_KEY))
     const acpCached = acpCachedResult.success ? acpCachedResult.data?.models : undefined
@@ -223,7 +254,7 @@ export const AntigravityV2Plugin = Plugin.define({
       healthStore,
     })
     const profileService = new ProfileService({
-      paths: resolvePluginPaths(process.env),
+      paths,
       realHome: process.env.HOME ?? homedir(),
       loadState: loadConfigState,
       writeUserConfig,

@@ -7,13 +7,14 @@ import type { DeepMutable } from "@opencode/plugin/promise/types"
 import type { V2Event } from "@opencode/client"
 import { EventEmitter, on } from "node:events"
 
-import { AntigravityV2Plugin } from "./v2.ts"
+import { AntigravityV2Plugin, getDoctorReport } from "./v2.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
 import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"
 import { groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
 import { type AgentPresence, probeAgentPresence, resetAgentPresenceCache } from "./plugin/acp/agent-presence"
 import { acpModelLimits } from "./plugin/acp/model-limits"
 import { loadConfig } from "./plugin/config/index.ts"
+import type { LoadedConfig } from "./plugin/config/index.ts"
 import { XHIGH_TIER_BUDGET } from "./plugin/config/models.ts"
 import { deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "./plugin/compaction/alignment.ts"
 import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "./plugin/acp/model-windows.ts"
@@ -61,6 +62,23 @@ vi.mock("./plugin/config/index.ts", async (importOriginal) => ({
       project: { scope: "project", path: "/tmp/antigravity-v2-test/.opencode/antigravity.json", exists: false },
     },
   }),
+}))
+vi.mock("./plugin/startup.ts", () => ({
+  runStartup: vi.fn(async () => ({
+    loaded: {
+      config: acpConfigMock,
+      usable: true,
+      diagnostics: [],
+      provenance: {},
+      ignoredKeys: [],
+      sources: {
+        user: { scope: "user", path: "/tmp/antigravity-v2-test/user/antigravity.json", exists: false },
+        project: { scope: "project", path: "/tmp/antigravity-v2-test/.opencode/antigravity.json", exists: false },
+      },
+    } as unknown as LoadedConfig,
+    legacyAccounts: { status: "absent" },
+  })),
+  getDoctorReport: vi.fn(() => undefined),
 }))
 vi.mock("./plugin/acp/agent-presence.ts", () => ({
   probeAgentPresence: vi.fn(async () => state.presence),
@@ -315,5 +333,21 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     expect(routerInstance).toBeDefined()
     await adapter.cleanup()
     expect(vi.mocked(routerInstance.dispose)).toHaveBeenCalledOnce()
+  })
+
+  it("wires runStartup into setup exactly once", async () => {
+    const { runStartup } = await import("./plugin/startup.ts")
+    await host()
+    expect(vi.mocked(runStartup)).toHaveBeenCalledTimes(1)
+    const input = vi.mocked(runStartup).mock.calls[0]![0]
+    expect(input.directory).toBe("/tmp/antigravity-v2-test")
+    expect(typeof input.probe).toBe("function")
+    expect(typeof input.onDiagnostic).toBe("function")
+  })
+
+  it("exposes a doctor report getter that is undefined until a diagnostic is reported", async () => {
+    expect(getDoctorReport()).toBeUndefined()
+    await host()
+    expect(getDoctorReport()).toBeUndefined()
   })
 })
