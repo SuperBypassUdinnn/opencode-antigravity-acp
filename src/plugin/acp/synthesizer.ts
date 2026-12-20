@@ -30,6 +30,7 @@ import type { AcpTurnResult, AcpUpdate } from "./types"
 import type { AcpToolNarrationMode } from "./dialect"
 import { formatToolFailure, formatToolNarration, toolFailureStatus } from "./dialect"
 import type { AcpToolCallObservation } from "./ports"
+import type { VerifiedWindow } from "./verified-window"
 
 // Format authority (one `data: ` JSON line per frame, the native
 // generativelanguage SSE shape that @ai-sdk/google parses: candidates at the
@@ -100,6 +101,16 @@ export class SseSynthesizer {
   // Keys whose failure line was already emitted, so a failure is reported
   // once per call even when several failed status updates arrive.
   private reportedFailureKeys = new Set<string>()
+  // Turn attribution state (spec 7.1.1). A usage_update is attributed to the
+  // turn only after the session/prompt frame was written (promptWritten) and
+  // the turn produced output (outputProduced: text, reasoning, tool call, or
+  // plan). setup/resume notifications arriving before are dropped.
+  private promptWritten = false
+  private outputProduced = false
+  // True once at least one usage_update has been attributed this turn, so
+  // onTurnDone can report the verified window without confusing a genuine
+  // { used: 0, size: 0 } observation with "nothing recorded".
+  private attributed = false
   // The ReadableStream controller, attached once stream() is called. Frames
   // pushed before the controller exists are buffered by frames[] and flushed
   // when the stream starts; frames pushed afterwards are enqueued directly.
@@ -107,6 +118,10 @@ export class SseSynthesizer {
   // Once true, onTurnDone() and fail() push their final frame and close the
   // stream. Guards against a double close.
   private finished = false
+  // Invoked in onTurnDone with the verified per-model window when at least one
+  // usage_update was attributed to this turn; wired by the transport to the
+  // runtime's per-model storage (spec 7.1.1).
+  private onVerifiedWindow?: (modelId: string, window: VerifiedWindow) => void
 
   constructor(opts: {
     modelId: string
@@ -119,10 +134,17 @@ export class SseSynthesizer {
      * the API leave this undefined and narration behaves exactly as before.
      */
     onToolObservation?: (observation: AcpToolCallObservation) => Promise<boolean>
+    /**
+     * Invoked in onTurnDone with the verified per-model window when at least
+     * one usage_update was attributed to this turn. The transport wires this to
+     * the runtime's per-model storage (spec 7.1.1).
+     */
+    onVerifiedWindow?: (modelId: string, window: VerifiedWindow) => void
   }) {
     this.modelId = opts.modelId
     this.toolNarration = opts.toolNarration ?? "summary"
     this.onToolObservation = opts.onToolObservation
+    this.onVerifiedWindow = opts.onVerifiedWindow
   }
 
   start(): void {
@@ -137,6 +159,16 @@ export class SseSynthesizer {
     this.reportedFailureKeys.clear()
     this.finished = false
     this.controller = null
+    // Turn attribution is per-turn: reset so a usage_update from a previous
+    // turn is never attributed to this one.
+    this.promptWritten = false
+    this.outputProduced = false
+    this.attributed = false
+  }
+
+  /** Records that this turn's session/prompt frame was written to agy. */
+  markPromptWritten(): void {
+    this.promptWritten = true
   }
 
   onUpdate(u: AcpUpdate): void {
@@ -148,6 +180,7 @@ export class SseSynthesizer {
         if (block) {
           this.text += block.text
           this.enqueueTextDelta(block.text)
+          this.outputProduced = true
         }
         return
       }
@@ -156,11 +189,15 @@ export class SseSynthesizer {
         if (block) {
           this.thinking += block.text
           this.enqueueThinkingDelta(block.text)
+          this.outputProduced = true
         }
         return
       }
       case "tool_call":
       case "tool_call_update": {
+        // A tool call is turn output, so a subsequent usage_update may be
+        // attributed to this turn (spec 7.1.1).
+        this.outputProduced = true
         const rawInput = u.update["rawInput"]
         let toolSummary: string | undefined
         let rawInputRecord: Record<string, unknown> | undefined
@@ -229,12 +266,21 @@ export class SseSynthesizer {
       }
       case "usage_update": {
         // usage_update carries context occupancy (`used`, `size`) against the
-        // model window, not token counters (spec 7.1.1). Record the peak
-        // occupancy for alignment; token counters come from the turn result.
+        // model window, not token counters (spec 7.1.1). Attribute it to the
+        // turn only after the session/prompt frame was written AND the turn
+        // produced output; setup/resume notifications arriving before are
+        // dropped. Token counters come from the turn result.
+        if (!this.promptWritten || !this.outputProduced) return
         const used = asNumber(u.update["used"])
         const size = asNumber(u.update["size"])
-        if (used !== undefined) this.peakOccupancy.used = Math.max(this.peakOccupancy.used, used)
-        if (size !== undefined) this.peakOccupancy.size = Math.max(this.peakOccupancy.size, size)
+        if (used !== undefined) {
+          this.peakOccupancy.used = Math.max(this.peakOccupancy.used, used)
+          this.attributed = true
+        }
+        if (size !== undefined) {
+          this.peakOccupancy.size = Math.max(this.peakOccupancy.size, size)
+          this.attributed = true
+        }
         return
       }
       default:
@@ -311,6 +357,11 @@ export class SseSynthesizer {
   onTurnDone(result: AcpTurnResult): void {
     if (this.finished) return
     this.finished = true
+    // Report the verified per-model window to the runtime's per-model storage
+    // when this turn attributed at least one usage_update (spec 7.1.1).
+    if (this.attributed && this.onVerifiedWindow) {
+      this.onVerifiedWindow(this.modelId, { used: this.peakOccupancy.used, size: this.peakOccupancy.size })
+    }
     const resolved = result.usage ?? this.usage
     // Gemini closes a stream with a finish-only chunk; repeating the turn text
     // here would make the SDK append the whole message a second time.

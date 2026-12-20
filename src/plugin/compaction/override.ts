@@ -104,9 +104,13 @@ export function validateCompactionOverride(input: string, modelWindow: number): 
   if (!parsed.ok) {
     return { ok: false, reason: "invalid", message: parsed.message }
   }
+  // S3 measured the effective default compaction point as 891,289 tokens on
+  // the 1,048,576-token window (85%). Use Math.floor here so the validator's
+  // target computation matches deriveCompactionPlan exactly and the advertised
+  // window stays pinned to S3's 891,289 (not 891,290 from Math.round).
   let target: number
   if (parsed.value.kind === "percent") {
-    target = Math.round(modelWindow * parsed.value.percent / 100)
+    target = Math.floor(modelWindow * parsed.value.percent / 100)
   } else {
     target = parsed.value.tokens
   }

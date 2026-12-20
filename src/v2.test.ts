@@ -284,7 +284,6 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
       const plan = deriveCompactionPlan({
         modelWindow: baseWindow.context,
         overrideText: acpConfigMock.acp_auto_compact_override ?? "",
-        overrideValid: true,
         agyDefaultTokens: AGY_DEFAULT_COMPACTION_TOKENS,
       })
       expect(model?.limit).toEqual(acpModelLimits(modelInfo.modelId, plan))

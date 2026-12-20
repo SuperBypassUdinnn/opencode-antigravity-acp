@@ -277,7 +277,6 @@ export const AntigravityV2Plugin = Plugin.define({
         const plan = deriveCompactionPlan({
           modelWindow: baseWindow.context,
           overrideText: acpConfig.acp_auto_compact_override,
-          overrideValid: true,
           agyDefaultTokens: AGY_DEFAULT_COMPACTION_TOKENS,
         })
         editor.models.update(ACP_PROVIDER_ID, id, (model) => {

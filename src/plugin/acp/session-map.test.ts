@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest"
-import { AcpSessionMap, contentFingerprint, geminiPartsToAcpBlocks, type GeminiContent, type GeminiPart, type TurnPlan } from "./session-map"
+import {
+  AcpSessionMap,
+  boundedPrefixBlocks,
+  blockBytes,
+  BOUNDED_HANDOFF_BUDGET_BYTES,
+  CHECKPOINT_CARVE_OUT_CHARS,
+  contentFingerprint,
+  geminiPartsToAcpBlocks,
+  type GeminiContent,
+  type GeminiPart,
+  type TurnPlan,
+  utf8TrimToBytes,
+} from "./session-map"
 import type { AcpContentBlock } from "./types"
 
 const text = (t: string): GeminiPart => ({ text: t })
@@ -184,5 +196,90 @@ describe("AcpSessionMap lifecycle", () => {
     expect(map.get("s")!.agySessionId).toBe("agy-2")
     expect(map.get("s")!.fingerprints).toEqual([contentFingerprint(u1)])
     expect(map.get("s")!.modelId).toBe("gemini-2.5")
+  })
+})
+
+describe("bounded handoff (spec 7.1.1 C2)", () => {
+  const availableBytes = BOUNDED_HANDOFF_BUDGET_BYTES - CHECKPOINT_CARVE_OUT_CHARS
+
+  it("reserves the 16,000-character checkpoint carve-out inside the 32,000-byte budget", () => {
+    expect(availableBytes).toBe(16_000)
+    expect(CHECKPOINT_CARVE_OUT_CHARS).toBe(16_000)
+    expect(BOUNDED_HANDOFF_BUDGET_BYTES).toBe(32_000)
+  })
+
+  it("keeps the newest messages and drops the oldest overflow", () => {
+    const blocks: AcpContentBlock[] = []
+    for (let i = 0; i < 20; i++) {
+      // Every block is exactly 2,000 bytes; the leading "m<N>" distinguishes it.
+      blocks.push({ type: "text", text: (`m${i}` + "x".repeat(2_000)).slice(0, 2_000) })
+    }
+    // 20 blocks * 2,000 bytes = 40,000 bytes; only 16,000 bytes are available
+    // after the checkpoint carve-out, so exactly the 8 newest blocks fit.
+    const kept = boundedPrefixBlocks(blocks)
+    expect(kept).toHaveLength(8)
+    // Newest-message preservation: kept blocks are the last 8 (indices 12-19),
+    // in original order.
+    expect(kept[0]).toEqual({ type: "text", text: (`m12` + "x".repeat(2_000)).slice(0, 2_000) })
+    expect(kept[7]).toEqual({ type: "text", text: (`m19` + "x".repeat(2_000)).slice(0, 2_000) })
+    const totalBytes = kept.reduce((sum, b) => sum + blockBytes(b), 0)
+    expect(totalBytes).toBeLessThanOrEqual(availableBytes)
+    // Oldest overflow is dropped: block m0 is not present.
+    expect(kept.some((b) => b.type === "text" && (b.text as string).startsWith("m0"))).toBe(false)
+  })
+
+  it("trims the boundary block instead of dropping it when bytes remain", () => {
+    const blocks: AcpContentBlock[] = [
+      { type: "text", text: "old".repeat(1_000) }, // ~3,000 bytes, oldest
+      { type: "text", text: "new".repeat(1_000) }, // ~3,000 bytes, newest
+    ]
+    const kept = boundedPrefixBlocks(blocks, 5_000, 0)
+    expect(kept).toHaveLength(2)
+    const totalBytes = kept.reduce((sum, b) => sum + blockBytes(b), 0)
+    expect(totalBytes).toBeLessThanOrEqual(5_000)
+  })
+
+  it("never splits a surrogate pair when trimming UTF-8", () => {
+    const emoji = "😀" // U+1F600, a surrogate pair encoding to 4 UTF-8 bytes
+    expect(utf8TrimToBytes(`ab${emoji}cd`, 6)).toBe(`ab${emoji}`)
+    // 5 bytes fits "ab" (2) but not the 4-byte emoji: the emoji is kept whole
+    // or dropped, never split into a replacement character.
+    expect(utf8TrimToBytes(`ab${emoji}cd`, 5)).toBe("ab")
+    expect(utf8TrimToBytes(`ab${emoji}cd`, 3)).toBe("ab")
+    expect(utf8TrimToBytes(`${emoji}${emoji}${emoji}`, 4)).toBe(emoji)
+    expect(utf8TrimToBytes(`${emoji}${emoji}${emoji}`, 8)).toBe(`${emoji}${emoji}`)
+    expect(utf8TrimToBytes(`${emoji}${emoji}${emoji}`, 5)).toBe(emoji)
+    // The trimmed result never contains a replacement character from a split
+    // multi-byte sequence.
+    expect(utf8TrimToBytes(`ab${emoji}cd`, 5)).not.toContain("\uFFFD")
+  })
+
+  it("bounded prefix preserves surrogates in the replayFresh boundary block", () => {
+    const emoji = "😀"
+    const blocks: AcpContentBlock[] = [
+      { type: "text", text: "x".repeat(15_000) }, // oldest, mostly dropped
+      { type: "text", text: `prefix${emoji}suffix` }, // boundary block
+      { type: "text", text: "y".repeat(1_000) }, // newest
+    ]
+    const kept = boundedPrefixBlocks(blocks)
+    // Newest message ("y...") is kept whole; the boundary block's emoji is not
+    // split; oldest overflow is dropped.
+    expect(kept[kept.length - 1]).toEqual({ type: "text", text: "y".repeat(1_000) })
+    const boundary = kept.find((b) => b.type === "text" && (b.text as string).includes(emoji))
+    expect(boundary).toBeDefined()
+    expect((boundary as { text: string }).text).toContain(emoji)
+    expect((boundary as { text: string }).text).not.toContain("\uFFFD")
+    const totalBytes = kept.reduce((sum, b) => sum + blockBytes(b), 0)
+    expect(totalBytes).toBeLessThanOrEqual(BOUNDED_HANDOFF_BUDGET_BYTES)
+  })
+
+  it("stays within the 32,000-byte budget for any input", () => {
+    const blocks: AcpContentBlock[] = []
+    for (let i = 0; i < 100; i++) {
+      blocks.push({ type: "text", text: "z".repeat(400) }) // 400 bytes each
+    }
+    const kept = boundedPrefixBlocks(blocks)
+    const totalBytes = kept.reduce((sum, b) => sum + blockBytes(b), 0)
+    expect(totalBytes).toBeLessThanOrEqual(BOUNDED_HANDOFF_BUDGET_BYTES)
   })
 })

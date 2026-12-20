@@ -18,6 +18,7 @@ import type { ChildRegistry } from "../acp/child-registry"
 import { childRegistry } from "../acp/child-registry"
 import { createOpencodeSessionIdentity } from "../acp/host/opencode-session-identity"
 import { createOpencodeSessionStore, type OpencodeStorage } from "../acp/host/opencode-session-store"
+import { createVerifiedWindowStore } from "../acp/verified-window"
 import type { FormGateway, McpCatalog, PermissionGateway, SessionIdentity } from "../acp/ports"
 import { createSessionProfileStore, type SessionProfileStore } from "./store"
 import { buildProfileEnvironment } from "./dotfiles"
@@ -131,7 +132,6 @@ export class ProfileRuntimeManager {
     const plan: CompactionPlan = deriveCompactionPlan({
       modelWindow: baseWindow.context,
       overrideText: this.autoCompactOverride,
-      overrideValid: true,
       agyDefaultTokens: AGY_DEFAULT_COMPACTION_TOKENS,
     })
     const envValue = plan.envValue
@@ -239,6 +239,9 @@ export class ProfileRuntimeManager {
     }
     const store = createOpencodeSessionStore(this.storage, profile.id)
     this.stores.set(profile.id, store)
+    // Verified per-model windows are stored under per-model keys so concurrent
+    // sessions for different models never clobber each other (spec 7.1.1).
+    const verifiedWindowStore = createVerifiedWindowStore(this.storage, profile.id)
     const config: AcpTransportConfig = { ...this.transportConfig, spawnEnv }
     // AcpRuntime requires non-optional gateways; fall back to safe defaults
     // (deny-all permission, empty catalog) when the manager was built without
@@ -258,6 +261,7 @@ export class ProfileRuntimeManager {
       permission: runtimePermission,
       forms: this.forms,
       onDiagnostic: this.onDiagnostic,
+      verifiedWindowStore,
       // Bench this profile when the runtime surfaces a benching notice. The
       // health store persists it so the bench survives restarts and disposal.
       onNotice: (notice: AcpNotice): void => {

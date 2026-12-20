@@ -66,6 +66,7 @@ import type {
 } from "./ports"
 import { isPrimaryKey, sessionKeyId } from "./ports"
 import { mcpSignature } from "./mcp-mirror"
+import type { VerifiedWindow } from "./verified-window"
 import { managedGeminiDir } from "../config/schema"
 
 /**
@@ -115,6 +116,10 @@ export interface AcpRuntimeOptions {
   // quota, security) after classification. Benching kinds (TOS, verification,
   // license) are persisted by the caller; auth/quota/security are non-benching.
   onNotice?: (notice: AcpNotice) => void
+  // Per-model verified-window storage (spec 7.1.1). When present, the runtime
+  // persists attributed context occupancy under per-model keys so concurrent
+  // sessions for different models never clobber each other.
+  verifiedWindowStore?: { read(modelId: string): Promise<VerifiedWindow | undefined>; write(modelId: string, window: VerifiedWindow): Promise<void> }
 }
 
 export interface AcpTurnInput {
@@ -216,6 +221,11 @@ export class AcpRuntime {
   private isolatedDir: string | null = null
   private readonly onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   private readonly onNotice?: (notice: AcpNotice) => void
+  // Per-model verified-window storage; undefined when no storage is wired.
+  private readonly verifiedWindowStore?: {
+    read(modelId: string): Promise<VerifiedWindow | undefined>
+    write(modelId: string, window: VerifiedWindow): Promise<void>
+  }
   // Last applied session config values per agy session id, so a reused session
   // only receives `session/set_config_option` for values that changed.
   private readonly appliedConfig = new Map<string, { thoughtLevel?: string; mode?: string }>()
@@ -240,6 +250,23 @@ export class AcpRuntime {
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
     this.onNotice = opts.onNotice
+    this.verifiedWindowStore = opts.verifiedWindowStore
+  }
+
+  /**
+   * Records observed context occupancy against the model's verified window.
+   * Writes are per-model keyed and merge peaks (max used / max size), so
+   * concurrent sessions sharing a model refine the same window without
+   * clobbering each other's observations downwards (spec 7.1.1).
+   */
+  async recordVerifiedWindow(modelId: string, window: VerifiedWindow): Promise<void> {
+    if (this.verifiedWindowStore === undefined) return
+    const current = await this.verifiedWindowStore.read(modelId).catch(() => undefined)
+    const merged: VerifiedWindow = {
+      used: Math.max(current?.used ?? 0, window.used),
+      size: Math.max(current?.size ?? 0, window.size),
+    }
+    await this.verifiedWindowStore.write(modelId, merged)
   }
 
   ensureConnection(): Promise<AcpConnection> {

@@ -10,7 +10,7 @@
  *     compaction point (a safety margin separates them).
  *
  * Data & Logic Flow:
- *     deriveCompactionPlan(modelWindow, overrideText, overrideValid?, agyDefaultTokens?)
+ *     deriveCompactionPlan(modelWindow, overrideText, agyDefaultTokens?)
  *     -> { envValue?, advertisedWindow, triggerTokens, diagnostic? }.
  *     An effective override sends its text as AGY_CLI_AUTO_COMPACT_OVERRIDE and
  *     derives advertisedWindow / triggerTokens from the override target. An
@@ -69,22 +69,22 @@ function defaultPlan(modelWindow: number, reason: string, agyDefaultTokens?: num
 }
 
 /**
- * Derives one model's compaction plan. When overrideValid is false the override
- * was already rejected at config load and is never sent. Otherwise the override
- * is parsed and checked against the model window; an above-window absolute
- * override falls back to the derived default 85%.
+ * Derives one model's compaction plan. The override is parsed and checked
+ * against the model window; an above-window absolute override falls back to
+ * the derived default 85%.
+ *
+ * Note: there is no `overrideValid` tier. The config schema
+ * (plugin/config/registry.ts `autoCompactOverrideSchema`) rejects invalid
+ * overrides at load time with a zod refine, so an invalid override never
+ * reaches this function and the `overrideValid === false` short-circuit would
+ * be dead code. It was removed.
  */
 export function deriveCompactionPlan(input: {
   modelWindow: number
   overrideText: string
-  overrideValid?: boolean
   agyDefaultTokens?: number
 }): CompactionPlan {
   const defaultTokens = input.agyDefaultTokens ?? AGY_DEFAULT_COMPACTION_TOKENS
-
-  if (input.overrideValid === false) {
-    return defaultPlan(input.modelWindow, `compaction override rejected at config load; using default ${Math.round(OPENCODE_COMPACTION_RATIO * 100)}%`, input.agyDefaultTokens)
-  }
 
   const validated = validateCompactionOverride(input.overrideText, input.modelWindow)
   if (!validated.ok) {

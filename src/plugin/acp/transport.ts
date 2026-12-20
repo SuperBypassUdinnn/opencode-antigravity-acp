@@ -368,6 +368,11 @@ export class AcpTransport {
               toolParts.reflect(observation, { openCodeSessionID: sessionID }),
           }
         : {}),
+      // Persist the verified per-model window (usage_update occupancy) under a
+      // per-model storage key once the turn settles (spec 7.1.1).
+      onVerifiedWindow: (modelId, window) => {
+        void this.runtime.recordVerifiedWindow(modelId, window)
+      },
     })
     synthesizer.start()
 
@@ -375,6 +380,9 @@ export class AcpTransport {
       { key, modelId, contents, systemPrompt, headless, thoughtLevel, mode },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
+    // The prompt frame was written to agy when startTurn resolved: attribute
+    // usage_update observations to this turn only from here on (spec 7.1.1).
+    synthesizer.markPromptWritten()
     handle.done.then((outcome) => {
       synthesizer.onTurnDone(outcome.result ?? { stopReason: "end_turn" })
     }).catch((error) => {

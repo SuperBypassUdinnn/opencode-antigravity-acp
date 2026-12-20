@@ -171,9 +171,12 @@ describe("SseSynthesizer", () => {
 
   it("usage_update records context occupancy (used, size) instead of token counters", () => {
     const s = synth()
+    s.markPromptWritten()
+    // Output must be produced before a usage_update can be attributed to the
+    // turn (spec 7.1.1).
+    s.onUpdate(messageChunk("part"))
     s.onUpdate(usageUpdate({ used: 400_000, size: 1_048_576 }))
     s.onUpdate(usageUpdate({ used: 800_000, size: 1_048_576 }))
-    s.onUpdate(messageChunk("part"))
     s.onTurnDone({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 13, thoughtTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 23 } })
     const usageFrames = s.chunks().filter((c) => c.includes("usageMetadata"))
     expect(usageFrames).toHaveLength(1)
@@ -193,6 +196,8 @@ describe("SseSynthesizer", () => {
 
   it("occupancy tracks the peak used and size across notifications", () => {
     const s = synth()
+    s.markPromptWritten()
+    s.onUpdate(messageChunk("part")) // output produced: attributes subsequent usage_update
     s.onUpdate(usageUpdate({ used: 100, size: 1000 }))
     s.onUpdate(usageUpdate({ used: 50, size: 2000 }))
     expect(s.occupancy()).toEqual({ used: 100, size: 2000 })
@@ -200,9 +205,46 @@ describe("SseSynthesizer", () => {
 
   it("fail() preserves the occupancy accumulated so far", () => {
     const s = synth()
+    s.markPromptWritten()
+    s.onUpdate(messageChunk("part")) // output produced: attributes the usage_update
     s.onUpdate(usageUpdate({ used: 700_000, size: 1_048_576 }))
     s.fail(new Error("boom"))
     expect(s.occupancy()).toEqual({ used: 700_000, size: 1_048_576 })
+  })
+
+  it("usage_update before the prompt is written (setup/resume) is dropped", () => {
+    const s = synth()
+    s.onUpdate(usageUpdate({ used: 400_000, size: 1_048_576 }))
+    s.markPromptWritten()
+    s.onUpdate(messageChunk("part"))
+    // No usage_update arrived after prompt+output, so nothing is attributed.
+    expect(s.occupancy()).toEqual({ used: 0, size: 0 })
+  })
+
+  it("usage_update after the prompt is written but before any output is dropped", () => {
+    const s = synth()
+    s.markPromptWritten()
+    s.onUpdate(usageUpdate({ used: 400_000, size: 1_048_576 }))
+    s.onUpdate(messageChunk("part")) // output comes too late for the earlier update
+    expect(s.occupancy()).toEqual({ used: 0, size: 0 })
+  })
+
+  it("usage_update is recorded once the prompt was written and the turn produced output", () => {
+    const s = synth()
+    s.markPromptWritten()
+    s.onUpdate(messageChunk("part")) // first output
+    s.onUpdate(usageUpdate({ used: 400_000, size: 1_048_576 }))
+    s.onUpdate(usageUpdate({ used: 800_000, size: 1_048_576 }))
+    expect(s.occupancy()).toEqual({ used: 800_000, size: 1_048_576 })
+  })
+
+  it("reasoning and tool output also attribute a subsequent usage_update", () => {
+    const s = synth()
+    s.markPromptWritten()
+    s.onUpdate(thoughtChunk("thinking"))
+    s.onUpdate(toolCall("echo", "execute", "tc_1"))
+    s.onUpdate(usageUpdate({ used: 300_000, size: 1_048_576 }))
+    expect(s.occupancy()).toEqual({ used: 300_000, size: 1_048_576 })
   })
 
   it("tos-notice-mid-stream still ends in the final frame (notice ignored, no text invented/dropped)", () => {

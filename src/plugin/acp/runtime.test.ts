@@ -32,6 +32,17 @@ function memoryStore(): SessionStore {
   }
 }
 
+function memoryVerifiedWindowStore(): {
+  read: (modelId: string) => Promise<{ used: number; size: number } | undefined>
+  write: (modelId: string, window: { used: number; size: number }) => Promise<void>
+} {
+  const store = new Map<string, { used: number; size: number }>()
+  return {
+    read: async (modelId: string): Promise<{ used: number; size: number } | undefined> => store.get(modelId),
+    write: async (modelId: string, window: { used: number; size: number }): Promise<void> => { store.set(modelId, window) },
+  }
+}
+
 const identity: SessionIdentity = {
   resolve: () => ({ kind: "primary", openCodeSessionID: "ses_1" }),
 }
@@ -87,6 +98,7 @@ function buildRuntime(
     permission: PermissionGateway
     forms: FormGateway
     onNotice?: (notice: AcpNotice) => void
+    verifiedWindowStore: { read(modelId: string): Promise<{ used: number; size: number } | undefined>; write(modelId: string, window: { used: number; size: number }): Promise<void> }
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
@@ -103,6 +115,7 @@ function buildRuntime(
     },
     onDiagnostic: overrides.onDiagnostic,
     onNotice: overrides.onNotice,
+    verifiedWindowStore: overrides.verifiedWindowStore,
   })
 }
 
@@ -192,6 +205,22 @@ describe("AcpRuntime", () => {
       runtime.forgetSession("ses_1")
       await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(methodCount("session/new")).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("records verified per-model windows under per-model keys and merges peaks", async () => {
+    const vwStore = memoryVerifiedWindowStore()
+    const runtime = buildRuntime(spawnSpy("pong").fake, { verifiedWindowStore: vwStore })
+    try {
+      await runtime.recordVerifiedWindow("gemini-4-neon-high", { used: 400_000, size: 1_048_576 })
+      await runtime.recordVerifiedWindow("gemini-4-neon-high", { used: 800_000, size: 1_048_576 })
+      await runtime.recordVerifiedWindow("claude-opus-5-5", { used: 150_000, size: 200_000 })
+      // Peak merge: the second write raises used for the same model.
+      expect(await vwStore.read("gemini-4-neon-high")).toEqual({ used: 800_000, size: 1_048_576 })
+      // Per-model keys: a different model is independent.
+      expect(await vwStore.read("claude-opus-5-5")).toEqual({ used: 150_000, size: 200_000 })
     } finally {
       await runtime.dispose()
     }
