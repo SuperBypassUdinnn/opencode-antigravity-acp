@@ -155,6 +155,24 @@ describe("runStartup capability probe", () => {
     expect(report.incidents).toHaveLength(1)
     expect(report.incidents[0].scope).toBe("runtime")
   })
+
+  it("populates the doctor report on a successful probe through onDiagnostic", async () => {
+    const home = makeRoot()
+    writeUserConfig(home, {})
+    const onDiagnostic = vi.fn()
+    const probe = vi.fn(async () => ({ agyVersion: "1.6.0", acpOk: true }))
+
+    await runStartup({ ...baseInput(home), probe, onDiagnostic })
+    // Let the fire-and-forget success handler schedule.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(onDiagnostic).toHaveBeenCalledTimes(1)
+    const report = onDiagnostic.mock.calls[0]![0]
+    expect(report.agy.reachable).toBe(true)
+    expect(report.agy.path).toBe("agy")
+    expect(report.agy.version).toBe("1.6.0")
+    expect(report.acp.available).toBe(true)
+  })
 })
 
 describe("runStartup result shape", () => {

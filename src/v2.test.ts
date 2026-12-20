@@ -8,6 +8,7 @@ import type { V2Event } from "@opencode/client"
 import { EventEmitter, on } from "node:events"
 
 import { AntigravityV2Plugin, getDoctorReport } from "./v2"
+import type { DoctorReport } from "./plugin/doctor"
 import { AntigravityDashboardRpc } from "./plugin/dashboard-rpc"
 import { AcpTransport } from "./plugin/acp/transport"
 import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"
@@ -49,6 +50,8 @@ const acpConfigMock = {
   acp_auto_compact_override: "85%",
   acp_tool_narration: "summary",
   acp_thought_level: undefined,
+  default_profile: "default",
+  profiles: {},
 }
 
 vi.mock("./plugin/config/index", async (importOriginal) => ({
@@ -359,6 +362,37 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     expect(getDoctorReport()).toBeUndefined()
     await host()
     expect(getDoctorReport()).toBeUndefined()
+  })
+
+  it("returns a fresh doctor report with reachable agy when the probe succeeds", async () => {
+    const adapter = await host()
+    const [, handlers] = vi.mocked(adapter.rpcRegister).mock.calls[0]! as [
+      unknown,
+      { doctor: () => Promise<DoctorReport> },
+    ]
+    vi.mocked(probeAgentPresence).mockClear()
+    const report = await handlers.doctor()
+
+    expect(report.agy.reachable).toBe(true)
+    expect(report.agy.path).toBe("agy")
+    expect(report.agy.version).toBe("1.5.30")
+    expect(report.acp.available).toBe(true)
+    expect(report.acp.capabilities).toEqual(["tools", "mcp"])
+    expect(vi.mocked(probeAgentPresence)).toHaveBeenCalledTimes(1)
+  })
+
+  it("falls back to the startup snapshot when doctor collection throws", async () => {
+    const adapter = await host()
+    const [, handlers] = vi.mocked(adapter.rpcRegister).mock.calls[0]! as [
+      unknown,
+      { doctor: () => Promise<DoctorReport> },
+    ]
+    vi.mocked(probeAgentPresence).mockClear()
+    vi.mocked(probeAgentPresence).mockRejectedValueOnce(new Error("probe failed"))
+    const report = await handlers.doctor()
+
+    expect(report.agy.reachable).toBe(false)
+    expect(report.agy.path).toBe("agy")
   })
 
   it("registers the dashboard RPC with the host", async () => {

@@ -305,4 +305,25 @@ describe("collectDoctorReport coverage", () => {
     expect(report.acp.available).toBe(false)
     expect(report.incidents.some((i) => i.scope === "runtime")).toBe(false)
   })
+
+  it("reports agy reachable when the probe succeeds", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const probeAgy = vi.fn(async () => ({
+      path: "/usr/local/bin/agy",
+      version: "1.6.0",
+      reachable: true,
+      acpAvailable: true,
+      capabilities: ["tools", "mcp"],
+    }))
+    const input = baseInput(home, directory, { probeAgy })
+    const report = await collectDoctorReport(input)
+
+    expect(input.probeAgy).toHaveBeenCalledTimes(1)
+    expect(report.agy.reachable).toBe(true)
+    expect(report.agy.path).toBe("/usr/local/bin/agy")
+    expect(report.agy.version).toBe("1.6.0")
+    expect(report.acp.available).toBe(true)
+    expect(report.acp.capabilities).toEqual(["tools", "mcp"])
+  })
 })

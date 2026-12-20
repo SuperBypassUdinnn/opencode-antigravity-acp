@@ -38,37 +38,81 @@ export async function runStartup(input: RunStartupInput): Promise<RunStartupResu
   }
 
   // Fire-and-forget capability probe: never awaited, so a slow or hanging
-  // probe can never delay or fail startup. Errors are caught and reported
-  // through onDiagnostic instead of being thrown.
-  void probe().catch((error) => {
-    const report: DoctorReport = {
-      agy: { path: loaded.config.agy_path, reachable: false, error: String(error) },
-      acp: { available: false, capabilities: [], error: String(error) },
-      activeProfile: undefined,
-      benches: [],
-      config: {
-        usable: loaded.usable,
-        diagnostics: loaded.diagnostics,
-        ignoredKeys: loaded.ignoredKeys,
-        provenance: loaded.provenance,
-      },
-      migrationBackups: [],
-      legacyArtifacts: listLegacyArtifacts(paths.configDir),
-      legacyAccountsStatus: legacyAccounts,
-      compaction: {
-        configured: loaded.config.acp_auto_compact_override,
-        bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131_072 },
-      },
-      toolParts: {
-        mode: "narration",
-        narration: loaded.config.acp_tool_narration,
-      },
-      staleSessionMappings: [],
-      renameWarnings: [],
-      incidents: [{ scope: "runtime", message: `ACP capability probe failed: ${String(error)}` }],
-    }
-    onDiagnostic(report)
-  })
+  // probe can never delay or fail startup. The success path populates the
+  // startup doctor snapshot through the same onDiagnostic channel; the failure
+  // path reports an unreachable agy. Both paths are wrapped so the probe never
+  // blocks or fails startup.
+  void probe().then(
+    (presence) => {
+      try {
+        const report: DoctorReport = {
+          agy: {
+            path: loaded.config.agy_path,
+            version: presence.agyVersion,
+            reachable: true,
+          },
+          acp: {
+            available: presence.acpOk,
+            capabilities: [],
+          },
+          activeProfile: undefined,
+          benches: [],
+          config: {
+            usable: loaded.usable,
+            diagnostics: loaded.diagnostics,
+            ignoredKeys: loaded.ignoredKeys,
+            provenance: loaded.provenance,
+          },
+          migrationBackups: [],
+          legacyArtifacts: listLegacyArtifacts(paths.configDir),
+          legacyAccountsStatus: legacyAccounts,
+          compaction: {
+            configured: loaded.config.acp_auto_compact_override,
+            bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131_072 },
+          },
+          toolParts: {
+            mode: "narration",
+            narration: loaded.config.acp_tool_narration,
+          },
+          staleSessionMappings: [],
+          renameWarnings: [],
+          incidents: [],
+        }
+        onDiagnostic(report)
+      } catch {
+        // Degrade to no report: startup must never fail on the probe.
+      }
+    },
+    (error) => {
+      const report: DoctorReport = {
+        agy: { path: loaded.config.agy_path, reachable: false, error: String(error) },
+        acp: { available: false, capabilities: [], error: String(error) },
+        activeProfile: undefined,
+        benches: [],
+        config: {
+          usable: loaded.usable,
+          diagnostics: loaded.diagnostics,
+          ignoredKeys: loaded.ignoredKeys,
+          provenance: loaded.provenance,
+        },
+        migrationBackups: [],
+        legacyArtifacts: listLegacyArtifacts(paths.configDir),
+        legacyAccountsStatus: legacyAccounts,
+        compaction: {
+          configured: loaded.config.acp_auto_compact_override,
+          bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131_072 },
+        },
+        toolParts: {
+          mode: "narration",
+          narration: loaded.config.acp_tool_narration,
+        },
+        staleSessionMappings: [],
+        renameWarnings: [],
+        incidents: [{ scope: "runtime", message: `ACP capability probe failed: ${String(error)}` }],
+      }
+      onDiagnostic(report)
+    },
+  )
 
   return { loaded, legacyAccounts }
 }

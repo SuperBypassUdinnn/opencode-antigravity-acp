@@ -305,6 +305,12 @@ ignored keys, provenance, stale session mappings, benched profiles, legacy
 backups and artifacts, tool-part mode, and rename warnings, with no secrets.
 `runStartup` loads config, runs legacy cleanup once when usable, and starts the
 agy capability probe without awaiting it so startup never blocks on agy.
+Doctor builds a fresh report on demand through collectDoctorReport (spec 5.3:
+reads current config, calls the agy presence probe once, and reports current
+agy reachability, ACP availability, and tool-part mode rather than a startup
+snapshot). runStartup reports a successful probe through the same onDiagnostic
+channel, so the startup snapshot is populated on success as well as on failure;
+the probe remains fire-and-forget and never blocks or fails startup.
 
 ## Model Catalog
 

@@ -28,7 +28,7 @@ import { loadConfigState } from "./plugin/config/index"
 import { writeUserConfig } from "./plugin/config/writer"
 import { resolvePluginPaths } from "./plugin/paths"
 import { runStartup } from "./plugin/startup"
-import type { DoctorReport } from "./plugin/doctor"
+import { collectDoctorReport, type DoctorReport } from "./plugin/doctor"
 import { ProfileRequestRouter } from "./plugin/profiles/router"
 import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager"
 import { ProfileService, type ProfileInfo } from "./plugin/profiles/service"
@@ -115,7 +115,7 @@ export const AntigravityV2Plugin = Plugin.define({
     // so startup can never block or fail on agy. Probe errors are reported
     // through the shared doctor report.
     const paths = resolvePluginPaths(process.env)
-    await runStartup({
+    const { legacyAccounts } = await runStartup({
       directory: ctx.location.directory,
       env: process.env,
       paths,
@@ -304,9 +304,10 @@ export const AntigravityV2Plugin = Plugin.define({
 
     // Dashboard RPC services. `getProfile` resolves a profile id to its
     // ProfileInfo for the quota and auth subprocesses. The settings service is
-    // stateless and re-reads config on every call. The doctor function returns
-    // the last startup-collected report, falling back to a minimal empty report
-    // before startup has reported one.
+    // stateless and re-reads config on every call. The doctor function builds a
+    // fresh report on demand (spec 5.3: reads current config, calls probeAgy
+    // once, reflects current agy/ACP/tool-part state), falling back to the last
+    // startup-collected report, then to a minimal empty report.
     const getProfile = async (profileID: string): Promise<ProfileInfo> => {
       const list = await profileService.list()
       const found = list.find((p) => p.id === profileID)
@@ -329,6 +330,45 @@ export const AntigravityV2Plugin = Plugin.define({
       renameWarnings: [],
       incidents: [],
     })
+
+    // Build a fresh doctor report on demand (spec 5.3): reads current config,
+    // calls probeAgy once, and reflects current agy/ACP/tool-part state rather
+    // than a startup snapshot. `legacyAccountsStatus` is the startup cleanup
+    // result captured above.
+    const collectFreshDoctorReport = async (): Promise<DoctorReport> => {
+      const probeAgy = async (): Promise<{
+        path: string
+        version?: string
+        reachable: boolean
+        acpAvailable: boolean
+        capabilities: string[]
+        error?: string
+      }> => {
+        const presence = await probeAgentPresence({
+          command: acpConfig.agy_path,
+          minVersion: acpConfig.acp_min_version,
+        })
+        return {
+          path: acpConfig.agy_path,
+          version: presence.version || undefined,
+          reachable: presence.available,
+          acpAvailable: presence.available,
+          capabilities: presence.available ? ["tools", "mcp"] : [],
+          error: presence.reason ?? undefined,
+        }
+      }
+      return collectDoctorReport({
+        directory: ctx.location.directory,
+        env: process.env,
+        paths,
+        realHome: process.env.HOME ?? homedir(),
+        sessionBindings,
+        healthStore,
+        host: ctx.session,
+        probeAgy,
+        legacyAccountsStatus: legacyAccounts,
+      })
+    }
     const dashboardRpc = await registerDashboardRpc(ctx, {
       profiles: profileService,
       router,
@@ -336,7 +376,13 @@ export const AntigravityV2Plugin = Plugin.define({
       quota: quotaService,
       auth: authService,
       settings: settingsService,
-      doctor: async () => getDoctorReport() ?? emptyDoctorReport(),
+      doctor: async () => {
+        try {
+          return await collectFreshDoctorReport()
+        } catch {
+          return getDoctorReport() ?? emptyDoctorReport()
+        }
+      },
     })
 
     const registrations: Registration[] = []
