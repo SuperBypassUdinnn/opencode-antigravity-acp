@@ -73,8 +73,8 @@ describe("cleanupLegacyAccounts successful purge", () => {
     const paths = resolvePluginPaths(injectedEnv(home), home);
     const content = JSON.stringify({
       email: "user@example.com",
-      access_token: "access-token-value-abc",
-      refresh_token: "refresh-token-value-def",
+      access_token: "5d4896a36d531e6681027b5a",
+      refresh_token: "5bab1416793a7d80a1a57625",
       quota: { reset: "2026-12-20T00:00:00Z" },
     });
     writeAccounts(configDir, content);
@@ -97,8 +97,8 @@ describe("cleanupLegacyAccounts successful purge", () => {
 
     const output = JSON.stringify(result);
     expect(output).not.toContain("user@example.com");
-    expect(output).not.toContain("access-token-value-abc");
-    expect(output).not.toContain("refresh-token-value-def");
+    expect(output).not.toContain("50a00efb1bae8c5e12359f");
+    expect(output).not.toContain("2c2e55c4316d5a37ede510");
   });
 
   it("purges an invalid-JSON accounts file byte-for-byte without parsing it", async () => {

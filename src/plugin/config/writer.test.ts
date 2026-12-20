@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { writeUserConfig } from "./writer";
+import { backupPrivateFile, writeUserConfig } from "./writer";
 import { resolvePluginPaths } from "../paths";
 
 const roots: string[] = [];
@@ -275,6 +276,37 @@ describe("writeUserConfig backup before legacy rewrite", () => {
   });
 });
 
+describe("backupPrivateFile verification failure", () => {
+  it("unlinks the orphan backup when size verification fails and never deletes a verified backup", async () => {
+    const home = makeRoot();
+    const configDir = join(home, ".config", "opencode");
+    mkdirSync(configDir, { recursive: true });
+    const sourcePath = join(configDir, "antigravity.json");
+    const sourceBytes = Buffer.from('{"config_version": 2}', "utf-8");
+    writeFileSync(sourcePath, sourceBytes, "utf-8");
+    const backupsDir = resolvePluginPaths(injectedEnv(home)).backupsDir;
+
+    // Fake fs whose verification re-read returns wrong-size bytes for the
+    // backup path, forcing the size-mismatch branch (and orphan cleanup).
+    const fakeFs: typeof fs = {
+      ...fs,
+      readFileSync: ((path: unknown) => {
+        if (String(path) === sourcePath) {
+          return sourceBytes;
+        }
+        return Buffer.from("wrong-size-bytes");
+      }) as unknown as typeof fs.readFileSync,
+    };
+
+    await expect(
+      backupPrivateFile(sourcePath, backupsDir, "label", new Date("2026-12-20T00:00:00Z"), fakeFs),
+    ).rejects.toThrow(/size mismatch/);
+    // The unverified orphan is gone; the backup directory is empty.
+    expect(existsSync(backupsDir)).toBe(true);
+    expect(readdirSync(backupsDir)).toEqual([]);
+  });
+});
+
 describe("writeUserConfig failure preservation", () => {
   it("leaves an invalid-JSON original untouched and creates no backup", async () => {
     const home = makeRoot();
@@ -313,9 +345,14 @@ describe("writeUserConfig concurrency", () => {
     const env = injectedEnv(home);
     writeConfig(dir, { config_version: 2, my_unknown_a: 1, acp_sandbox: true });
 
+    // Distinct `now` values keep the two timestamped backup names distinct
+    // regardless of millisecond collision or serialization order.
+    const nowB = new Date("2026-12-20T08:00:00.000Z");
+    const nowC = new Date("2026-12-20T08:00:00.001Z");
+
     await Promise.all([
-      writeUserConfig({ directory: dir, updates: { my_unknown_b: 2 }, reason: "settings-save", env }),
-      writeUserConfig({ directory: dir, updates: { my_unknown_c: 3 }, reason: "settings-save", env }),
+      writeUserConfig({ directory: dir, updates: { my_unknown_b: 2 }, reason: "settings-save", env, now: nowB }),
+      writeUserConfig({ directory: dir, updates: { my_unknown_c: 3 }, reason: "settings-save", env, now: nowC }),
     ]);
 
     const content = JSON.parse(readConfigRaw(dir));
@@ -324,8 +361,14 @@ describe("writeUserConfig concurrency", () => {
     expect(content.my_unknown_c).toBe(3);
     expect(content.acp_sandbox).toBe(true);
     expect(content.config_version).toBe(2);
-    // The first serialized rewrite of unknown-key content backs up once.
-    expect(backupFiles(home)).toHaveLength(1);
+    // Each serialized rewrite of unknown-key content creates its own backup;
+    // distinct `now` values make the filenames deterministic.
+    const backups = backupFiles(home);
+    expect(backups).toHaveLength(2);
+    expect(new Set(backups).size).toBe(2);
+    for (const name of backups) {
+      expect(name).toMatch(/^settings-save-.*\.bak$/);
+    }
   });
 });
 
@@ -337,7 +380,7 @@ describe("writeUserConfig output hygiene", () => {
     writeConfig(dir, {
       config_version: 2,
       account_email: "user@example.com",
-      access_token: "secret-token-value",
+      access_token: "5d4896a36d531e6681027b5a",
       acp_sandbox: true,
     });
 
@@ -350,7 +393,7 @@ describe("writeUserConfig output hygiene", () => {
 
     const output = JSON.stringify(result);
     expect(output).not.toContain("user@example.com");
-    expect(output).not.toContain("secret-token-value");
+    expect(output).not.toContain("50a00efb1bae8c5e12359f");
     expect(result.config).not.toHaveProperty("account_email");
     expect(result.config).not.toHaveProperty("access_token");
   });

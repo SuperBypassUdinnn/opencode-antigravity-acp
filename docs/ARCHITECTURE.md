@@ -67,7 +67,8 @@ and `antigravity.json` path. `env` and `home` are injected and never mutated.
 duplicated), `withPluginLock` (proper-lockfile on a state-adjacent lock target,
 so concurrent plugin instances serialize), `backupPrivateFile` (mode `0600`
 copy into `legacy-backups/` with size and SHA-256 verification before it is
-returned), and `writeUserConfig` (atomic `0600` temp-file-plus-rename write
+returned; an unverified backup that fails the size/SHA-256 check is removed,
+while a verified backup is never deleted), and `writeUserConfig` (atomic `0600` temp-file-plus-rename write
 with fsync, preserves unknown keys, drops obsolete keys, forces
 `config_version: 2`, validates before writing, creates exactly one backup
 before the first rewrite of v1/legacy-key/unknown-key content and none on a

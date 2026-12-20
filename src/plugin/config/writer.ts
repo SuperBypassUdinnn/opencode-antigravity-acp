@@ -14,6 +14,7 @@
  */
 
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import {
   chmodSync,
   closeSync,
@@ -113,29 +114,40 @@ export async function backupPrivateFile(
   backupDir: string,
   label: string,
   now: Date = new Date(),
+  fsModule: typeof fs = fs,
 ): Promise<BackupInfo> {
   mkdirRecursive(backupDir, 0o700);
 
-  const source = readFileSync(sourcePath);
+  const source = fsModule.readFileSync(sourcePath);
   const size = source.length;
   const sha256 = createHash("sha256").update(source).digest("hex");
 
   const timestamp = now.toISOString().replace(/[:.]/g, "-");
   const backupPath = join(backupDir, `${label}-${timestamp}.bak`);
-  const fd = openSync(backupPath, "w", 0o600);
+  const fd = fsModule.openSync(backupPath, "w", 0o600);
   try {
-    fchmodSync(fd, 0o600);
-    writeSync(fd, source);
-    fsyncSync(fd);
+    fsModule.fchmodSync(fd, 0o600);
+    fsModule.writeSync(fd, source);
+    fsModule.fsyncSync(fd);
   } finally {
-    closeSync(fd);
+    fsModule.closeSync(fd);
   }
 
-  const backup = readFileSync(backupPath);
+  const backup = fsModule.readFileSync(backupPath);
   if (backup.length !== size) {
+    try {
+      fsModule.unlinkSync(backupPath);
+    } catch {
+      // Best effort: never delete a verified backup; this one is unverified.
+    }
     throw new Error(`backup verification failed: size mismatch for ${sourcePath}`);
   }
   if (createHash("sha256").update(backup).digest("hex") !== sha256) {
+    try {
+      fsModule.unlinkSync(backupPath);
+    } catch {
+      // Best effort: never delete a verified backup; this one is unverified.
+    }
     throw new Error(`backup verification failed: SHA-256 mismatch for ${sourcePath}`);
   }
 
