@@ -250,6 +250,7 @@ describe("ProfileRequestRouter", () => {
     await profileService.bindSession("ses_1", "default")
     await createOpencodeSessionStore(opencodeStorage, "default").save({
       v: 1,
+      keyID: "primary:ses_1",
       openCodeSessionID: "ses_1",
       agySessionID: "agy-default-1",
       modelID: "gemini-4-neon-high",
@@ -281,6 +282,7 @@ describe("ProfileRequestRouter", () => {
     await profileService.bindSession("ses_1", "default")
     await createOpencodeSessionStore(opencodeStorage, "default").save({
       v: 1,
+      keyID: "primary:ses_1",
       openCodeSessionID: "ses_1",
       agySessionID: "agy-default-1",
       modelID: "gemini-4-neon-high",

@@ -4,6 +4,7 @@ import type {
   AcpElicitationResult,
   AcpMcpServer,
   AcpPermissionDecision,
+  AcpRequestKind,
   AcpSessionKey,
   AcpSessionRecord,
   FormGateway,
@@ -12,6 +13,7 @@ import type {
   SessionIdentity,
   SessionStore,
 } from "./ports"
+import { sessionKeyId } from "./ports"
 import type { AcpUpdate } from "./types"
 import type { GeminiContent } from "./session-map"
 import type { AcpNotice } from "./dialect"
@@ -19,6 +21,7 @@ import { AcpConnection, type SpawnAcpProcess } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import { AcpRuntime } from "./runtime"
 import { mcpSignature } from "./mcp-mirror"
+import type { ProfileInfo } from "../profiles/service"
 
 const key: AcpSessionKey = { kind: "primary", openCodeSessionID: "ses_1" }
 const modelId = "gemini-4-neon-high"
@@ -99,6 +102,7 @@ function buildRuntime(
     forms: FormGateway
     onNotice?: (notice: AcpNotice) => void
     verifiedWindowStore: { read(modelId: string): Promise<{ used: number; size: number } | undefined>; write(modelId: string, window: { used: number; size: number }): Promise<void> }
+    auxiliaryTools?: { prepare(input: { conn: unknown; sessionId: string; profile: unknown }): Promise<void> } | undefined
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
@@ -116,6 +120,7 @@ function buildRuntime(
     onDiagnostic: overrides.onDiagnostic,
     onNotice: overrides.onNotice,
     verifiedWindowStore: overrides.verifiedWindowStore,
+    auxiliaryTools: overrides.auxiliaryTools,
   })
 }
 
@@ -229,8 +234,8 @@ describe("AcpRuntime", () => {
   it("restores the agy session with session/load after a respawn", async () => {
     const stored = new Map<string, AcpSessionRecord>()
     const store: SessionStore = {
-      load: vi.fn().mockImplementation(async (openCodeSessionID: string) => stored.get(openCodeSessionID)),
-      save: vi.fn().mockImplementation(async (record: AcpSessionRecord) => { stored.set(record.openCodeSessionID, record) }),
+      load: vi.fn().mockImplementation(async (keyID: string) => stored.get(keyID)),
+      save: vi.fn().mockImplementation(async (record: AcpSessionRecord) => { stored.set(record.keyID, record) }),
       remove: vi.fn().mockResolvedValue(undefined),
     }
     const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
@@ -284,6 +289,7 @@ describe("AcpRuntime", () => {
       const record = saveSpy.mock.calls[0]![0]!
       expect(record).toMatchObject({
         v: 1,
+        keyID: "primary:ses_1",
         openCodeSessionID: "ses_1",
         agySessionID: outcome.sessionId,
         modelID: "gemini-4-neon-high",
@@ -330,6 +336,7 @@ describe("AcpRuntime", () => {
       expect(typeof outcome.sessionId).toBe("string")
       expect(saveSpy).toHaveBeenCalledTimes(1)
       const record = saveSpy.mock.calls[0]![0]!
+      expect(record.keyID).toBe("primary:ses_1")
       expect(record.mcpServers).toEqual(["mcp-server"])
       expect(typeof record.mcpSignature).toBe("string")
       expect(record.mcpSignature.length).toBeGreaterThan(0)
@@ -412,8 +419,8 @@ describe("AcpRuntime", () => {
   it("replays the visible transcript when session/load fails", async () => {
     const stored = new Map<string, AcpSessionRecord>()
     const store: SessionStore = {
-      load: vi.fn().mockImplementation(async (openCodeSessionID: string) => stored.get(openCodeSessionID)),
-      save: vi.fn().mockImplementation(async (record: AcpSessionRecord) => { stored.set(record.openCodeSessionID, record) }),
+      load: vi.fn().mockImplementation(async (keyID: string) => stored.get(keyID)),
+      save: vi.fn().mockImplementation(async (record: AcpSessionRecord) => { stored.set(record.keyID, record) }),
       remove: vi.fn().mockResolvedValue(undefined),
     }
     const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
@@ -476,7 +483,12 @@ describe("AcpRuntime", () => {
     try {
       await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       runtime.forgetSession("ses_1")
-      expect(removeSpy).toHaveBeenCalledWith("ses_1")
+      // Default scope removes primary plus all three aux keyed records.
+      expect(removeSpy).toHaveBeenCalledWith("primary:ses_1")
+      expect(removeSpy).toHaveBeenCalledWith("aux:ses_1:title")
+      expect(removeSpy).toHaveBeenCalledWith("aux:ses_1:compaction")
+      expect(removeSpy).toHaveBeenCalledWith("aux:ses_1:generate")
+      expect(removeSpy).toHaveBeenCalledTimes(4)
       // The in-memory mapping is gone too: the next turn starts fresh.
       await (await runtime.startTurn({ key, modelId, contents }, sink)).done
       expect(methodCount("session/new")).toBe(2)
@@ -485,22 +497,47 @@ describe("AcpRuntime", () => {
     }
   })
 
-  it("never persists an auxiliary request", async () => {
+  it("forgetSession with a scoped aux kind keeps the primary and the other aux sessions", async () => {
+    const removeSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: vi.fn().mockResolvedValue(undefined),
+      remove: removeSpy,
+    }
+    const { fake } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, { store })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      runtime.forgetSession("ses_1", "title")
+      expect(removeSpy).toHaveBeenCalledTimes(1)
+      expect(removeSpy).toHaveBeenCalledWith("aux:ses_1:title")
+      expect(removeSpy).not.toHaveBeenCalledWith("primary:ses_1")
+      expect(removeSpy).not.toHaveBeenCalledWith("aux:ses_1:compaction")
+      expect(removeSpy).not.toHaveBeenCalledWith("aux:ses_1:generate")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("persists an auxiliary request under its own keyed session id", async () => {
     const saveSpy = vi.fn().mockResolvedValue(undefined)
     const store: SessionStore = {
       load: vi.fn().mockResolvedValue(undefined),
       save: saveSpy,
       remove: vi.fn().mockResolvedValue(undefined),
     }
-    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2 })
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2, distinctSessionIds: true })
     const runtime = buildRuntime(fake, { store })
     const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const auxKey: AcpSessionKey = { kind: "aux", openCodeSessionID: "ses_1", requestKind: "title" }
     try {
-      await (await runtime.startTurn(
-        { key: { kind: "aux", openCodeSessionID: "ses_1", requestKind: "title" }, modelId, contents },
-        sink,
-      )).done
-      expect(saveSpy).not.toHaveBeenCalled()
+      await (await runtime.startTurn({ key: auxKey, modelId, contents }, sink)).done
+      expect(saveSpy).toHaveBeenCalledTimes(1)
+      const record = saveSpy.mock.calls[0]![0]!
+      expect(record.keyID).toBe(sessionKeyId(auxKey))
+      expect(record.openCodeSessionID).toBe("ses_1")
+      expect(typeof record.agySessionID).toBe("string")
       expect(methodCount("session/new")).toBe(1)
     } finally {
       await runtime.dispose()
@@ -1059,6 +1096,214 @@ describe("AcpRuntime", () => {
       expect(
         sinkUpdates.some((update) => String(update.update["sessionUpdate"]) === "tool_call"),
       ).toBe(true)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+})
+
+describe("AcpRuntime auxiliary session isolation", () => {
+  const modelA = "gemini-4-neon-high"
+  const modelB = "claude-opus-5-5"
+  const profile: ProfileInfo = {
+    id: "alpha",
+    home: "/state/profiles/alpha/home",
+    builtin: false,
+    ownership: "plugin",
+    currentDefault: false,
+  }
+
+  function auxKey(requestKind: "title" | "compaction" | "generate"): AcpSessionKey {
+    return { kind: "aux", openCodeSessionID: "ses_multi", requestKind }
+  }
+
+  it("gives primary, title, compaction and generate four distinct agy sessions and four persisted records", async () => {
+    const saveSpy = vi.fn().mockResolvedValue(undefined)
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: saveSpy,
+      remove: vi.fn().mockResolvedValue(undefined),
+    }
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 4, distinctSessionIds: true })
+    const runtime = buildRuntime(fake, { store })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const keys: AcpSessionKey[] = [
+      { kind: "primary", openCodeSessionID: "ses_multi" },
+      auxKey("title"),
+      auxKey("compaction"),
+      auxKey("generate"),
+    ]
+    const sessionIds: string[] = []
+    try {
+      for (const k of keys) {
+        const outcome = await (await runtime.startTurn({ key: k, modelId: modelA, contents, profile }, sink)).done
+        sessionIds.push(outcome.sessionId)
+      }
+      expect(new Set(sessionIds).size).toBe(4)
+      expect(methodCount("session/new")).toBe(4)
+      expect(saveSpy).toHaveBeenCalledTimes(4)
+      const keyIDs = saveSpy.mock.calls.map((call) => call[0]!.keyID)
+      expect(keyIDs).toEqual([
+        sessionKeyId({ kind: "primary", openCodeSessionID: "ses_multi" }),
+        sessionKeyId({ kind: "aux", openCodeSessionID: "ses_multi", requestKind: "title" }),
+        sessionKeyId({ kind: "aux", openCodeSessionID: "ses_multi", requestKind: "compaction" }),
+        sessionKeyId({ kind: "aux", openCodeSessionID: "ses_multi", requestKind: "generate" }),
+      ])
+      for (const call of saveSpy.mock.calls) {
+        const record = call[0]!
+        expect(record.openCodeSessionID).toBe("ses_multi")
+        expect(typeof record.agySessionID).toBe("string")
+        expect(typeof record.keyID).toBe("string")
+      }
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("reuses the same aux function's agy session id across calls", async () => {
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 4, distinctSessionIds: true })
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const firstContents: GeminiContent[] = [{ role: "user", parts: [{ text: "u1" }] }]
+    const secondContents: GeminiContent[] = [
+      { role: "user", parts: [{ text: "u1" }] },
+      { role: "user", parts: [{ text: "u2" }] },
+    ]
+    try {
+      const first = await (
+        await runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents: firstContents, profile }, sink)
+      ).done
+      const second = await (
+        await runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents: secondContents, profile }, sink)
+      ).done
+      expect(second.sessionId).toBe(first.sessionId)
+      expect(methodCount("session/new")).toBe(1)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("serialises concurrent calls for the same aux function while title and generate overlap", async () => {
+    const { fake, methodCount } = spawnSpy("pong", { holdPrompt: true, sessionCount: 4, distinctSessionIds: true })
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const title1 = runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents, profile }, sink)
+      const generate = runtime.startTurn({ key: auxKey("generate"), modelId: modelB, contents, profile }, sink)
+      const title2 = runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents, profile }, sink)
+
+      // title1 is dispatched first and its prompt is held (first prompt of the
+      // fake). generate is a different function, so it overlaps and completes.
+      const title1Handle = await title1
+      const generateHandle = await generate
+      const generateOutcome = await generateHandle.done
+      expect(typeof generateOutcome.sessionId).toBe("string")
+      expect(title1Handle).toBeDefined()
+      // Different functions overlap: two prompts dispatched so far.
+      expect(methodCount("session/prompt")).toBe(2)
+      // Same function serialises: title2 must not start until title1 completes.
+      const settled2 = await Promise.race([
+        title2.then((): string => "done"),
+        new Promise<string>((resolve) => { setTimeout(() => resolve("pending"), 50) }),
+      ])
+      expect(settled2).toBe("pending")
+
+      fake.releasePrompt()
+      await title1Handle.done
+      const title2Handle = await title2
+      await title2Handle.done
+      expect(methodCount("session/prompt")).toBe(3)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("sends each aux session's own model and variant to setModel", async () => {
+    const setModelCalls: string[] = []
+    const { fake } = spawnSpy("pong", { sessionCount: 4, distinctSessionIds: true, setModelCalls })
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await (await runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents, profile }, sink)).done
+      await (await runtime.startTurn({ key: auxKey("generate"), modelId: modelB, contents, profile }, sink)).done
+      expect(setModelCalls).toContain(modelA)
+      expect(setModelCalls).toContain(modelB)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+})
+
+describe("AcpRuntime auxiliary tool guard", () => {
+  const modelA = "gemini-4-neon-high"
+  const profile: ProfileInfo = {
+    id: "alpha",
+    home: "/state/profiles/alpha/home",
+    builtin: false,
+    ownership: "plugin",
+    currentDefault: false,
+  }
+
+  function auxKey(requestKind: "title" | "compaction" | "generate"): AcpSessionKey {
+    return { kind: "aux", openCodeSessionID: "ses_guard", requestKind }
+  }
+
+  it("prepare runs only for aux keys, after establishment and before prompt", async () => {
+    const prepare = vi.fn().mockResolvedValue(undefined)
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2, distinctSessionIds: true })
+    const runtime = buildRuntime(fake, { auxiliaryTools: { prepare } })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await (await runtime.startTurn({ key, modelId: modelA, contents, profile }, sink)).done
+      expect(prepare).not.toHaveBeenCalled()
+
+      const auxOutcome = await (
+        await runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents, profile }, sink)
+      ).done
+      expect(prepare).toHaveBeenCalledTimes(1)
+      const [input] = prepare.mock.calls[0]!
+      expect(input.sessionId).toBe(auxOutcome.sessionId)
+      expect(input.profile).toBe(profile)
+      expect(input.conn).toBeDefined()
+      expect(methodCount("session/prompt")).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("a failing prepare rejects only that aux turn while the primary continues", async () => {
+    const prepare = vi.fn().mockRejectedValue(new Error("guard down"))
+    const { fake } = spawnSpy("pong", { sessionCount: 6, distinctSessionIds: true })
+    const runtime = buildRuntime(fake, { auxiliaryTools: { prepare } })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const primary = await (await runtime.startTurn({ key, modelId: modelA, contents, profile }, sink)).done
+      expect(typeof primary.sessionId).toBe("string")
+
+      await expect(
+        runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents, profile }, sink),
+      ).rejects.toThrow("guard down")
+
+      // The primary turn still runs after the aux failure.
+      const again = await (await runtime.startTurn({ key, modelId: modelA, contents, profile }, sink)).done
+      expect(typeof again.sessionId).toBe("string")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("the guard double records the target agy session id and profile id", async () => {
+    const prepare = vi.fn().mockResolvedValue(undefined)
+    const { fake } = spawnSpy("pong", { sessionCount: 2, distinctSessionIds: true })
+    const runtime = buildRuntime(fake, { auxiliaryTools: { prepare } })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      await (await runtime.startTurn({ key: auxKey("compaction"), modelId: modelA, contents, profile }, sink)).done
+      expect(prepare).toHaveBeenCalledTimes(1)
+      const [input] = prepare.mock.calls[0]!
+      expect(typeof input.sessionId).toBe("string")
+      expect(input.sessionId.length).toBeGreaterThan(0)
+      expect(input.profile).toBe(profile)
     } finally {
       await runtime.dispose()
     }

@@ -1513,3 +1513,38 @@ describe("resolveAcpMode", () => {
     expect(resolveAcpMode("plan", "title")).toBeUndefined()
   })
 })
+
+describe("AcpTransport auxRequests skip", () => {
+  it("rejects each aux kind locally with zero spawns while a primary request still runs", async () => {
+    let spawnCount = 0
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), auxRequests: "skip", idleMs: 5000, permissionFallback: "deny" },
+      cwd: "/tmp/agy-acp-transport-skip-test",
+      spawnProcess: () => {
+        spawnCount += 1
+        return createFakeAgy("pong")
+      },
+    })
+    try {
+      for (const kind of ["title", "compaction", "generate"] as const) {
+        await expect(
+          post(transport, "gemini-4-neon-high", { contents: contents("x") }, true, {
+            "x-opencode-acp-kind": kind,
+          }),
+        ).rejects.toThrow(`auxiliary ${kind} requests are disabled`)
+      }
+      // No agy child was spawned for any aux request.
+      expect(spawnCount).toBe(0)
+      // A primary request is unaffected and spawns normally.
+      const res = await post(transport, "gemini-4-neon-high", { contents: contents("ping") }, false, {
+        "x-opencode-session-id": "ses_skip",
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.candidates?.[0]?.content?.parts?.[0]?.text).toBe("PONG")
+      expect(spawnCount).toBe(1)
+    } finally {
+      await transport.dispose()
+    }
+  })
+})

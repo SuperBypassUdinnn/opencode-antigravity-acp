@@ -4,6 +4,7 @@ import { createOpencodeSessionStore } from "./opencode-session-store"
 
 const record: AcpSessionRecord = {
   v: 1,
+  keyID: "primary:ses_abc",
   openCodeSessionID: "ses_abc",
   agySessionID: "agy_123",
   modelID: "gemini-2.5",
@@ -31,24 +32,24 @@ describe("opencode session store", () => {
     },
   })
 
-  it("round-trips a record", async () => {
+  it("round-trips a record keyed by keyID", async () => {
     await store.save(record)
-    expect(await store.load("ses_abc")).toEqual(record)
+    expect(await store.load("primary:ses_abc")).toEqual(record)
   })
 
-  it("returns undefined for an unknown session", async () => {
-    expect(await store.load("ses_missing")).toBeUndefined()
+  it("returns undefined for an unknown key", async () => {
+    expect(await store.load("primary:ses_missing")).toBeUndefined()
   })
 
-  it("removes a record", async () => {
+  it("removes a record by keyID", async () => {
     await store.save(record)
-    await store.remove("ses_abc")
-    expect(await store.load("ses_abc")).toBeUndefined()
+    await store.remove("primary:ses_abc")
+    expect(await store.load("primary:ses_abc")).toBeUndefined()
   })
 
   it("ignores a record with an unknown version", async () => {
     await store.save({ ...record, v: 99 } as unknown as AcpSessionRecord)
-    expect(await store.load("ses_abc")).toBeUndefined()
+    expect(await store.load("primary:ses_abc")).toBeUndefined()
   })
 
   it("surfaces storage errors to the caller", async () => {
@@ -84,33 +85,33 @@ describe("opencode session store", () => {
     it("defaults the namespace to 'default'", async () => {
       const { storage, defaultStore } = makeStores()
       await defaultStore.save(record)
-      expect(storage.has("acp/session/default/ses_abc")).toBe(true)
-      expect(await defaultStore.load("ses_abc")).toEqual(record)
+      expect(storage.has("acp/session/default/primary:ses_abc")).toBe(true)
+      expect(await defaultStore.load("primary:ses_abc")).toEqual(record)
     })
 
     it("prefixes keys with acp/session/<namespace>/", async () => {
       const { storage, namedStore } = makeStores()
       await namedStore.save(record)
-      expect(storage.has("acp/session/alpha/ses_abc")).toBe(true)
-      expect(storage.has("acp/session/default/ses_abc")).toBe(false)
-      expect(await namedStore.load("ses_abc")).toEqual(record)
+      expect(storage.has("acp/session/alpha/primary:ses_abc")).toBe(true)
+      expect(storage.has("acp/session/default/primary:ses_abc")).toBe(false)
+      expect(await namedStore.load("primary:ses_abc")).toEqual(record)
     })
 
     it("isolates identical session ids across namespaces", async () => {
       const { storage, defaultStore, namedStore } = makeStores()
-      const alphaRecord = { ...record, agySessionID: "agy-alpha" }
-      const defaultRecord = { ...record, agySessionID: "agy-default" }
+      const alphaRecord = { ...record, keyID: "aux:ses_abc:title", agySessionID: "agy-alpha" }
+      const defaultRecord = { ...record, keyID: "primary:ses_abc", agySessionID: "agy-default" }
       await namedStore.save(alphaRecord)
       await defaultStore.save(defaultRecord)
-      expect(await namedStore.load("ses_abc")).toEqual(alphaRecord)
-      expect(await defaultStore.load("ses_abc")).toEqual(defaultRecord)
+      expect(await namedStore.load("aux:ses_abc:title")).toEqual(alphaRecord)
+      expect(await defaultStore.load("primary:ses_abc")).toEqual(defaultRecord)
     })
 
     it("removes only the namespaced record", async () => {
       const { storage, namedStore } = makeStores()
       await namedStore.save(record)
-      await namedStore.remove("ses_abc")
-      expect(await namedStore.load("ses_abc")).toBeUndefined()
+      await namedStore.remove("primary:ses_abc")
+      expect(await namedStore.load("primary:ses_abc")).toBeUndefined()
     })
   })
 })

@@ -50,6 +50,7 @@ import type {
   ToolPartGateway,
 } from "./ports"
 import { createOpencodePermissionGateway } from "./host/opencode-permission-gateway"
+import type { ProfileInfo } from "../profiles/service"
 import { XHIGH_TIER_BUDGET } from "../config/models"
 
 /**
@@ -216,10 +217,16 @@ export interface AcpTransportConfig {
   permissionWaitMs?: number
   mcp?: McpCatalog
   forms?: FormGateway
+  // Whether auxiliary (title/compaction/generate) requests proceed through agy
+  // ("agy") or are rejected locally before spawning ("skip").
+  auxRequests?: "agy" | "skip"
   // Per-profile spawn environment (HOME set to the profile home, credential
   // variables stripped). Used as-is for the agy child; real HOME is never merged
   // back in. AGY_CLI_DISABLE_AUTO_UPDATE is always added by the connection.
   spawnEnv?: NodeJS.ProcessEnv
+  // The profile this transport's stack runs under, passed to auxiliary turns so
+  // the guard can enforce the per-profile deny-all settings.
+  profile?: ProfileInfo
   // Display-only tool part gateway: reflects agy tool calls into the OpenCode
   // transcript as native tool parts on cores that expose ctx.session.toolPart.
   // Undefined on older cores; the synthesizer then narrates tool calls as text.
@@ -242,6 +249,7 @@ export class AcpTransport {
   private readonly identity: SessionIdentity
   private readonly store: SessionStore
   private readonly config: AcpTransportConfig
+  private readonly profile: ProfileInfo | undefined
 
   constructor(opts: {
     config: AcpTransportConfig
@@ -253,10 +261,12 @@ export class AcpTransport {
     registry?: ChildRegistry
     permission?: PermissionGateway
     forms?: FormGateway
+    profile?: ProfileInfo
   }) {
     this.config = opts.config
     this.identity = opts.identity ?? createOpencodeSessionIdentity()
     this.store = opts.store ?? createMemorySessionStore()
+    this.profile = opts.profile
     this.runtime =
       opts.runtime ??
       new AcpRuntime({
@@ -349,6 +359,14 @@ export class AcpTransport {
     const sessionID = headers.get("x-opencode-session-id") ?? headers.get("x-opencode-session") ?? undefined
     const requestKind = requestKindFromHeader(headers.get("x-opencode-acp-kind") ?? undefined)
     const key = this.identity.resolve({ sessionID, requestKind })
+    // With acp_aux_requests=skip, auxiliary request kinds are rejected locally
+    // before any agy session is established or spawned. Primary requests are
+    // unaffected.
+    if (this.config.auxRequests === "skip" && requestKind !== "primary") {
+      throw new Error(
+        `auxiliary ${requestKind} requests are disabled: acp_aux_requests is set to "skip"`,
+      )
+    }
     const agentHeader = headers.get("x-opencode-agent") ?? undefined
     const mode = resolveAcpMode(agentHeader, requestKind)
     // A turn is headless when OpenCode does not identify its client (the
@@ -377,7 +395,7 @@ export class AcpTransport {
     synthesizer.start()
 
     const handle = await this.runtime.startTurn(
-      { key, modelId, contents, systemPrompt, headless, thoughtLevel, mode },
+      { key, modelId, contents, systemPrompt, headless, thoughtLevel, mode, profile: this.profile },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
     // The prompt frame was written to agy when startTurn resolved: attribute

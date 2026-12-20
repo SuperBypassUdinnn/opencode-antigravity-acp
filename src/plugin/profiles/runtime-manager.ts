@@ -19,7 +19,9 @@ import { childRegistry } from "../acp/child-registry"
 import { createOpencodeSessionIdentity } from "../acp/host/opencode-session-identity"
 import { createOpencodeSessionStore, type OpencodeStorage } from "../acp/host/opencode-session-store"
 import { createVerifiedWindowStore } from "../acp/verified-window"
-import type { FormGateway, McpCatalog, PermissionGateway, SessionIdentity } from "../acp/ports"
+import type { AcpRequestKind, FormGateway, McpCatalog, PermissionGateway, SessionIdentity } from "../acp/ports"
+import { sessionKeyId } from "../acp/ports"
+import { createAuxiliaryToolGuard, type AuxiliaryToolGuard } from "../acp/aux-guard"
 import { createSessionProfileStore, type SessionProfileStore } from "./store"
 import { buildProfileEnvironment } from "./dotfiles"
 import type { ProfileInfo } from "./service"
@@ -55,6 +57,9 @@ export interface ProfileRuntimeManagerOptions {
   // The validated acp_auto_compact_override text (e.g. "85%"). Applied only
   // through the profile stack spawn environment, never process-wide.
   autoCompactOverride?: string
+  // Auxiliary tool guard (S7) enforced for every auxiliary turn on this
+  // profile's stacks before the prompt is delivered.
+  auxiliaryTools?: AuxiliaryToolGuard
 }
 
 /**
@@ -84,6 +89,9 @@ export class ProfileRuntimeManager {
   // The compaction env value last used to create each profile's stack, so a
   // change to the effective override disposes and recreates the stack.
   private readonly stackEnv = new Map<string, string | undefined>()
+  // Auxiliary tool guard (S7) enforced for every auxiliary turn on this
+  // profile's stacks before the prompt is delivered.
+  private readonly auxiliaryTools: AuxiliaryToolGuard | undefined
 
   constructor(opts: ProfileRuntimeManagerOptions) {
     this.sessionBindings = opts.sessionBindings
@@ -167,10 +175,17 @@ export class ProfileRuntimeManager {
    */
   private async clearStoredRecordsForProfile(profileID: string, oldStore: ReturnType<typeof createOpencodeSessionStore> | undefined): Promise<void> {
     const bindings = await this.sessionBindings.bindings()
+    const auxKinds: ("title" | "compaction" | "generate")[] = ["title", "compaction", "generate"]
     for (const [sessionID, boundProfile] of Object.entries(bindings)) {
       if (boundProfile !== profileID) continue
       await this.sessionBindings.remove(sessionID)
-      await oldStore?.remove(sessionID).catch(() => undefined)
+      const keyIDs = [
+        sessionKeyId({ kind: "primary", openCodeSessionID: sessionID }),
+        ...auxKinds.map((kind) => sessionKeyId({ kind: "aux", openCodeSessionID: sessionID, requestKind: kind })),
+      ]
+      for (const keyID of keyIDs) {
+        await oldStore?.remove(keyID).catch(() => undefined)
+      }
     }
   }
 
@@ -190,18 +205,18 @@ export class ProfileRuntimeManager {
       return false
     }
     try {
-      return (await store.load(sessionID)) !== undefined
+      return (await store.load(sessionKeyId({ kind: "primary", openCodeSessionID: sessionID }))) !== undefined
     } catch {
       return false
     }
   }
 
-  async clearSession(sessionID: string): Promise<void> {
+  async clearSession(sessionID: string, scope: "all" | AcpRequestKind = "all"): Promise<void> {
     const previous = await this.sessionBindings.get(sessionID)
     if (previous !== undefined) {
       const stack = this.stacks.get(previous)
       if (stack !== undefined) {
-        stack.runtime.forgetSession(sessionID)
+        stack.runtime.forgetSession(sessionID, scope)
       }
     }
     await this.sessionBindings.remove(sessionID)
@@ -262,6 +277,7 @@ export class ProfileRuntimeManager {
       forms: this.forms,
       onDiagnostic: this.onDiagnostic,
       verifiedWindowStore,
+      auxiliaryTools: this.auxiliaryTools,
       // Bench this profile when the runtime surfaces a benching notice. The
       // health store persists it so the bench survives restarts and disposal.
       onNotice: (notice: AcpNotice): void => {
@@ -289,6 +305,7 @@ export class ProfileRuntimeManager {
       registry: this.registry,
       permission: this.permission,
       forms: this.forms,
+      profile,
     })
     return { transport, runtime, dispose: () => transport.dispose() }
   }

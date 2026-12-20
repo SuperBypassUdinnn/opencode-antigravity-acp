@@ -9,6 +9,7 @@ export type AcpSessionKey =
 
 export interface AcpSessionRecord {
   v: 1
+  keyID: string
   openCodeSessionID: string
   agySessionID: string
   modelID: string
@@ -61,9 +62,9 @@ export interface SessionIdentity {
 }
 
 export interface SessionStore {
-  load(openCodeSessionID: string): Promise<AcpSessionRecord | undefined>
+  load(keyID: string): Promise<AcpSessionRecord | undefined>
   save(record: AcpSessionRecord): Promise<void>
-  remove(openCodeSessionID: string): Promise<void>
+  remove(keyID: string): Promise<void>
 }
 
 export interface PermissionGateway {

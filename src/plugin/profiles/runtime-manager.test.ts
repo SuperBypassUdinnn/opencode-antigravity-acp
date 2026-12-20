@@ -185,6 +185,7 @@ describe("ProfileRuntimeManager", () => {
     await sessionBindings.set("ses_1", "alpha")
     const record = {
       v: 1 as const,
+      keyID: "primary:ses_1",
       openCodeSessionID: "ses_1",
       agySessionID: "agy_1",
       modelID: "gemini-4-neon-high",
@@ -291,7 +292,17 @@ describe("ProfileRuntimeManager getStackForModel", () => {
 
     // Persist a session record and binding for the profile.
     await sessionBindings.set("ses_1", "alpha")
-    await storage.set("acp/session/alpha/ses_1", { v: 1, agySessionID: "s1", modelID: "m", fingerprints: [], mcpServers: [], mcpSignature: "x", updatedAt: new Date().toISOString() })
+    await storage.set("acp/session/alpha/primary:ses_1", {
+      v: 1,
+      keyID: "primary:ses_1",
+      openCodeSessionID: "ses_1",
+      agySessionID: "s1",
+      modelID: "m",
+      fingerprints: [],
+      mcpServers: [],
+      mcpSignature: "x",
+      updatedAt: new Date().toISOString(),
+    })
 
     manager.setCompactionOverride("50%")
     const stack2 = await manager.getStackForModel(alphaInfo(), "gemini-4-neon-high")
@@ -301,7 +312,7 @@ describe("ProfileRuntimeManager getStackForModel", () => {
     expect(getSpawnedEnvs()[0]!.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("50%")
     // The persisted record and binding were cleared for full replay.
     expect(await sessionBindings.get("ses_1")).toBeUndefined()
-    expect(await storage.get("acp/session/alpha/ses_1")).toBeUndefined()
+    expect(await storage.get("acp/session/alpha/primary:ses_1")).toBeUndefined()
     await manager.dispose()
   })
 
@@ -313,16 +324,16 @@ describe("ProfileRuntimeManager getStackForModel", () => {
 
     await sessionBindings.set("ses-a", "alpha")
     await sessionBindings.set("ses-b", "other")
-    await storage.set("acp/session/alpha/ses-a", { v: 1 })
-    await storage.set("acp/session/other/ses-b", { v: 1 })
+    await storage.set("acp/session/alpha/primary:ses-a", { v: 1, keyID: "primary:ses-a", openCodeSessionID: "ses-a" })
+    await storage.set("acp/session/other/primary:ses-b", { v: 1, keyID: "primary:ses-b", openCodeSessionID: "ses-b" })
 
     manager.setCompactionOverride("50%")
     await manager.getStackForModel(alphaInfo(), "gemini-4-neon-high")
     // Alpha's records cleared; other's retained.
     expect(await sessionBindings.get("ses-a")).toBeUndefined()
-    expect(await storage.get("acp/session/alpha/ses-a")).toBeUndefined()
+    expect(await storage.get("acp/session/alpha/primary:ses-a")).toBeUndefined()
     expect(await sessionBindings.get("ses-b")).toBe("other")
-    expect(await storage.get("acp/session/other/ses-b")).toBeDefined()
+    expect(await storage.get("acp/session/other/primary:ses-b")).toBeDefined()
     await manager.dispose()
   })
 })

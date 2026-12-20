@@ -15,15 +15,16 @@ export interface OpencodeStorage {
 export function createOpencodeSessionStore(storage: OpencodeStorage, namespace: string = "default"): SessionStore {
   const prefix = `${ACP_SESSION_STORAGE_PREFIX}${namespace}/`
   return {
-    async load(openCodeSessionID) {
-      const raw = await storage.get(`${prefix}${openCodeSessionID}`)
+    async load(keyID) {
+      const raw = await storage.get(`${prefix}${keyID}`)
       if (!raw || typeof raw !== "object") return undefined
       const record = raw as Partial<AcpSessionRecord>
       if (record.v !== 1) return undefined
       if (typeof record.agySessionID !== "string") return undefined
       return {
         v: 1,
-        openCodeSessionID: record.openCodeSessionID ?? openCodeSessionID,
+        keyID: record.keyID ?? keyID,
+        openCodeSessionID: record.openCodeSessionID ?? keyID,
         agySessionID: record.agySessionID,
         modelID: record.modelID ?? "",
         fingerprints: Array.isArray(record.fingerprints) ? record.fingerprints : [],
@@ -33,10 +34,10 @@ export function createOpencodeSessionStore(storage: OpencodeStorage, namespace: 
       }
     },
     async save(record) {
-      await storage.set(`${prefix}${record.openCodeSessionID}`, record)
+      await storage.set(`${prefix}${record.keyID}`, record)
     },
-    async remove(openCodeSessionID) {
-      await storage.remove(`${prefix}${openCodeSessionID}`)
+    async remove(keyID) {
+      await storage.remove(`${prefix}${keyID}`)
     },
   }
 }

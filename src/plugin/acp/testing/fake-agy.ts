@@ -31,6 +31,10 @@ interface FakeOpts {
   holdPrompt?: boolean
   /** Emit the probe-exact TOS notice on the Nth session/prompt call (1-based). */
   noticeOnPrompt?: number
+  /** When true, session/new returns an incrementing session id per accepted
+   *  session instead of always "fake-session-1". Used to assert that distinct
+   *  session keys obtain distinct agy session ids. */
+  distinctSessionIds?: boolean
   /** When set, session/load emits the probe-exact TOS notice via onUpdate before replying. */
   noticeOnLoad?: boolean
   /** When set, session/new rejects when a `_meta` param is present (systemPrompt.append meta rejection). */
@@ -87,6 +91,7 @@ export function createFakeAgy(
   let closed = false
   let sessionsAccepted = 0
   let promptCalls = 0
+  let nextSessionIndex = 1
   // The held end_turn reply when holdPrompt is set: the first session/prompt is
   // notified but not answered until releasePrompt() is called. Only the first
   // prompt is held; subsequent prompts reply normally.
@@ -272,7 +277,7 @@ export function createFakeAgy(
           break
         }
         sessionsAccepted++
-        const sessionId = "fake-session-1"
+        const sessionId = opts.distinctSessionIds ? `fake-session-${nextSessionIndex++}` : "fake-session-1"
         reply(id as number | string, {
           sessionId,
           models: {

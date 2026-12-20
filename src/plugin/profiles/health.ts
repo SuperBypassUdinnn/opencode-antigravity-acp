@@ -17,6 +17,7 @@ import type { OpencodeStorage } from "../acp/host/opencode-session-store"
 import { createOpencodeSessionStore } from "../acp/host/opencode-session-store"
 import type { ProfileRuntimeManager } from "./runtime-manager"
 import type { SessionProfileStore } from "./store"
+import { sessionKeyId } from "../acp/ports"
 
 export type BenchKind = "tos_disabled" | "verification_required" | "license_required"
 
@@ -162,8 +163,17 @@ export class ProfileHealthService implements ProfileHealthService {
     await this.deps.manager.clearProfile(profileID)
 
     const store = createOpencodeSessionStore(this.deps.storage, profileID)
+    const auxKinds: ("title" | "compaction" | "generate")[] = ["title", "compaction", "generate"]
     for (const sessionID of sessionsForProfile) {
-      await store.remove(sessionID).catch(() => undefined)
+      const keyIDs = [
+        sessionKeyId({ kind: "primary", openCodeSessionID: sessionID }),
+        ...auxKinds.map((kind) =>
+          sessionKeyId({ kind: "aux", openCodeSessionID: sessionID, requestKind: kind }),
+        ),
+      ]
+      for (const keyID of keyIDs) {
+        await store.remove(keyID).catch(() => undefined)
+      }
     }
   }
 }

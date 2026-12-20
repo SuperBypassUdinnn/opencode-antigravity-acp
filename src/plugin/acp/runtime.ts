@@ -56,6 +56,7 @@ import type {
   AcpMcpServer,
   AcpPermissionDecision,
   AcpPermissionRequest,
+  AcpRequestKind,
   AcpSessionKey,
   AcpSessionRecord,
   FormGateway,
@@ -66,7 +67,9 @@ import type {
 } from "./ports"
 import { isPrimaryKey, sessionKeyId } from "./ports"
 import { mcpSignature } from "./mcp-mirror"
+import type { AuxiliaryToolGuard } from "./aux-guard"
 import type { VerifiedWindow } from "./verified-window"
+import type { ProfileInfo } from "../profiles/service"
 import { managedGeminiDir } from "../config/schema"
 
 /**
@@ -120,6 +123,10 @@ export interface AcpRuntimeOptions {
   // persists attributed context occupancy under per-model keys so concurrent
   // sessions for different models never clobber each other.
   verifiedWindowStore?: { read(modelId: string): Promise<VerifiedWindow | undefined>; write(modelId: string, window: VerifiedWindow): Promise<void> }
+  // Auxiliary tool guard: enforced for non-primary (auxiliary) turns before the
+  // prompt is delivered. Uses the S7 deny-all mechanism so aux sessions execute
+  // no workspace tools.
+  auxiliaryTools?: AuxiliaryToolGuard
 }
 
 export interface AcpTurnInput {
@@ -139,6 +146,10 @@ export interface AcpTurnInput {
   // `x-opencode-agent` header via `resolveAcpMode`; undefined leaves agy's
   // default in place and never sends `session/set_config_option("mode")`.
   mode?: string
+  // The profile the turn runs under. Required for auxiliary turns so the
+  // auxiliary tool guard can enforce the per-profile deny-all settings; absent
+  // for primary turns.
+  profile?: ProfileInfo
 }
 
 export interface AcpTurnSink {
@@ -226,6 +237,9 @@ export class AcpRuntime {
     read(modelId: string): Promise<VerifiedWindow | undefined>
     write(modelId: string, window: VerifiedWindow): Promise<void>
   }
+  // Auxiliary tool guard (S7), enforced for non-primary turns before the
+  // prompt is delivered.
+  private readonly auxiliaryTools?: AuxiliaryToolGuard
   // Last applied session config values per agy session id, so a reused session
   // only receives `session/set_config_option` for values that changed.
   private readonly appliedConfig = new Map<string, { thoughtLevel?: string; mode?: string }>()
@@ -251,6 +265,7 @@ export class AcpRuntime {
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
     this.onNotice = opts.onNotice
     this.verifiedWindowStore = opts.verifiedWindowStore
+    this.auxiliaryTools = opts.auxiliaryTools
   }
 
   /**
@@ -552,7 +567,7 @@ export class AcpRuntime {
       throw new Error(`${this.noticeMessage}${this.noticeAppealUrl ? " " + this.noticeAppealUrl : ""}`.trim())
     }
 
-    const queueKey = input.key.openCodeSessionID
+    const queueKey = sessionKeyId(input.key)
     let previous = this.sessionQueues.get(queueKey) ?? Promise.resolve()
 
     let doneResolve!: (value: AcpTurnOutcome) => void
@@ -640,32 +655,30 @@ export class AcpRuntime {
     }
 
     const key = sessionKeyId(input.key)
-    if (isPrimaryKey(input.key)) {
-      this.sessionOpenCodeIDs.set(key, input.key.openCodeSessionID)
-    }
+    this.sessionOpenCodeIDs.set(key, input.key.openCodeSessionID)
 
     // Reasoning is stored in OpenCode and never replayed to agy: filter
     // reasoning parts from the outgoing contents before planning the turn and
     // before any fingerprint is computed (spec D7, 10).
     const contents = filterReasoningParts(input.contents)
 
-    // Restore the persisted record for primary keys so the plan uses the
-    // stored fingerprints and agy session id instead of the in-memory map
-    // alone. A storage failure degrades to a warning and the in-memory state.
+    // Restore the persisted record so the plan uses the stored fingerprints and
+    // agy session id instead of the in-memory map alone. Applies to primary and
+    // auxiliary keys alike, each persisted under its own keyed id. A storage
+    // failure degrades to a warning and the in-memory state.
     let persisted: AcpSessionRecord | undefined
-    if (isPrimaryKey(input.key)) {
-      try {
-        const record = await this.store.load(input.key.openCodeSessionID)
-        persisted = record
-        if (record) {
-          this.sessionMap.restore(key, record.agySessionID, record.modelID, record.fingerprints)
-        }
-      } catch (error) {
-        this.onDiagnostic("warn", "ACP: failed to load persisted session record", {
-          openCodeSessionID: input.key.openCodeSessionID,
-          error: String(error),
-        })
+    try {
+      const record = await this.store.load(key)
+      persisted = record
+      if (record) {
+        this.sessionMap.restore(key, record.agySessionID, record.modelID, record.fingerprints)
       }
+    } catch (error) {
+      this.onDiagnostic("warn", "ACP: failed to load persisted session record", {
+        keyID: key,
+        openCodeSessionID: input.key.openCodeSessionID,
+        error: String(error),
+      })
     }
 
     const plan = this.sessionMap.planTurn(key, contents)
@@ -839,6 +852,16 @@ export class AcpRuntime {
       })
     }
 
+    // Auxiliary turns enforce the S7 tool-free mechanism before any prompt is
+    // delivered: the guard verifies/ensures the deny-all settings on the
+    // auxiliary connection path. A guard failure rejects only this aux turn;
+    // primary turns are unaffected and no prompt contents enter the guard.
+    // The transport always supplies the profile for auxiliary turns; a missing
+    // profile fails the guard closed.
+    if (!isPrimaryKey(input.key) && this.auxiliaryTools !== undefined) {
+      await this.auxiliaryTools.prepare({ conn, sessionId, profile: input.profile! })
+    }
+
     this.beginActivity()
     this.headlessByAgySession.set(sessionId, input.headless === true)
     let failure: Error | null = null
@@ -944,56 +967,71 @@ export class AcpRuntime {
       this.sessionMap.commitFresh(key, sessionId, newDeltaModelId, contents)
     }
 
-    // Persist the record after every successful primary turn. A storage
-    // failure degrades to a warning and keeps the in-memory state.
-    if (isPrimaryKey(input.key)) {
-      const mapped = this.sessionMap.get(key)
-      if (mapped) {
-        const record: AcpSessionRecord = {
-          v: 1,
+    // Persist the record after every successful turn, primary and auxiliary
+    // alike, each keyed by its own session key id. A storage failure degrades
+    // to a warning and keeps the in-memory state.
+    const mapped = this.sessionMap.get(key)
+    if (mapped) {
+      const record: AcpSessionRecord = {
+        v: 1,
+        keyID: key,
+        openCodeSessionID: input.key.openCodeSessionID,
+        agySessionID: mapped.agySessionId,
+        modelID: mapped.modelId,
+        fingerprints: [...mapped.fingerprints],
+        // Only server names and the signature are persisted: environment
+        // values, headers, and URLs never reach plugin storage.
+        mcpServers: mcpServers.map((server) => server.name),
+        mcpSignature: mcpSignature(mcpServers),
+        updatedAt: new Date().toISOString(),
+      }
+      try {
+        await this.store.save(record)
+      } catch (error) {
+        this.onDiagnostic("warn", "ACP: failed to persist session record", {
+          keyID: key,
           openCodeSessionID: input.key.openCodeSessionID,
-          agySessionID: mapped.agySessionId,
-          modelID: mapped.modelId,
-          fingerprints: [...mapped.fingerprints],
-          // Only server names and the signature are persisted: environment
-          // values, headers, and URLs never reach plugin storage.
-          mcpServers: mcpServers.map((server) => server.name),
-          mcpSignature: mcpSignature(mcpServers),
-          updatedAt: new Date().toISOString(),
-        }
-        try {
-          await this.store.save(record)
-        } catch (error) {
-          this.onDiagnostic("warn", "ACP: failed to persist session record", {
-            openCodeSessionID: input.key.openCodeSessionID,
-            error: String(error),
-          })
-          throw error
-        }
+          error: String(error),
+        })
+        throw error
       }
     }
   }
 
-  forgetSession(openCodeSessionID: string): void {
-    const key = sessionKeyId({ kind: "primary", openCodeSessionID })
-    const mapped = this.sessionMap.get(key)
-    if (mapped !== undefined) {
-      this.appliedConfig.delete(mapped.agySessionId)
+  forgetSession(openCodeSessionID: string, scope: "all" | AcpRequestKind = "all"): void {
+    const keys: string[] = []
+    if (scope === "all") {
+      keys.push(sessionKeyId({ kind: "primary", openCodeSessionID }))
+      keys.push(sessionKeyId({ kind: "aux", openCodeSessionID, requestKind: "title" }))
+      keys.push(sessionKeyId({ kind: "aux", openCodeSessionID, requestKind: "compaction" }))
+      keys.push(sessionKeyId({ kind: "aux", openCodeSessionID, requestKind: "generate" }))
+    } else if (scope === "primary") {
+      keys.push(sessionKeyId({ kind: "primary", openCodeSessionID }))
+    } else {
+      keys.push(sessionKeyId({ kind: "aux", openCodeSessionID, requestKind: scope }))
     }
-    this.sessionMap.delete(key)
-    this.sessionOpenCodeIDs.delete(key)
+    for (const key of keys) {
+      const mapped = this.sessionMap.get(key)
+      if (mapped !== undefined) {
+        this.appliedConfig.delete(mapped.agySessionId)
+      }
+      this.sessionMap.delete(key)
+      this.sessionOpenCodeIDs.delete(key)
+    }
     void this.forms?.cancelAll(openCodeSessionID).catch((error) => {
       this.onDiagnostic("warn", "ACP: failed to cancel pending forms", {
         openCodeSessionID,
         error: String(error),
       })
     })
-    void this.store.remove(openCodeSessionID).catch((error) => {
-      this.onDiagnostic("warn", "ACP: failed to remove persisted session record", {
-        openCodeSessionID,
-        error: String(error),
+    for (const key of keys) {
+      void this.store.remove(key).catch((error) => {
+        this.onDiagnostic("warn", "ACP: failed to remove persisted session record", {
+          keyID: key,
+          error: String(error),
+        })
       })
-    })
+    }
   }
 
   /**
@@ -1004,10 +1042,10 @@ export class AcpRuntime {
    */
   private invalidateAllSessions(): void {
     this.sessionMap.invalidateAll()
-    for (const openCodeSessionID of this.sessionOpenCodeIDs.values()) {
-      void this.store.remove(openCodeSessionID).catch((error) => {
+    for (const keyID of this.sessionOpenCodeIDs.keys()) {
+      void this.store.remove(keyID).catch((error) => {
         this.onDiagnostic("warn", "ACP: failed to remove persisted session record after invalidation", {
-          openCodeSessionID,
+          keyID,
           error: String(error),
         })
       })

@@ -31,6 +31,7 @@ import { ProfileService } from "./plugin/profiles/service.ts"
 import { createSessionProfileStore } from "./plugin/profiles/store.ts"
 import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./plugin/profiles/dotfiles.ts"
 import { createProfileHealthStore, ProfileHealthService } from "./plugin/profiles/health.ts"
+import { createAuxiliaryToolGuard } from "./plugin/acp/aux-guard.ts"
 import { deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "./plugin/compaction/alignment.ts"
 import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "./plugin/acp/model-windows.ts"
 
@@ -200,9 +201,11 @@ export const AntigravityV2Plugin = Plugin.define({
       maxConcurrentChildren: acpConfig.acp_max_concurrent_children,
       acp_thought_level: acpConfig.acp_thought_level,
       toolNarration: acpConfig.acp_tool_narration,
+      auxRequests: acpConfig.acp_aux_requests,
       ...(toolPartGateway ? { toolParts: toolPartGateway } : {}),
       onDiagnostic,
     }
+    const auxiliaryTools = createAuxiliaryToolGuard({ onDiagnostic })
     const manager = new ProfileRuntimeManager({
       sessionBindings,
       storage: ctx.storage,
@@ -218,6 +221,7 @@ export const AntigravityV2Plugin = Plugin.define({
       baseEnv: process.env,
       blockedVariables: S1_BLOCKED_ENV_VARIABLES,
       autoCompactOverride: acpConfig.acp_auto_compact_override,
+      auxiliaryTools,
       healthStore,
     })
     const profileService = new ProfileService({
