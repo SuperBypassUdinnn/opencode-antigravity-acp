@@ -1,4 +1,6 @@
-import type { ProviderModel } from "../types";
+export interface ProviderModel {
+  limit: { context: number; output: number };
+}
 
 export type ModelThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
 

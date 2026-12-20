@@ -50,8 +50,60 @@ import type {
   ToolPartGateway,
 } from "./ports"
 import { createOpencodePermissionGateway } from "./host/opencode-permission-gateway"
-import { extractVariantThinkingConfig } from "../request-helpers"
-import { budgetToGemini3Level } from "../transform/model-resolver"
+import { XHIGH_TIER_BUDGET } from "../config/models"
+
+/**
+ * Inlined from the deleted `src/plugin/request-helpers.ts`: extracts the
+ * variant thinking config from OpenCode's `providerOptions.google` and the
+ * `generationConfig` fallback. Only the fields used by `resolveAcpThinkingTier`
+ * are implemented.
+ */
+interface AcpVariantThinkingConfig {
+  thinkingLevel?: string
+  thinkingBudget?: number
+}
+
+function extractAcpVariantThinkingConfig(
+  providerOptions: Record<string, unknown> | undefined,
+  generationConfig?: Record<string, unknown> | undefined
+): AcpVariantThinkingConfig | undefined {
+  const result: AcpVariantThinkingConfig = {}
+  const google = (providerOptions?.google) as Record<string, unknown> | undefined
+  if (google) {
+    if (typeof google.thinkingLevel === "string") {
+      result.thinkingLevel = google.thinkingLevel
+    } else if (google.thinkingConfig && typeof google.thinkingConfig === "object") {
+      const tc = google.thinkingConfig as Record<string, unknown>
+      if (typeof tc.thinkingLevel === "string") {
+        result.thinkingLevel = tc.thinkingLevel
+      } else if (typeof tc.thinkingBudget === "number") {
+        result.thinkingBudget = tc.thinkingBudget
+      }
+    }
+  }
+  if (result.thinkingBudget === undefined && !result.thinkingLevel && generationConfig) {
+    if (generationConfig.thinkingConfig && typeof generationConfig.thinkingConfig === "object") {
+      const tc = generationConfig.thinkingConfig as Record<string, unknown>
+      if (typeof tc.thinkingLevel === "string") {
+        result.thinkingLevel = tc.thinkingLevel
+      } else if (typeof tc.thinkingBudget === "number") {
+        result.thinkingBudget = tc.thinkingBudget
+      }
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
+/**
+ * Inlined from the deleted `src/plugin/transform/model-resolver.ts`: converts a
+ * numeric thinking budget to a Gemini 3 thinking level.
+ */
+function budgetToAcpGemini3Level(budget: number): "low" | "medium" | "high" | "xhigh" {
+  if (budget >= XHIGH_TIER_BUDGET) return "xhigh"
+  if (budget <= 8192) return "low"
+  if (budget <= 16384) return "medium"
+  return "high"
+}
 
 /**
  * Extract the system prompt text from a Gemini `systemInstruction` value,
@@ -84,12 +136,12 @@ function systemPromptText(systemInstruction: unknown): string | undefined {
  * body carries no thinking config.
  */
 export function resolveAcpThinkingTier(body: Record<string, unknown>): string | undefined {
-  const config = extractVariantThinkingConfig(
+  const config = extractAcpVariantThinkingConfig(
     body.providerOptions as Record<string, unknown> | undefined,
     body.generationConfig as Record<string, unknown> | undefined,
   )
   if (config?.thinkingLevel) return config.thinkingLevel
-  if (typeof config?.thinkingBudget === "number") return budgetToGemini3Level(config.thinkingBudget)
+  if (typeof config?.thinkingBudget === "number") return budgetToAcpGemini3Level(config.thinkingBudget)
   return undefined
 }
 

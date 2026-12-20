@@ -10,8 +10,15 @@ import {
   type ModelThinkingLevel,
   type OpencodeModelDefinition,
 } from "./models.ts"
-import type { AvailableModel } from "../quota.ts"
-import { registerAdvertisedModelIds, registerCatalogThinkingModelIds, registerTierSuffixModelBases } from "../transform/model-resolver.ts"
+export interface AvailableModel {
+  maxTokens?: number
+  maxOutputTokens?: number
+  disabled?: boolean
+  selectable?: boolean
+  displayName?: string
+  supportsImages?: boolean
+  supportsThinking?: boolean
+}
 import { z } from "zod"
 
 export const ModelCatalogCacheSchema = z.object({
@@ -201,14 +208,5 @@ export function buildAccountModelDefinitions(
     })
   }
 
-  registerAdvertisedModelIds(Object.keys(models))
-  // Google's catalog marks thinking-capable models either with "(Thinking)" in
-  // the displayName (Claude 4.6) or via supportsThinking (Claude 5.5 per-tier).
-  registerCatalogThinkingModelIds(
-    Object.entries(models)
-      .filter(([, model]) => model.supportsThinking === true || model.displayName?.toLowerCase().includes("(thinking)"))
-      .map(([id]) => id),
-  )
-  registerTierSuffixModelBases(families)
   return definitions
 }

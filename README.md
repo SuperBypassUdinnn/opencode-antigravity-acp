@@ -43,7 +43,7 @@ opencode run --model=google/antigravity-claude-opus-4-6-thinking#max "Hello"
 opencode run --model=google/antigravity-claude-sonnet-5-5#high "Hello"
 ```
 
-Models are discovered from your enabled accounts and cached for an hour. Availability depends on your Google plan. Select an `antigravity-*` model for Google OAuth. Native Google API-key models are hidden while Antigravity OAuth is selected and return when you switch to an API-key connection.
+Models are discovered from your enabled accounts and cached for an hour. Availability depends on your Google plan. Select an `antigravity-acp-*` model in the model picker. The plugin exposes only the ACP (Agent Client Protocol) entrypoint; the native Google inference path has been removed.
 
 ### Antigravity via official CLI (ACP)
 
