@@ -104,6 +104,41 @@ copy file contents) and `buildProfileEnvironment` (set `HOME` to the profile
 home, remove every blocked variable, retain unrelated host variables, never fall
 back to the real HOME).
 
+`src/plugin/profiles/store.ts` provides `createSessionProfileStore`, which
+persists one versioned map (`profile/session-bindings`) in the OpenCode session
+store: `get`/`set`/`remove` for a single session, `bindings` for the whole map,
+and `removeProfileBindings` to clear every session bound to a deleted profile
+and return their session ids. Writes are serialized per store instance, and a
+malformed stored value falls back to an empty map.
+
+`src/plugin/profiles/service.ts` provides `ProfileService`, built on
+`PluginPaths`, `loadState`, `writeUserConfig`, `SessionProfileStore`, and an
+activity probe (`hasLiveRuntime`/`hasLiveTurn`):
+
+- `list()` returns the built-in `default` profile (real HOME, ownership
+  `builtin`, never counted against `max_profiles`, never deletable) plus named
+  profiles with ownership from `inspectProfileOwnership` and the current default
+  flag.
+- `create()` rejects reserved (`default`) and invalid ids, duplicate ids, and
+  creation past `max_profiles` (named profiles only), prepares the home through
+  `prepareNamedProfileHome`, and writes only `profiles.<id>.home` to the user
+  config via `writeUserConfig`.
+- `setDefault()` persists `default_profile` and rejects missing ids.
+- `resolveForSession()` binds the current default to new sessions, keeps an
+  existing binding after the default changes, and on a stale binding (bound
+  profile deleted) removes the stale binding, binds the current default, and
+  calls `onDiagnostic`.
+- `bindSession()` binds a session to a profile and returns the previous binding.
+- `deleteProfile()` rejects the built-in default, the current `default_profile`,
+  and profiles with a live runtime or turn; it deletes the config entry,
+  clears dormant bindings only after deletion, and removes or retains the home
+  per Task 5 ownership and `deleteHome` (`removed`/`retained`/`not-owned`).
+  `default_profile` changes only through an explicit prior `setDefault`.
+
+All create/delete mutations are wrapped in `withPluginLock`, the config is
+re-read on every call and never mutated in memory, and project config is never
+written.
+
 ---
 
 ## Request Flow
