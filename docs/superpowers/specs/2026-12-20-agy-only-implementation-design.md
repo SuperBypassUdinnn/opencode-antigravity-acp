@@ -1,7 +1,7 @@
 # Agy-Only OpenCode Plugin Implementation Design
 
 - **Date:** 2026-12-20
-- **Status:** Proposed for owner review; no implementation is authorized by this document.
+- **Status:** Approved for implementation; execution governed by `docs/superpowers/plans/2026-12-20-agy-only-implementation.md`.
 - **Research basis:** `docs/research/2026-12-20-agy-only-architecture.md`
 - **Target release:** major release under package and plugin id `opencode-antigravity-acp`, detached from the upstream fork.
 
