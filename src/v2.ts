@@ -23,7 +23,7 @@ import type { CredentialSource } from "./plugin/acp/ports.ts"
 import { AGY_OVERLAY_TEXT } from "./plugin/acp/agy-overlay.ts"
 import { createPromptPolicy } from "./plugin/acp/prompt-policy.ts"
 import { createLogger } from "./plugin/logger.ts"
-import { loadConfig } from "./plugin/config/index.ts"
+import { loadConfigState } from "./plugin/config/index.ts"
 import { OPENCODE_V2_MODEL_DEFINITIONS } from "./plugin/config/models-v2.ts"
 
 const ACP_PROVIDER_ID = "antigravity-acp"
@@ -63,14 +63,25 @@ function transportClientFetch(): Fetch {
 export const AntigravityV2Plugin = Plugin.define({
   id: "opencode-antigravity-auth",
   async setup(ctx) {
-    const acpConfig = loadConfig(ctx.location.directory)
+    const log = createLogger("v2")
+    const loaded = loadConfigState(ctx.location.directory)
+    const acpConfig = loaded.config
     // Cap live agy acp children process-global across all host locations.
     childRegistry.setLimit(acpConfig.acp_max_concurrent_children)
+    for (const diagnostic of loaded.diagnostics) {
+      const fields = { openCodeLocation: ctx.location.directory, ...(diagnostic.key ? { key: diagnostic.key } : {}), source: diagnostic.source, path: diagnostic.path }
+      if (diagnostic.severity === "error") {
+        log.warn(`config diagnostic: ${diagnostic.code}: ${diagnostic.message}`, fields)
+      } else {
+        log.debug(`config diagnostic: ${diagnostic.code}: ${diagnostic.message}`, fields)
+      }
+    }
+    // Config provenance is surfaced to the caller through the loader result;
+    // the effective config drives ACP transport configuration below.
     const acpPresence = await probeAgentPresence({
       command: acpConfig.agy_path,
       minVersion: acpConfig.acp_min_version,
     })
-    const log = createLogger("v2")
     const onDiagnostic = (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) =>
       level === "warn" ? log.warn(message, fields) : log.debug(message, fields)
 

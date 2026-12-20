@@ -24,8 +24,16 @@ export {
 
 export {
   loadConfig,
+  loadConfigState,
   getUserConfigPath,
   getProjectConfigPath,
   getDefaultLogsDir,
   configExists,
+  OBSOLETE_CONFIG_KEYS,
+} from "./loader";
+
+export type {
+  ConfigDiagnostic,
+  ConfigSource,
+  LoadedConfig,
 } from "./loader";

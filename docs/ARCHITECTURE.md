@@ -44,7 +44,7 @@ src/
     │   └── signature-cache.ts # Disk-based signature persistence
     ├── config/
     │   ├── schema.ts        # Zod config schema
-    │   └── loader.ts        # Config file loading
+    │   └── loader.ts        # Provenance-aware config loading with fail-soft validation
     ├── accounts.ts          # Multi-account management
     ├── reset-time.ts        # Local-timezone reset stamps for user-facing output
     ├── server.ts            # OAuth callback server

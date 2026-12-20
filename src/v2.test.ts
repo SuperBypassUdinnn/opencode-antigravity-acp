@@ -30,21 +30,34 @@ const state = vi.hoisted(() => ({
 
 const cleanups: Array<() => Promise<void> | void> = []
 
+const acpConfigMock = {
+  agy_path: "agy",
+  acp_min_version: "1.5.22",
+  acp_max_concurrent_children: 4,
+  acp_permission_fallback: "deny",
+  acp_mcp_include: [],
+  acp_mcp_exclude: [],
+  acp_idle_ms: 600000,
+  acp_sandbox: false,
+  acp_auto_approve: false,
+  acp_gemini_dir: "",
+  acp_tool_narration: "summary",
+  acp_thought_level: undefined,
+}
+
 vi.mock("./plugin/config/index.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("./plugin/config/index.ts")>(),
-  loadConfig: () => ({
-    agy_path: "agy",
-    acp_min_version: "1.5.22",
-    acp_max_concurrent_children: 4,
-    acp_permission_fallback: "deny",
-    acp_mcp_include: [],
-    acp_mcp_exclude: [],
-    acp_idle_ms: 600000,
-    acp_sandbox: false,
-    acp_auto_approve: false,
-    acp_gemini_dir: "",
-    acp_tool_narration: "summary",
-    acp_thought_level: undefined,
+  loadConfig: () => acpConfigMock,
+  loadConfigState: () => ({
+    config: acpConfigMock,
+    diagnostics: [],
+    usable: true,
+    provenance: {},
+    ignoredKeys: [],
+    sources: {
+      user: { scope: "user", path: "/tmp/antigravity-v2-test/user/antigravity.json", exists: false },
+      project: { scope: "project", path: "/tmp/antigravity-v2-test/.opencode/antigravity.json", exists: false },
+    },
   }),
 }))
 vi.mock("./plugin/acp/agent-presence.ts", () => ({
