@@ -334,6 +334,10 @@ Dead native-era exports and constants (OAuth client identity, `initLogger`,
 doctor, and logger exports) were pruned from the source surface; no documented
 behavior or public API changed.
 
+Code style across the whole source tree follows the ACP core convention:
+2-space indentation, double quotes, no trailing semicolons, extensionless
+relative imports, and `import type` for type-only imports.
+
 ## Debugging
 
 - `createLogger("module-name")` for structured logging; `console.log` only for

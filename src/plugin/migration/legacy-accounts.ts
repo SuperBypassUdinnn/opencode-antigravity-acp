@@ -11,18 +11,18 @@
  * v2 load and validation; this module wires no startup call.
  */
 
-import { closeSync, existsSync, fsyncSync, openSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, fsyncSync, openSync, unlinkSync } from "node:fs"
+import { join } from "node:path"
 
-import { backupPrivateFile, type BackupInfo, fsyncDirectory, withPluginLock } from "../config/writer";
-import type { PluginPaths } from "../paths";
+import { backupPrivateFile, type BackupInfo, fsyncDirectory, withPluginLock } from "../config/writer"
+import type { PluginPaths } from "../paths"
 
-const LEGACY_ACCOUNTS_FILE = "antigravity-accounts.json";
+const LEGACY_ACCOUNTS_FILE = "antigravity-accounts.json"
 
 export type LegacyAccountsResult =
   | { status: "absent" }
   | { status: "purged"; backup: BackupInfo }
-  | { status: "preserved"; reason: string; backup?: BackupInfo };
+  | { status: "preserved"; reason: string; backup?: BackupInfo }
 
 /**
  * Remove the legacy native accounts file after a verified private backup.
@@ -31,36 +31,36 @@ export type LegacyAccountsResult =
  * original in place (the backup is never deleted).
  */
 export async function cleanupLegacyAccounts(input: {
-  configDir: string;
-  paths: PluginPaths;
-  now?: Date;
+  configDir: string
+  paths: PluginPaths
+  now?: Date
 }): Promise<LegacyAccountsResult> {
-  const { configDir, paths, now } = input;
-  const accountsPath = join(configDir, LEGACY_ACCOUNTS_FILE);
+  const { configDir, paths, now } = input
+  const accountsPath = join(configDir, LEGACY_ACCOUNTS_FILE)
 
   // Nothing to clean up: avoid taking the lock (and creating it) when the
   // legacy file is absent, so a no-op cleanup stays a true no-op.
   if (!existsSync(accountsPath)) {
-    return { status: "absent" };
+    return { status: "absent" }
   }
 
   try {
     return await withPluginLock(accountsPath, async () => {
       // Re-check under the lock: another instance may have purged it first.
       if (!existsSync(accountsPath)) {
-        return { status: "absent" };
+        return { status: "absent" }
       }
-      const backup = await backupPrivateFile(accountsPath, paths.backupsDir, "antigravity-accounts", now);
-      unlinkSync(accountsPath);
-      fsyncDirectory(configDir);
-      return { status: "purged", backup };
-    });
+      const backup = await backupPrivateFile(accountsPath, paths.backupsDir, "antigravity-accounts", now)
+      unlinkSync(accountsPath)
+      fsyncDirectory(configDir)
+      return { status: "purged", backup }
+    })
   } catch (error) {
     // Any failure (lock, copy, verification, or unlink) preserves the
     // original and reports the stage; backups are never deleted.
     return {
       status: "preserved",
       reason: error instanceof Error ? error.message : String(error),
-    };
+    }
   }
 }
