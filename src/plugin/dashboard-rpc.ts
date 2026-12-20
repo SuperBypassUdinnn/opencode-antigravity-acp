@@ -15,20 +15,20 @@
  * the exact manual command is the degraded fallback.
  */
 
-import { spawn, type ChildProcess } from "node:child_process"
+import { spawn } from "node:child_process"
 import { z } from "zod"
 import { Rpc } from "@opencode/schema/rpc"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 
-import type { DoctorReport } from "./doctor.ts"
-import type { ProfileHealthService } from "./profiles/health.ts"
-import type { ProfileInfo } from "./profiles/service.ts"
-import type { ProfileRequestRouter, ProfileSelectResult } from "./profiles/router.ts"
-import type { QuotaService } from "./profiles/quota.ts"
-import type { AgyAuthService } from "./profiles/auth.ts"
-import type { SettingsService, SaveResult, MigrateResult } from "./settings-service.ts"
-import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./profiles/dotfiles.ts"
-import { inspectProfileOwnership, removeProfileHome } from "./profiles/home.ts"
+import type { DoctorReport } from "./doctor"
+import type { ProfileHealthService } from "./profiles/health"
+import type { ProfileInfo } from "./profiles/service"
+import type { ProfileRequestRouter, ProfileSelectResult } from "./profiles/router"
+import type { QuotaService } from "./profiles/quota"
+import type { AgyAuthService } from "./profiles/auth"
+import type { SettingsService, SaveResult, MigrateResult } from "./settings-service"
+import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./profiles/dotfiles"
+import { inspectProfileOwnership, removeProfileHome } from "./profiles/home"
 
 const LOGIN_OUTPUT_CAP = 64 * 1024
 const LOGIN_START_TIMEOUT_MS = 30_000
@@ -400,10 +400,12 @@ async function spawnAgyLogin(
   })
 
   // Paste the authorization code (plus newline) into stdin so agy can complete.
+  // EOF is always delivered so a no-code login exits on agy's own exit rather
+  // than hanging until the completion timeout.
   if (code !== undefined && child.stdin.writable) {
     child.stdin.write(`${code}\n`)
-    child.stdin.end()
   }
+  child.stdin.end()
 
   const startTimeout = setTimeout(() => {
     child.kill()

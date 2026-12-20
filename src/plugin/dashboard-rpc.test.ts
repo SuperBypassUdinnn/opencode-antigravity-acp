@@ -307,9 +307,32 @@ describe("registerDashboardRpc routing", () => {
     expect(args).toEqual(["login", "--no-browser"])
     expect(opts!.cwd).toBe(workHome)
     expect(opts!.env!.HOME).toBe(workHome)
-    expect(child.stdin.write).toHaveBeenCalledWith("ABC123\n")
+    expect(child.stdin.write as unknown as Mock).toHaveBeenCalledWith("ABC123\n")
+    expect(child.stdin.end as unknown as Mock).toHaveBeenCalledTimes(1)
+    expect(child.stdin.write as unknown as Mock).toHaveBeenCalledBefore(child.stdin.end as unknown as Mock)
     expect(services.auth.status).toHaveBeenLastCalledWith("work")
     expect(result).toEqual({ ok: true, signedIn: true, message: "signed in to profile work", url: "https://accounts.example.com/device" })
+  })
+
+  it("profileLogin without a code closes stdin (EOF) and exits via the child's exit", async () => {
+    const workHome = "/tmp/ag-rpc-no-code-home"
+    const services = makeServices()
+    services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
+    services.auth.status
+      .mockResolvedValueOnce({ signedIn: false, message: "not signed in" })
+      .mockResolvedValueOnce({ signedIn: true, message: "signed in" })
+    const child = makeChild("", "", 0)
+    mockedSpawn.mockReturnValue(child)
+    const ctx = registerRpc(services)
+    const handlers = await handlersOf(ctx)
+    const result = await call<{ ok: boolean; signedIn: boolean; message: string }>(handlers, "profileLogin", { profileID: "work" })
+    const [cmd, args, opts] = mockedSpawn.mock.calls.at(-1)!
+    expect(cmd).toBe("agy")
+    expect(args).toEqual(["login", "--no-browser"])
+    expect(opts!.cwd).toBe(workHome)
+    expect(child.stdin.write).not.toHaveBeenCalled()
+    expect(child.stdin.end).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({ ok: true, signedIn: true, message: "signed in to profile work" })
   })
 
   it("profileLogin failure returns the manual command without raw identity", async () => {
