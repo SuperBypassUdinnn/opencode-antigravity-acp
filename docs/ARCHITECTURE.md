@@ -44,12 +44,41 @@ src/
     │   └── signature-cache.ts # Disk-based signature persistence
     ├── config/
     │   ├── schema.ts        # Zod config schema
-    │   └── loader.ts        # Provenance-aware config loading with fail-soft validation
+    │   ├── loader.ts        # Provenance-aware config loading with fail-soft validation
+    │   └── writer.ts        # Atomic v2 config writes, verified private backups, and the OBSOLETE_CONFIG_KEYS set
+    ├── migration/
+    │   └── legacy-accounts.ts   # Verified legacy antigravity-accounts.json cleanup
+    ├── paths.ts             # Plugin state/config path resolution ($XDG_STATE_HOME/opencode-antigravity-acp)
     ├── accounts.ts          # Multi-account management
     ├── reset-time.ts        # Local-timezone reset stamps for user-facing output
     ├── server.ts            # OAuth callback server
     └── debug.ts             # Debug logging
 ```
+
+### Configuration writes, backups, and legacy account cleanup
+
+`src/plugin/paths.ts` resolves plugin state at `$XDG_STATE_HOME/opencode-antigravity-acp`
+(`~/.local/state/opencode-antigravity-acp` fallback) with `legacy-backups/`
+(mode `0700`) and `profiles/` subdirectories, plus the OpenCode user config dir
+and `antigravity.json` path. `env` and `home` are injected and never mutated.
+
+`src/plugin/config/writer.ts` holds the single authoritative
+`OBSOLETE_CONFIG_KEYS` set (imported by `loader.ts` instead of being
+duplicated), `withPluginLock` (proper-lockfile on a state-adjacent lock target,
+so concurrent plugin instances serialize), `backupPrivateFile` (mode `0600`
+copy into `legacy-backups/` with size and SHA-256 verification before it is
+returned), and `writeUserConfig` (atomic `0600` temp-file-plus-rename write
+with fsync, preserves unknown keys, drops obsolete keys, forces
+`config_version: 2`, validates before writing, creates exactly one backup
+before the first rewrite of v1/legacy-key/unknown-key content and none on a
+normal v2 save, and leaves the original untouched on invalid JSON or failed
+validation).
+
+`src/plugin/migration/legacy-accounts.ts` provides `cleanupLegacyAccounts`:
+absent is a no-op; present files are copied to `legacy-backups/`, verified by
+size and SHA-256, and only then unlinked. The account file is never parsed or
+logged, backups are never deleted, and any failure preserves the original with
+a reason. Cleanup is not wired into startup in this release.
 
 ---
 

@@ -29,8 +29,9 @@ export {
   getProjectConfigPath,
   getDefaultLogsDir,
   configExists,
-  OBSOLETE_CONFIG_KEYS,
 } from "./loader";
+
+export { OBSOLETE_CONFIG_KEYS } from "./writer";
 
 export type {
   ConfigDiagnostic,

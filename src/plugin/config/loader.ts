@@ -27,46 +27,10 @@ import {
   type SettingKey,
   settingDefinition,
 } from "./schema";
+import { OBSOLETE_CONFIG_KEYS } from "./writer";
 import { createLogger } from "../logger";
 
 const log = createLogger("config");
-
-/**
- * Removed native keys that are obsolete in v2. Present in a config file they
- * produce a `legacy-key` diagnostic and are ignored. Kept in sync with the
- * obsolete-key set used by config writes (Task 4).
- */
-export const OBSOLETE_CONFIG_KEYS: ReadonlySet<string> = new Set([
-  "account_selection_strategy",
-  "auto_resume",
-  "auto_update",
-  "cli_first",
-  "claude_tool_hardening",
-  "compact_system_prompt",
-  "compact_system_prompt_chars",
-  "empty_response_max_attempts",
-  "empty_response_retry_delay_ms",
-  "free_tier_first",
-  "google_search",
-  "keep_thinking",
-  "log_dir",
-  "max_rate_limit_wait_seconds",
-  "native_envelope",
-  "pid_offset_enabled",
-  "proactive_refresh_buffer_seconds",
-  "proactive_refresh_check_interval_seconds",
-  "proactive_token_refresh",
-  "quota_fallback",
-  "recovery",
-  "resume_text",
-  "sanitize_payload_scope",
-  "session_recovery",
-  "signature_cache",
-  "switch_on_first_rate_limit",
-  "thinking",
-  "quiet_mode",
-  "web_search",
-]);
 
 export interface ConfigDiagnostic {
   severity: "error" | "warning";
