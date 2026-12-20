@@ -81,6 +81,29 @@ size and SHA-256, and only then unlinked. The account file is never parsed or
 logged, backups are never deleted, and any failure preserves the original with
 a reason. Cleanup is not wired into startup in this release.
 
+### Profiles: HOME validation, ownership, and safe dotfiles
+
+`src/plugin/profiles/home.ts` validates named profile HOME paths: `/`, the real
+HOME and its ancestors, system directories (`/usr`, `/etc`, `/var`, `/bin`,
+`/boot`, `/proc`, `/sys`, `/dev`), symlinked final paths, paths duplicate of or
+nested inside another profile home, and relative paths are rejected with codes
+`reserved-path`, `system-path`, `symlink-path`, `duplicate-path`, `nested-path`,
+or `invalid-path`. Managed homes are created under
+`paths.profilesDir/<id>/home` with mode `0700` and a
+`.opencode-antigravity-acp-owner.json` marker containing
+`{ version: 1, profileId }`; pre-existing custom directories are accepted as
+user-owned and never marked. `inspectProfileOwnership` and `removeProfileHome`
+enforce the marker contract and never follow symlinks while removing.
+
+`src/plugin/profiles/dotfiles.ts` keeps `SAFE_DOTFILE_ALLOWLIST` empty (S1
+approved no dotfiles), defines `S1_BLOCKED_ENV_VARIABLES` with `HOME` and the
+credential/state redirect variables, and provides `linkProfileDotfiles` (link
+only exact allowlisted regular files and directories; skip missing, excluded
+credential, and symlinked sources; create real intermediate directories; never
+copy file contents) and `buildProfileEnvironment` (set `HOME` to the profile
+home, remove every blocked variable, retain unrelated host variables, never fall
+back to the real HOME).
+
 ---
 
 ## Request Flow
