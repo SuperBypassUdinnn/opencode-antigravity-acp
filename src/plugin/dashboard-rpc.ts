@@ -1,0 +1,429 @@
+/**
+ * Dashboard RPC surface for opencode-antigravity-acp.
+ *
+ * Every method routes to its backing service with parsed input and returns an
+ * error-shaped output that preserves messages without ever including tokens,
+ * raw login identity, or backup contents. Refusals from the profile router
+ * (replay-required / profile-not-found) pass through unchanged; there is no
+ * silent fallback.
+ *
+ * `profileLogin` runs the adopted L1 interactive flow (spec 7.1.1): `agy
+ * login --no-browser` under the profile environment with bounded output
+ * capture, sign-in URL extraction, pasted-code completion, and `agy
+ * login --status` verification before the profile is committed; an
+ * uncommitted plugin-owned profile directory is removed on failure or cancel;
+ * the exact manual command is the degraded fallback.
+ */
+
+import { spawn, type ChildProcess } from "node:child_process"
+import { z } from "zod"
+import { Rpc } from "@opencode/schema/rpc"
+import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
+
+import type { DoctorReport } from "./doctor.ts"
+import type { ProfileHealthService } from "./profiles/health.ts"
+import type { ProfileInfo } from "./profiles/service.ts"
+import type { ProfileRequestRouter, ProfileSelectResult } from "./profiles/router.ts"
+import type { QuotaService } from "./profiles/quota.ts"
+import type { AgyAuthService } from "./profiles/auth.ts"
+import type { SettingsService, SaveResult, MigrateResult } from "./settings-service.ts"
+import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./profiles/dotfiles.ts"
+import { inspectProfileOwnership, removeProfileHome } from "./profiles/home.ts"
+
+const LOGIN_OUTPUT_CAP = 64 * 1024
+const LOGIN_START_TIMEOUT_MS = 30_000
+const LOGIN_COMPLETION_TIMEOUT_MS = 120_000
+
+// Matches a sign-in URL emitted by `agy login --no-browser` on stdout or stderr.
+const SIGN_IN_URL = /https?:\/\/[^\s]+/
+
+const Profile = z.object({
+  id: z.string(),
+  home: z.string(),
+  builtin: z.boolean(),
+  ownership: z.enum(["builtin", "plugin", "user"]),
+  currentDefault: z.boolean(),
+})
+
+const Bench = z.object({
+  kind: z.enum(["tos_disabled", "verification_required", "license_required"]),
+  message: z.string(),
+  appealUrl: z.string().optional(),
+})
+
+export const AntigravityDashboardRpc = Rpc.define({
+  id: "antigravity.dashboard",
+  events: {},
+  methods: {
+    status: {
+      input: z.object({ sessionID: z.string().optional() }),
+      output: z.object({
+        activeProfile: Profile.optional(),
+        defaultProfile: Profile,
+        login: z.object({ signedIn: z.boolean(), message: z.string() }),
+        bench: Bench.optional(),
+      }),
+    },
+    profiles: {
+      input: z.object({}),
+      output: z.object({ profiles: z.array(Profile) }),
+    },
+    profileCreate: {
+      input: z.object({ id: z.string(), home: z.string().optional() }),
+      output: z.object({ profile: Profile }),
+    },
+    profileSelect: {
+      input: z.object({ sessionID: z.string(), profileID: z.string() }),
+      output: z.union([
+        z.object({ ok: z.literal(true), previous: z.string().optional() }),
+        z.object({ ok: z.literal(false), code: z.enum(["replay-required", "profile-not-found"]), message: z.string() }),
+      ]),
+    },
+    profileSetDefault: {
+      input: z.object({ profileID: z.string() }),
+      output: z.object({ ok: z.boolean() }),
+    },
+    profileDelete: {
+      input: z.object({ profileID: z.string(), deleteHome: z.boolean() }),
+      output: z.object({
+        deleted: z.boolean(),
+        clearedSessions: z.array(z.string()),
+        homeStatus: z.enum(["removed", "retained", "not-owned"]),
+      }),
+    },
+    profileRetryAfterReview: {
+      input: z.object({ profileID: z.string() }),
+      output: z.object({ ok: z.boolean() }),
+    },
+    profileLogin: {
+      input: z.object({ profileID: z.string(), code: z.string().optional() }),
+      output: z.object({
+        ok: z.boolean(),
+        message: z.string(),
+        signedIn: z.boolean().optional(),
+        manualCommand: z.string().optional(),
+        url: z.string().optional(),
+      }),
+    },
+    profileLoginStatus: {
+      input: z.object({ profileID: z.string() }),
+      output: z.object({ signedIn: z.boolean(), message: z.string() }),
+    },
+    quotaGet: {
+      input: z.object({ profileID: z.string(), force: z.boolean().optional() }),
+      output: z.object({
+        ok: z.boolean(),
+        profileID: z.string(),
+        buckets: z.array(
+          z.object({
+            label: z.string(),
+            window: z.string().optional(),
+            remainingPercent: z.number().optional(),
+            resetsAt: z.string().optional(),
+          }),
+        ),
+        fetchedAt: z.number(),
+        error: z.string().optional(),
+      }),
+    },
+    settingsList: {
+      input: z.object({}),
+      output: z.object({
+        settings: z.array(z.unknown()),
+        diagnostics: z.array(z.unknown()),
+        ignoredKeys: z.array(z.unknown()),
+      }),
+    },
+    settingsSave: {
+      input: z.object({ updates: z.record(z.string(), z.unknown()), confirmRisky: z.boolean() }),
+      output: z.object({
+        ok: z.boolean(),
+        value: z
+          .object({ path: z.string(), removedKeys: z.array(z.string()), preservedUnknownKeys: z.array(z.string()) })
+          .optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
+        code: z.string().optional(),
+        message: z.string().optional(),
+        keys: z.array(z.string()).optional(),
+      }),
+    },
+    migrate: {
+      input: z.object({}),
+      output: z.object({
+        ok: z.boolean(),
+        value: z
+          .object({ path: z.string(), removedKeys: z.array(z.string()), preservedUnknownKeys: z.array(z.string()) })
+          .optional(),
+        code: z.string().optional(),
+        message: z.string().optional(),
+      }),
+    },
+    doctor: {
+      input: z.object({}),
+      output: z.custom<DoctorReport>(),
+    },
+  },
+})
+
+export interface DashboardRpcServices {
+  profiles: {
+    list(): Promise<ProfileInfo[]>
+    create(input: { id: string; home?: string }): Promise<ProfileInfo>
+    setDefault(profileID: string): Promise<void>
+    deleteProfile(profileID: string, options: { deleteHome: boolean }): Promise<{ deleted: true; clearedSessions: string[]; homeStatus: "removed" | "retained" | "not-owned" }>
+    resolveForSession(sessionID: string): Promise<ProfileInfo>
+  }
+  router: ProfileRequestRouter
+  health: ProfileHealthService
+  quota: QuotaService
+  auth: AgyAuthService
+  settings: SettingsService
+  doctor: () => Promise<DoctorReport>
+}
+
+export function registerDashboardRpc(
+  ctx: {
+    rpc: {
+      register(definition: typeof AntigravityDashboardRpc, handlers: RpcHandlers<typeof AntigravityDashboardRpc>): Promise<{ dispose(): Promise<void> }>
+    }
+  },
+  services: DashboardRpcServices,
+): Promise<{ dispose(): Promise<void> }> {
+  const { profiles, router, health, quota, auth, settings, doctor } = services
+
+  const handlers: RpcHandlers<typeof AntigravityDashboardRpc> = {
+    status: async (input) => {
+      const list = await profiles.list()
+      const defaultProfile = list.find((p) => p.id === "default")
+      if (defaultProfile === undefined) throw new Error("the built-in default profile is not available")
+      const activeProfile = input.sessionID !== undefined ? await profiles.resolveForSession(input.sessionID) : defaultProfile
+      const login = await auth.status(defaultProfile.id)
+      const bench = activeProfile.id !== defaultProfile.id ? await health.get(activeProfile.id) : undefined
+      return {
+        activeProfile: activeProfile.id === "default" ? undefined : pickProfile(activeProfile),
+        defaultProfile: pickProfile(defaultProfile),
+        login: { signedIn: login.signedIn, message: login.message },
+        ...(bench === undefined
+          ? {}
+          : { bench: { kind: bench.kind, message: bench.message, ...(bench.appealUrl !== undefined ? { appealUrl: bench.appealUrl } : {}) } }),
+      }
+    },
+
+    profiles: async () => {
+      const list = await profiles.list()
+      return { profiles: list.map(pickProfile) }
+    },
+
+    profileCreate: async (input) => {
+      const created = await profiles.create({ id: input.id, home: input.home })
+      return { profile: pickProfile(created) }
+    },
+
+    profileSelect: async (input) => {
+      const result = await router.selectSessionProfile(input.sessionID, input.profileID)
+      return result
+    },
+
+    profileSetDefault: async (input) => {
+      await profiles.setDefault(input.profileID)
+      return { ok: true }
+    },
+
+    profileDelete: async (input) => {
+      const result = await profiles.deleteProfile(input.profileID, { deleteHome: input.deleteHome })
+      return { deleted: true, clearedSessions: result.clearedSessions, homeStatus: result.homeStatus }
+    },
+
+    profileRetryAfterReview: async (input) => {
+      await health.retryAfterReview(input.profileID)
+      return { ok: true }
+    },
+
+    profileLogin: async (input) => {
+      const list = await profiles.list()
+      const profile = list.find((p) => p.id === input.profileID)
+      if (profile === undefined) {
+        return { ok: false, message: `profile "${input.profileID}" not found` }
+      }
+
+      const already = await auth.status(input.profileID)
+      if (already.signedIn) {
+        return { ok: true, message: `profile ${input.profileID} is already signed in`, signedIn: true }
+      }
+
+      let capture: { code: number; stdout: string; stderr: string; url?: string }
+      try {
+        capture = await spawnAgyLogin(profile.home, buildProfileEnvironment({
+          baseEnv: process.env,
+          profileHome: profile.home,
+          blockedVariables: S1_BLOCKED_ENV_VARIABLES,
+          isDefaultHome: profile.builtin,
+        }), input.code)
+      } catch (error) {
+        return loginFailure(profile, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+
+      const verified = await auth.status(input.profileID)
+      if (!verified.signedIn) {
+        return await loginFailure(profile, capture.stderr || `login did not complete for profile ${input.profileID}`, capture.url)
+      }
+
+      return { ok: true, message: `signed in to profile ${input.profileID}`, signedIn: true, url: capture.url }
+    },
+
+    profileLoginStatus: async (input) => {
+      const status = await auth.status(input.profileID)
+      return { signedIn: status.signedIn, message: status.message }
+    },
+
+    quotaGet: async (input) => {
+      const result = await quota.get(input.profileID, { force: input.force === true })
+      if (!result.ok) {
+        return { ok: false, profileID: input.profileID, buckets: [], fetchedAt: result.fetchedAt, error: result.error }
+      }
+      return {
+        ok: true,
+        profileID: input.profileID,
+        buckets: result.quota.buckets.map((b) => ({
+          label: b.label,
+          window: b.window,
+          remainingPercent: b.remainingPercent,
+          resetsAt: b.resetsAt,
+        })),
+        fetchedAt: result.fetchedAt,
+      }
+    },
+
+    settingsList: async () => {
+      const { settings: views, diagnostics, ignoredKeys } = await settings.list()
+      return { settings: views, diagnostics, ignoredKeys }
+    },
+
+    settingsSave: async (input) => {
+      const result = await settings.save({ updates: input.updates, confirmRisky: input.confirmRisky })
+      return shapeSaveResult(result)
+    },
+
+    migrate: async () => {
+      const result = await settings.migrate()
+      return shapeMigrateResult(result)
+    },
+
+    doctor: async () => {
+      return await doctor()
+    },
+  }
+
+  return ctx.rpc.register(AntigravityDashboardRpc, handlers)
+}
+
+function pickProfile(profile: ProfileInfo) {
+  return {
+    id: profile.id,
+    home: profile.home,
+    builtin: profile.builtin,
+    ownership: profile.ownership,
+    currentDefault: profile.currentDefault ?? false,
+  }
+}
+
+async function loginFailure(
+  profile: { home: string; id: string },
+  message: string,
+  url?: string,
+): Promise<{ ok: false; message: string; manualCommand: string; url?: string }> {
+  const ownership = await inspectProfileOwnership(profile.home, profile.id)
+  if (ownership === "plugin") {
+    void removeProfileHome(profile.home, profile.id)
+  }
+  return { ok: false, message, manualCommand: `HOME="${profile.home}" agy login --no-browser`, ...(url === undefined ? {} : { url }) }
+}
+
+function shapeSaveResult(result: SaveResult) {
+  if (result.ok) {
+    return {
+      ok: true,
+      value: {
+        path: result.value.path,
+        removedKeys: result.value.removedKeys,
+        preservedUnknownKeys: result.value.preservedUnknownKeys,
+      },
+      config: result.config,
+    }
+  }
+  return { ok: false, code: result.code, message: result.message, ...(result.keys !== undefined ? { keys: result.keys } : {}) }
+}
+
+function shapeMigrateResult(result: MigrateResult) {
+  if (result.ok) {
+    return {
+      ok: true,
+      value: {
+        path: result.value.path,
+        removedKeys: result.value.removedKeys,
+        preservedUnknownKeys: result.value.preservedUnknownKeys,
+      },
+    }
+  }
+  return { ok: false, code: result.code, message: result.message }
+}
+
+/**
+ * Spawn `agy login --no-browser` under the profile environment, capture bounded
+ * output, extract the sign-in URL, paste the authorization code into stdin when
+ * provided, and await exit with bounded start and completion timeouts. Streams
+ * are captured but never logged, so no token or raw identity is exposed.
+ */
+async function spawnAgyLogin(
+  profileHome: string,
+  env: NodeJS.ProcessEnv,
+  code?: string,
+): Promise<{ code: number; stdout: string; stderr: string; url?: string }> {
+  const child = spawn("agy", ["login", "--no-browser"], { cwd: profileHome, env, stdio: ["pipe", "pipe", "pipe"] })
+  if (child.stdout === null || child.stderr === null || child.stdin === null) {
+    throw new Error("failed to open agy login streams")
+  }
+
+  const stdoutChunks: Buffer[] = []
+  const stderrChunks: Buffer[] = []
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdoutChunks.push(chunk)
+    if (Buffer.concat(stdoutChunks).length > LOGIN_OUTPUT_CAP) {
+      child.kill()
+    }
+  })
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrChunks.push(chunk)
+    if (Buffer.concat(stderrChunks).length > LOGIN_OUTPUT_CAP) {
+      child.kill()
+    }
+  })
+
+  // Paste the authorization code (plus newline) into stdin so agy can complete.
+  if (code !== undefined && child.stdin.writable) {
+    child.stdin.write(`${code}\n`)
+    child.stdin.end()
+  }
+
+  const startTimeout = setTimeout(() => {
+    child.kill()
+  }, LOGIN_START_TIMEOUT_MS)
+
+  const completionTimeout = setTimeout(() => {
+    child.kill()
+  }, LOGIN_COMPLETION_TIMEOUT_MS)
+
+  const exit = await new Promise<number>((resolve) => {
+    child.on("exit", (exitCode) => resolve(exitCode ?? 0))
+    child.on("error", () => resolve(1))
+  })
+
+  clearTimeout(startTimeout)
+  clearTimeout(completionTimeout)
+
+  const stdout = Buffer.concat(stdoutChunks).toString("utf8")
+  const stderr = Buffer.concat(stderrChunks).toString("utf8")
+  const url = (stdout + stderr).match(SIGN_IN_URL)?.[0]
+
+  return { code: exit, stdout, stderr, url }
+}

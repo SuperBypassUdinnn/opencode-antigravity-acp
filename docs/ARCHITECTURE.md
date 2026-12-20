@@ -819,6 +819,20 @@ The ACP core adopts four hardening invariants from design spec section 7.1.1; no
 
 - **Turn-attribution gating.** A `usage_update` is attributed to a turn only after that turn's `session/prompt` frame was written (`SseSynthesizer.markPromptWritten()`, wired in `src/plugin/acp/transport.ts` after `startTurn` resolves) and the turn produced output (text, reasoning, or tool call). `usage_update` arriving before the prompt is written, or after the prompt but before any output, is dropped; setup/resume notifications are never attributed. The attributed peak occupancy is reported through `onVerifiedWindow` to the runtime's per-model store on `onTurnDone`.
 
+## Settings service and dashboard RPC (`src/plugin/settings-service.ts`, `src/plugin/dashboard-rpc.ts`)
+
+The dashboard layer exposes configuration and profile operations through an RPC surface so the dashboard can operate without importing native account modules.
+
+`src/plugin/settings-service.ts` provides `SettingsService`, a stateless service that re-reads configuration through `loadConfigState` on every call:
+
+- `list()` returns every registry key with its effective value, default, provenance (`default`/`user`/`project`), source path, validation state (`valid`/`invalid-fallback`), channel, applies, editable flag, risk tier, description, and any project override shown read-only with its source path.
+- `save({ updates, confirmRisky })` validates keys against the registry and the compaction parser, rejects unknown and non-editable keys, requires `confirmRisky: true` for `acp_auto_approve: true` or `acp_permission_fallback: "allow"` (returning `confirmation-required` naming those keys), writes user config only through `writeUserConfig`, preserves unknown keys, drops obsolete keys, and calls `markRestartPending` for changed spawn-time keys.
+- `migrate()` performs the same backed-up rewrite with no setting change (`reason: "explicit-migration"`), refuses invalid-JSON user config, and never writes the project file.
+
+`src/plugin/dashboard-rpc.ts` defines `AntigravityDashboardRpc` (`id: "antigravity.dashboard"`) with Zod-validated input/output for `status`, `profiles`, `profileCreate`, `profileSelect`, `profileSetDefault`, `profileDelete`, `profileRetryAfterReview`, `profileLogin`, `profileLoginStatus`, `quotaGet`, `settingsList`, `settingsSave`, `migrate`, and `doctor`. Every method routes to its backing service (`ProfileService`, `ProfileRequestRouter`, `ProfileHealthService`, `QuotaService`, `AgyAuthService`, `SettingsService`, `getDoctorReport`) with parsed input. Router refusals (`replay-required`, `profile-not-found`) pass through unchanged; confirmation passes through; outputs never include tokens, raw login identity, or backup contents. `registerDashboardRpc(ctx, services)` wires it into `src/v2.ts` setup and disposes it on plugin disposal.
+
+`profileLogin` runs the adopted L1 interactive flow (spec 7.1.1): `agy login --no-browser` under the profile environment with bounded 64 KB output capture, sign-in URL extraction, pasted-code completion, and `agy login --status` verification before the profile is committed; an uncommitted plugin-owned profile directory is removed on failure or cancel, and the exact manual `HOME="<quoted path>" agy login --no-browser` command remains the degraded fallback.
+
 ## V2 Provider Registration (`src/v2.ts`)
 
 ### `antigravity-acp` provider

@@ -8,6 +8,7 @@ import type { V2Event } from "@opencode/client"
 import { EventEmitter, on } from "node:events"
 
 import { AntigravityV2Plugin, getDoctorReport } from "./v2.ts"
+import { AntigravityDashboardRpc } from "./plugin/dashboard-rpc.ts"
 import { AcpTransport } from "./plugin/acp/transport.ts"
 import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"
 import { groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
@@ -131,6 +132,8 @@ async function host() {
     disposals.push(dispose)
     return { dispose }
   }
+  const rpcDispose = vi.fn(async () => undefined)
+  const rpcRegister = vi.fn(async (_definition: unknown, _handlers: unknown) => ({ dispose: rpcDispose }))
   const updateModel: ProviderEditor["models"]["update"] = (_providerID, id, update) => {
     const model = models.get(id) ?? baseModel(id, "antigravity-acp")
     update(model)
@@ -200,6 +203,9 @@ async function host() {
     permission: {
       assert: vi.fn(async () => undefined),
     },
+    rpc: {
+      register: rpcRegister,
+    },
     mcp: {
       transform: {
         list: vi.fn((): [string, unknown][] => []),
@@ -214,7 +220,7 @@ async function host() {
   const cleanup = await AntigravityV2Plugin.setup(ctx)
   if (cleanup) cleanups.push(cleanup)
   const boundCleanup = cleanup ? (async () => await cleanup()) : (async () => undefined)
-  return { models, provider, sdkHooks, cleanup: boundCleanup, disposals, storage: state.storage, ctx, emit: (event: V2Event) => events.emit("event", event) }
+  return { models, provider, sdkHooks, cleanup: boundCleanup, disposals, storage: state.storage, ctx, emit: (event: V2Event) => events.emit("event", event), rpcRegister, rpcDispose }
 }
 
 beforeEach(() => {
@@ -349,5 +355,17 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     expect(getDoctorReport()).toBeUndefined()
     await host()
     expect(getDoctorReport()).toBeUndefined()
+  })
+
+  it("registers the dashboard RPC with the host", async () => {
+    const adapter = await host()
+    expect(adapter.rpcRegister).toHaveBeenCalledTimes(1)
+    expect(adapter.rpcRegister).toHaveBeenCalledWith(AntigravityDashboardRpc, expect.any(Object))
+  })
+
+  it("disposes the dashboard RPC registration on cleanup", async () => {
+    const adapter = await host()
+    await adapter.cleanup()
+    expect(adapter.rpcDispose).toHaveBeenCalledTimes(1)
   })
 })

@@ -29,10 +29,15 @@ import { runStartup } from "./plugin/startup.ts"
 import type { DoctorReport } from "./plugin/doctor.ts"
 import { ProfileRequestRouter } from "./plugin/profiles/router.ts"
 import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager.ts"
-import { ProfileService } from "./plugin/profiles/service.ts"
+import { ProfileService, type ProfileInfo } from "./plugin/profiles/service.ts"
 import { createSessionProfileStore } from "./plugin/profiles/store.ts"
 import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./plugin/profiles/dotfiles.ts"
 import { createProfileHealthStore, ProfileHealthService } from "./plugin/profiles/health.ts"
+import { runCommand } from "./plugin/profiles/command-runner.ts"
+import { QuotaService } from "./plugin/profiles/quota.ts"
+import { createAgyAuthService } from "./plugin/profiles/auth.ts"
+import { SettingsService } from "./plugin/settings-service.ts"
+import { registerDashboardRpc } from "./plugin/dashboard-rpc.ts"
 
 import { deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "./plugin/compaction/alignment.ts"
 import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "./plugin/acp/model-windows.ts"
@@ -279,6 +284,43 @@ export const AntigravityV2Plugin = Plugin.define({
       replaySupported: true,
     })
 
+    // Dashboard RPC services. `getProfile` resolves a profile id to its
+    // ProfileInfo for the quota and auth subprocesses. The settings service is
+    // stateless and re-reads config on every call. The doctor function returns
+    // the last startup-collected report, falling back to a minimal empty report
+    // before startup has reported one.
+    const getProfile = async (profileID: string): Promise<ProfileInfo> => {
+      const list = await profileService.list()
+      const found = list.find((p) => p.id === profileID)
+      if (found === undefined) throw new Error(`profile "${profileID}" not found`)
+      return found
+    }
+    const quotaService = new QuotaService({ getProfile, run: runCommand, agyPath: acpConfig.agy_path })
+    const authService = createAgyAuthService({ getProfile, run: runCommand, agyPath: acpConfig.agy_path })
+    const settingsService = new SettingsService({ directory: ctx.location.directory, env: process.env })
+    const emptyDoctorReport = (): DoctorReport => ({
+      agy: { path: acpConfig.agy_path, reachable: false },
+      acp: { available: false, capabilities: [] },
+      benches: [],
+      config: { usable: true, diagnostics: [], ignoredKeys: [], provenance: {} },
+      migrationBackups: [],
+      legacyArtifacts: [],
+      compaction: { configured: acpConfig.acp_auto_compact_override, bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },
+      toolParts: { mode: "narration", narration: acpConfig.acp_tool_narration },
+      staleSessionMappings: [],
+      renameWarnings: [],
+      incidents: [],
+    })
+    const dashboardRpc = await registerDashboardRpc(ctx, {
+      profiles: profileService,
+      router,
+      health: healthService,
+      quota: quotaService,
+      auth: authService,
+      settings: settingsService,
+      doctor: async () => getDoctorReport() ?? emptyDoctorReport(),
+    })
+
     const registrations: Registration[] = []
     let disposed = false
 
@@ -398,6 +440,7 @@ export const AntigravityV2Plugin = Plugin.define({
       disposed = true
       lifetime.abort(new Error("Antigravity plugin disposed"))
       await router.dispose?.()
+      await dashboardRpc.dispose()
     }
 
     // Session disposal: forget agy-side state and cancel pending forms when an
