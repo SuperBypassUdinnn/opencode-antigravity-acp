@@ -1,657 +1,121 @@
-# Antigravity Unified Gateway API Specification
+# Antigravity ACP API Specification
 
-**Version:** 2.0
-**Last Updated:** October 21, 2026
-**Status:** Current Hub protocol reference; live account access requires verification
-
----
+**Version:** 3.0.0  
+**Last Updated:** 2026-12-21  
+**Status:** ACP-only reference. The plugin delegates all inference to Google's
+official `agy` binary over the Agent Client Protocol (ACP) and performs zero
+direct requests to Google endpoints.
 
 ## Overview
 
-Antigravity is Google's **Unified Gateway API** for accessing multiple AI models (Claude, Gemini, GPT-OSS) through a single, consistent Gemini-style interface. It is NOT the same as Vertex AI's direct model APIs.
+`opencode-antigravity-acp` registers the OpenCode provider `antigravity-acp`
+(plugin and package id `opencode-antigravity-acp`). All model requests flow
+through `agy acp`. Credentials, token refresh, model catalog, tools, and the
+conversation loop belong to `agy`; the plugin only transports requests and
+presents the OpenCode-facing surface.
+
+The native Antigravity Hub API (`daily-cloudcode-pa.googleapis.com`), OAuth flow,
+request/response envelope, `google_search` grounding, account rotation, and
+native provider registration are removed. There is no silent fallback to a
+native provider, another OpenCode provider, or another profile.
+
+## Provider surface
+
+| Item | Value |
+|------|-------|
+| Plugin / package id | `opencode-antigravity-acp` |
+| Provider id | `antigravity-acp` |
+| Config file | `antigravity.json` |
+| Commands | `/antigravity`, `/ag` |
+| Entry point | `index.ts` (`AntigravityV2Plugin`) |
+
+The provider is always registered. Models are advertised only when the `agy` CLI
+resolves on `PATH` (or `agy_path`) and reports a version at or above
+`acp_min_version` (default `1.5.22`). When `agy` is missing or outdated, the
+provider is registered with no models. The presence probe runs at most once per
+process and is invalidated when the binary's modification time changes.
+
+## Model request
+
+A model request is an OpenCode `model.request` call carrying the
+`x-opencode-session-id` header. The `ProfileRequestRouter` binds the session to
+a profile and dispatches to that profile's ACP stack. The OpenCode-selected model
+is applied to the agy session via `session/set_model` after every establishment
+(fresh, respawn, fork, replay-fresh). The `x-opencode-model-variant` header
+carries the selected variant (authoritative); the request body's thinking config
+is the fallback. An unknown variant id is ignored and never sent to agy.
+
+## Model catalog
+
+`ACP_STATIC_CATALOG` keeps only ids verified against the agy 1.6.0 wire/binary,
+including the `gemini-helium-*` family, and retains the orchestrator models
+(`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`) visible by default;
+`gemini-pro-orchestrator-argon` is dropped. `acpModelLimits(modelId,
+compactionPlan)` advertises `plan.advertisedWindow` from ACP-owned base context
+windows.
+
+## Configuration schema v2
+
+All settings live in `antigravity.json` (user or project config). Precedence:
+schema defaults, user config, project config. `profiles`,
+`default_profile`, and `max_profiles` are user-config only; present in a project
+config they are ignored with a doctor diagnostic while other valid project keys
+still apply.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `config_version` | number | `2` | Config format version. |
+| `profiles` | object | `{}` | Named profile map; user-config only. |
+| `default_profile` | string | `"default"` | Profile for new or unmapped sessions; user-config only. |
+| `max_profiles` | integer 1-10 | `5` | Upper bound on named profiles; user-config only. |
+| `acp_aux_requests` | `"agy" \| "skip"` | `"agy"` | Auxiliary request handling. |
+| `acp_auto_compact_override` | string | `"85%"` | `50%`-`95%` or >=128K tokens; validated against model window. |
+| `agy_path` | string | `"agy"` | agy binary path. |
+| `acp_min_version` | string | `"1.5.22"` | Minimum accepted agy version. |
+| `acp_sandbox` | boolean | `false` | Run with `--sandbox`. |
+| `acp_idle_ms` | integer | `600000` | Idle timeout before child shutdown. |
+| `acp_permission_fallback` | `"deny" \| "allow"` | `"deny"` | Default permission decision (risky when `allow`). |
+| `acp_auto_approve` | boolean | `false` | Opt-in tool execution (risky when true). |
+| `acp_mcp_scope` | `"managed" \| "isolated" \| "inherit" \| "custom"` | `"managed"` | agy Gemini root scope. |
+| `acp_gemini_dir` | string | `""` | Gemini root for `custom` scope; never credential isolation. |
+| `acp_mcp_include` | string[] | `[]` | Mirrored MCP servers to include. |
+| `acp_mcp_exclude` | string[] | `[]` | Mirrored MCP servers to exclude (wins over include). |
+| `acp_max_concurrent_children` | integer >= 1 | `4` | Cap on concurrent `agy acp` children. |
+| `acp_thought_level` | `"low" \| "medium" \| "high" \| "xhigh"` | unset | Per-turn reasoning effort override. |
+| `acp_tool_narration` | `"summary" \| "full" \| "off"` | `"summary"` | Tool narration fallback. |
+| `debug` | boolean | `false` | Debug logging to plugin-owned state. |
+
+## Tool display
+
+When the OpenCode host exposes the tool-part capability (upstream
+`anomalyco/opencode#73708`), native tool parts activate automatically and text
+narration is suppressed. Otherwise `acp_tool_narration` controls transcript
+narration (`summary` one line per call, `full` per status change, `off` none).
+The mapping table affects display only and never forwards OpenCode tool
+definitions into agy.
+
+## Profiles
+
+The built-in `default` profile uses the real `$HOME` and cannot be deleted.
+Named profiles use plugin-managed isolated directories or validated custom
+absolute paths. Each profile runs `agy` with its own `HOME`; credentials are
+owned by `agy` and scoped by `$HOME`. `--gemini-dir`, `XDG_CONFIG_HOME`,
+`GEMINI_HOME`, and `acp_gemini_dir` do not isolate credentials.
+
+## Notices and benching
+
+TOS, verification, and license notices bench the profile immediately, stop
+without automatic retry or fallback, show the appeal URL, and clear only through
+explicit `retry after review`. Auth, quota, and security notices do not bench.
+
+## Quota
 
-### Key Characteristics
+`agy usage --json` runs on demand per profile, caches for exactly 60 seconds,
+never polls in the background, and never switches profiles automatically.
 
-- **Single API format** for all models (Gemini-style)
-- **Project-based access** via Google Cloud authentication
-- **Internal routing** to model backends (Vertex AI for Claude, Gemini API for Gemini)
-- **Unified response format** (`candidates[]` structure for all models)
+## Legacy and migration
 
----
-
-## Endpoints
-
-| Environment | URL | Status |
-|-------------|-----|--------|
-| **Antigravity Hub** | `https://daily-cloudcode-pa.googleapis.com` | Consumer Antigravity requests |
-
-Antigravity consumer requests stay on the non-sandbox daily host. The legacy
-Gemini CLI production host (`https://cloudcode-pa.googleapis.com`) was removed
-from the plugin: no request or quota poll reaches it anymore. See the
-[current protocol and migration notes](OPENCODE-V2.md).
-
-### API Actions
-
-| Action | Path | Description |
-|--------|------|-------------|
-| Generate Content | `/v1internal:generateContent` | Non-streaming request |
-| Stream Generate | `/v1internal:streamGenerateContent?alt=sse` | Streaming (SSE) request |
-| Load Code Assist | `/v1internal:loadCodeAssist` | Project discovery |
-| Onboard User | `/v1internal:onboardUser` | User onboarding |
-| Available Models | `/v1internal:fetchAvailableModels` | Account-specific model inventory and quota |
-
----
-
-## Authentication
-
-### OAuth 2.0 Setup
-
-```
-Authorization URL: https://accounts.google.com/o/oauth2/v2/auth
-Token URL: https://oauth2.googleapis.com/token
-```
-
-### Required Scopes
-
-```
-https://www.googleapis.com/auth/cloud-platform
-https://www.googleapis.com/auth/userinfo.email
-https://www.googleapis.com/auth/userinfo.profile
-https://www.googleapis.com/auth/cclog
-https://www.googleapis.com/auth/experimentsandconfigs
-```
-
-### Required Headers
-
-```http
-Authorization: Bearer {access_token}
-Content-Type: application/json
-User-Agent: antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64; cl=1000335682)
-```
-
-The version comes from the Hub updater manifest; the example is the current
-fallback. OAuth content requests omit `x-goog-api-key`, `Client-Metadata`, and
-`x-goog-user-project`. Put the project in the JSON envelope. `loadCodeAssist`
-sends `metadata: { ideType: "ANTIGRAVITY" }`; onboarding uses the separate
-snake_case metadata fields documented in the implementation.
-
-For streaming requests, also include:
-```http
-Accept: text/event-stream
-```
-
----
-
-## Available Models
-
-| Model Name | Model ID | Type | Status |
-|------------|----------|------|--------|
-| Claude Sonnet 4.6 | `claude-sonnet-4-6` | Anthropic | Account dependent |
-| Claude Opus 4.6 Thinking | `claude-opus-4-6-thinking` | Anthropic | Account dependent |
-| Claude Opus 5.5 High | `claude-opus-5-5-high` | Anthropic | Reference inventory |
-| Claude Sonnet 5.5 High | `claude-sonnet-5-5-high` | Anthropic | Reference inventory |
-| Gemini 4 Argon | `gemini-4-argon-high` | Google | Reference inventory |
-| Gemini 3.8 Flash | `gemini-3.8-flash-high` | Google | Reference inventory |
-| Gemini 3 Flash | `gemini-3-flash` | Google | Account dependent |
-| GPT-OSS 120B Medium | `gpt-oss-120b-medium` | Other | Account dependent |
-
-The reference inventory is maintained by
-[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI/blob/main/internal/registry/models/models.json).
-Use `fetchAvailableModels` with your account to establish actual availability.
-Suffixes in advertised backend IDs are preserved.
-
----
-
-## Request Format
-
-### Basic Structure
-
-```json
-{
-  "project": "{project_id}",
-  "model": "{model_id}",
-  "request": {
-    "contents": [...],
-    "generationConfig": {...},
-    "systemInstruction": {...},
-    "tools": [...]
-  },
-  "userAgent": "antigravity",
-  "requestType": "agent",
-  "requestId": "agent-{unique_id}"
-}
-```
-
-### Envelope Notes
-
-Default envelope: `requestId` is `agent-{unique_id}`, `sessionId` is the platform-generated session id, and tools are aggregated into one `functionDeclarations` object per tool. `labels` is not set.
-
-Optional native shape (`native_envelope: true`, experimental): `requestId` becomes `agent/<clientInstanceId>/<timestampMs>/<trajectoryId>/<step>` with a per-conversation step counter, `sessionId` becomes a deterministic negative int64 derived from `sha256(signatureSessionKey)`, and each Gemini tool is emitted as one `functionDeclaration` per tool object instead of one aggregated object. `labels` remains unset because native `model_enum` values are unknown internal placeholders.
-
-### Contents Array (REQUIRED)
-
-**⚠️ IMPORTANT: Must use Gemini-style format. Anthropic-style `messages` array is NOT supported.**
-
-```json
-{
-  "contents": [
-    {
-      "role": "user",
-      "parts": [
-        { "text": "Your message here" }
-      ]
-    },
-    {
-      "role": "model",
-      "parts": [
-        { "text": "Assistant response" }
-      ]
-    }
-  ]
-}
-```
-
-#### Role Values
-- `user` - Human/user messages
-- `model` - Assistant responses (NOT `assistant`)
-
-### Generation Config
-
-```json
-{
-  "generationConfig": {
-    "maxOutputTokens": 1000,
-    "temperature": 0.7,
-    "topP": 0.95,
-    "topK": 40,
-    "stopSequences": ["STOP"],
-    "thinkingConfig": {
-      "thinkingBudget": 8000,
-      "includeThoughts": true
-    }
-  }
-}
-```
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `maxOutputTokens` | number | Maximum tokens in response |
-| `temperature` | number | Randomness (0.0 - 2.0) |
-| `topP` | number | Nucleus sampling threshold |
-| `topK` | number | Top-K sampling |
-| `stopSequences` | string[] | Stop generation triggers |
-| `thinkingConfig` | object | Extended thinking config |
-
-### System Instructions
-
-**⚠️ Must be an object with `parts`, NOT a plain string.**
-
-```json
-// ✅ CORRECT
-{
-  "systemInstruction": {
-    "parts": [
-      { "text": "You are a helpful assistant." }
-    ]
-  }
-}
-
-// ❌ WRONG - Will return 400 error
-{
-  "systemInstruction": "You are a helpful assistant."
-}
-```
-
-### Tools / Function Calling
-
-```json
-{
-  "tools": [
-    {
-      "functionDeclarations": [
-        {
-          "name": "get_weather",
-          "description": "Get weather for a location",
-          "parameters": {
-            "type": "object",
-            "properties": {
-              "location": {
-                "type": "string",
-                "description": "City name"
-              }
-            },
-            "required": ["location"]
-          }
-        }
-      ]
-    }
-  ]
-}
-```
-
-
-### Google Search Grounding
-
-Gemini models support Google Search grounding, but **it cannot be combined with function declarations** in the same request. This plugin implements a dedicated `google_search` tool that makes separate API calls.
-
-#### How the `google_search` Tool Works
-
-The model can call `google_search(query, urls?, thinking?)` which:
-1. Makes a **separate API call** to Antigravity with only `{ googleSearch: {} }` (no function declarations)
-2. Parses the `groundingMetadata` from the response
-3. Returns formatted markdown with sources and citations
-
-**Tool Parameters:**
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `query` | string | ✅ | The search query or question |
-| `urls` | string[] | ❌ | URLs to analyze (adds `urlContext` tool) |
-| `thinking` | boolean | ❌ | Enable deep thinking (default: true) |
-
-**Example Response:**
-```markdown
-## Search Results
-
-Spain won Euro 2024, defeating England 2-1 in the final...
-
-### Sources
-- [UEFA Euro 2024](https://uefa.com/...)
-- [Al Jazeera](https://aljazeera.com/...)
-
-### Search Queries Used
-- "UEFA Euro 2024 winner"
-```
-
-#### Raw API Format (for reference)
-
-The underlying API uses these tool formats:
-
-**New API (Gemini 2.0+ / Gemini 3):**
-```json
-{
-  "tools": [
-    { "googleSearch": {} }
-  ]
-}
-```
-
-**Legacy API (Gemini 1.5 only - deprecated):**
-```json
-{
-  "tools": [
-    {
-      "googleSearchRetrieval": {
-        "dynamicRetrievalConfig": {
-          "mode": "MODE_DYNAMIC",
-          "dynamicThreshold": 0.3
-        }
-      }
-    }
-  ]
-}
-```
-
-**Response includes `groundingMetadata`:**
-```json
-{
-  "groundingMetadata": {
-    "webSearchQueries": ["query1", "query2"],
-    "searchEntryPoint": { "renderedContent": "..." },
-    "groundingChunks": [{ "web": { "uri": "...", "title": "..." } }],
-    "groundingSupports": [{ "segment": {...}, "groundingChunkIndices": [...] }]
-  }
-}
-```
-
-> **Important:** `googleSearch` and `urlContext` tools **cannot be combined with `functionDeclarations`** in the same request. This is why the plugin uses a separate API call.
-```
-
-### Function Name Rules
-
-| Rule | Description |
-|------|-------------|
-| First character | Must be a letter (a-z, A-Z) or underscore (_) |
-| Allowed characters | `a-zA-Z0-9`, underscores (`_`), dots (`.`), colons (`:`), dashes (`-`) |
-| Max length | 64 characters |
-| Not allowed | Slashes (`/`), spaces, other special characters |
-
-**Examples:**
-- ✅ `get_weather` - Valid
-- ✅ `mcp:mongodb.query` - Valid (colons and dots allowed)
-- ✅ `read-file` - Valid (dashes allowed)
-- ❌ `mcp/query` - Invalid (slashes not allowed)
-- ❌ `123_tool` - Invalid (must start with letter or underscore)
-
-### JSON Schema Support
-
-| Feature | Status | Notes |
-|---------|--------|-------|
-| `type` | ✅ Supported | `object`, `string`, `number`, `integer`, `boolean`, `array` |
-| `properties` | ✅ Supported | Object properties |
-| `required` | ✅ Supported | Required fields array |
-| `description` | ✅ Supported | Field descriptions |
-| `enum` | ✅ Supported | Enumerated values |
-| `items` | ✅ Supported | Array item schema |
-| `anyOf` | ✅ Supported | Converted to `any_of` internally |
-| `allOf` | ✅ Supported | Converted to `all_of` internally |
-| `oneOf` | ✅ Supported | Converted to `one_of` internally |
-| `additionalProperties` | ✅ Supported | Additional properties schema |
-| `const` | ❌ NOT Supported | Use `enum: [value]` instead |
-| `$ref` | ❌ NOT Supported | Inline the schema instead |
-| `$defs` / `definitions` | ❌ NOT Supported | Inline definitions instead |
-| `$schema` | ❌ NOT Supported | Strip from schema |
-| `$id` | ❌ NOT Supported | Strip from schema |
-| `default` | ❌ NOT Supported | Strip from schema |
-| `examples` | ❌ NOT Supported | Strip from schema |
-| `title` (nested) | ⚠️ Caution | May cause issues in nested objects |
-
-**⚠️ IMPORTANT:** The following features will cause a 400 error if sent to the API:
-- `const` - Convert to `enum: [value]` instead
-- `$ref` / `$defs` - Inline the schema definitions
-- `$schema` / `$id` - Strip these metadata fields
-- `default` / `examples` - Strip these documentation fields
-
-```json
-// ❌ WRONG - Will return 400 error
-{ "type": { "const": "email" } }
-
-// ✅ CORRECT - Use enum instead
-{ "type": { "enum": ["email"] } }
-```
-
-**Note:** The plugin automatically handles these conversions via the `schema-transform.ts` module.
-
----
-
-## Response Format
-
-### Non-Streaming Response
-
-```json
-{
-  "response": {
-    "candidates": [
-      {
-        "content": {
-          "role": "model",
-          "parts": [
-            { "text": "Response text here" }
-          ]
-        },
-        "finishReason": "STOP"
-      }
-    ],
-    "usageMetadata": {
-      "promptTokenCount": 16,
-      "candidatesTokenCount": 4,
-      "totalTokenCount": 20
-    },
-    "modelVersion": "claude-sonnet-4-6",
-    "responseId": "msg_vrtx_..."
-  },
-  "traceId": "abc123..."
-}
-```
-
-### Streaming Response (SSE)
-
-Content-Type: `text/event-stream`
-
-```
-data: {"response": {"candidates": [{"content": {"role": "model", "parts": [{"text": "Hello"}]}}], "usageMetadata": {...}, "modelVersion": "...", "responseId": "..."}, "traceId": "..."}
-
-data: {"response": {"candidates": [{"content": {"role": "model", "parts": [{"text": " world"}]}, "finishReason": "STOP"}], "usageMetadata": {...}}, "traceId": "..."}
-
-```
-
-### Response Fields
-
-| Field | Description |
-|-------|-------------|
-| `response.candidates` | Array of response candidates |
-| `response.candidates[].content.role` | Always `"model"` |
-| `response.candidates[].content.parts` | Array of content parts |
-| `response.candidates[].finishReason` | `STOP`, `MAX_TOKENS`, `OTHER` |
-| `response.usageMetadata.promptTokenCount` | Input tokens |
-| `response.usageMetadata.candidatesTokenCount` | Output tokens |
-| `response.usageMetadata.totalTokenCount` | Total tokens |
-| `response.usageMetadata.thoughtsTokenCount` | Thinking tokens (Gemini) |
-| `response.modelVersion` | Actual model used |
-| `response.responseId` | Request ID (format varies by model) |
-| `traceId` | Trace ID for debugging |
-
-### Response ID Formats
-
-| Model Type | Format | Example |
-|------------|--------|---------|
-| Claude | `msg_vrtx_...` | `msg_vrtx_01UDKZG8PWPj9mjajje8d7u7` |
-| Gemini | Base64-like | `ypM9abPqFKWl0-kPvamgqQw` |
-| GPT-OSS | Base64-like | `y5M9aZaSKq6z2roPoJ7pEA` |
-
----
-
-## Function Call Response
-
-When the model wants to call a function:
-
-```json
-{
-  "response": {
-    "candidates": [
-      {
-        "content": {
-          "role": "model",
-          "parts": [
-            {
-              "functionCall": {
-                "name": "get_weather",
-                "args": {
-                  "location": "Paris"
-                },
-                "id": "toolu_vrtx_01PDbPTJgBJ3AJ8BCnSXvUqk"
-              }
-            }
-          ]
-        },
-        "finishReason": "OTHER"
-      }
-    ]
-  }
-}
-```
-
-### Providing Function Results
-
-```json
-{
-  "contents": [
-    { "role": "user", "parts": [{ "text": "What's the weather?" }] },
-    { "role": "model", "parts": [{ "functionCall": { "name": "get_weather", "args": {...}, "id": "..." } }] },
-    { "role": "user", "parts": [{ "functionResponse": { "name": "get_weather", "id": "...", "response": { "temperature": "22C" } } }] }
-  ]
-}
-```
-
----
-
-## Thinking / Extended Reasoning
-
-### Thinking Config
-
-For thinking-capable models (`*-thinking`), use:
-
-```json
-{
-  "generationConfig": {
-    "maxOutputTokens": 10000,
-    "thinkingConfig": {
-      "thinkingBudget": 8000,
-      "includeThoughts": true
-    }
-  }
-}
-```
-
-**⚠️ IMPORTANT: `maxOutputTokens` must be GREATER than `thinkingBudget`**
-
-### Thinking Response (Gemini)
-
-Gemini models return thinking with signatures:
-
-```json
-{
-  "parts": [
-    {
-      "thoughtSignature": "ErADCq0DAXLI2nx...",
-      "text": "Let me think about this..."
-    },
-    {
-      "text": "The answer is..."
-    }
-  ]
-}
-```
-
-### Thinking Response (Claude)
-
-Claude thinking models may include `thought: true` parts:
-
-```json
-{
-  "parts": [
-    {
-      "thought": true,
-      "text": "Reasoning process...",
-      "thoughtSignature": "..."
-    },
-    {
-      "text": "Final answer..."
-    }
-  ]
-}
-```
-
----
-
-## Error Responses
-
-### Error Structure
-
-```json
-{
-  "error": {
-    "code": 400,
-    "message": "Error description",
-    "status": "INVALID_ARGUMENT",
-    "details": [...]
-  }
-}
-```
-
-### Common Error Codes
-
-| Code | Status | Description |
-|------|--------|-------------|
-| 400 | `INVALID_ARGUMENT` | Invalid request format |
-| 401 | `UNAUTHENTICATED` | Invalid/expired token |
-| 403 | `PERMISSION_DENIED` | No access to resource |
-| 404 | `NOT_FOUND` | Model not found |
-| 429 | `RESOURCE_EXHAUSTED` | Rate limit exceeded |
-
-### Rate Limit Response
-
-```json
-{
-  "error": {
-    "code": 429,
-    "message": "You have exhausted your capacity on this model. Your quota will reset after 3s.",
-    "status": "RESOURCE_EXHAUSTED",
-    "details": [
-      {
-        "@type": "type.googleapis.com/google.rpc.RetryInfo",
-        "retryDelay": "3.957525076s"
-      }
-    ]
-  }
-}
-```
-
----
-
-## NOT Supported
-
-The following Anthropic/Vertex AI features are **NOT supported**:
-
-| Feature | Error |
-|---------|-------|
-| `anthropic_version` | Unknown field |
-| `messages` array | Unknown field |
-| `max_tokens` | Unknown field |
-| Plain string `systemInstruction` | Invalid value |
-| `system_instruction` (snake_case at root) | Unknown field |
-| JSON Schema `const` | Unknown field (use `enum: [value]`) |
-| JSON Schema `$ref` | Not supported (inline instead) |
-| JSON Schema `$defs` | Not supported (inline instead) |
-| Tool names with `/` | Invalid (use `_` or `:` instead) |
-| Tool names starting with digit | Invalid (must start with letter/underscore) |
-
----
-
-## Complete Request Example
-
-```json
-{
-  "project": "my-project-id",
-  "model": "claude-sonnet-4-6",
-  "request": {
-    "contents": [
-      {
-        "role": "user",
-        "parts": [
-          { "text": "Hello, how are you?" }
-        ]
-      }
-    ],
-    "systemInstruction": {
-      "parts": [
-        { "text": "You are a helpful assistant." }
-      ]
-    },
-    "generationConfig": {
-      "maxOutputTokens": 1000,
-      "temperature": 0.7
-    }
-  },
-  "userAgent": "antigravity",
-  "requestId": "agent-abc123"
-}
-```
-
----
-
-## Response Headers
-
-| Header | Description |
-|--------|-------------|
-| `x-cloudaicompanion-trace-id` | Trace ID for debugging |
-| `server-timing` | Request duration |
-
----
-
-## Comparison: Antigravity vs Vertex AI Anthropic
-
-| Feature | Antigravity | Vertex AI Anthropic |
-|---------|-------------|---------------------|
-| Endpoint | `cloudcode-pa.googleapis.com` | `aiplatform.googleapis.com` |
-| Request format | Gemini-style `contents` | Anthropic `messages` |
-| `anthropic_version` | Not used | Required |
-| Model names | Simple (`claude-sonnet-4-6`) | Versioned (`claude-4-5@date`) |
-| Response format | `candidates[]` | Anthropic `content[]` |
-| Multi-model support | Yes (Claude, Gemini, etc.) | Anthropic only |
-
----
-
-## Changelog
-
-- **2025-12-14**: Added function calling quirks, JSON Schema support matrix, tool name rules
-- **2025-12-13**: Initial specification based on direct API testing
+Legacy `antigravity-accounts.json` is deleted only after a verified `0600`
+backup and valid effective config. Explicit migration writes user config only,
+creates a backup, and never writes the project file. OpenCode auth records and
+the user's real-home `agy` credential files are untouched.

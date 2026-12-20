@@ -106,7 +106,7 @@ describe("generated artifacts (Task 2, Task 16)", () => {
 
 describe("import style (Task 16, T16-4)", () => {
   it("uses extensionless relative imports in src/", () => {
-    const extensionImport = /from\s+"\.\/[^"]*\.ts"/g
+    const extensionImport = /from\s+"\.\.\?\/[^"]*\.ts"/g
     for (const text of allSrcTexts) {
       let match: RegExpExecArray | null
       while ((match = extensionImport.exec(text)) !== null) {

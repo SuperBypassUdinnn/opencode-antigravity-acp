@@ -4,7 +4,10 @@ Guidance for AI agents working with this repository.
 
 ## Overview
 
-OpenCode plugin for Google Antigravity OAuth. Intercepts `fetch()` calls to `generativelanguage.googleapis.com`, transforms them to Antigravity format, and handles auth, quota, recovery, and multi-account rotation.
+OpenCode plugin for Google Antigravity over the Agent Client Protocol (ACP).
+Delegates all inference to Google's official `agy` binary over ACP; registers only
+the `antigravity-acp` provider. The native fetch interceptor, OAuth flow, request
+transformation, account rotation, and `google_search` are removed.
 
 ## Build & Test Commands
 
@@ -79,53 +82,63 @@ No linter or formatter is configured. Style is enforced by convention (see below
 
 ```
 src/
-├── v2.ts                    # OpenCode V2 plugin registration & lifecycle
-├── plugin.ts                # Main entry, fetch interceptor
-├── constants.ts             # Endpoints, headers, API config, system prompts
-├── antigravity/oauth.ts     # OAuth token exchange
+├── v2.ts                    # OpenCode V2 plugin registration & lifecycle (ACP only)
+├── index.ts                 # Package entrypoint, exports AntigravityV2Plugin
+├── tui.ts                   # /antigravity and /ag dashboard plugin
+├── tui/panels.ts            # Dashboard areas and formatting helpers
+├── release-invariants.test.ts
+├── shims.d.ts
 └── plugin/
-    ├── auth.ts              # Token validation & refresh
-    ├── request.ts           # Request transformation (core logic)
-    ├── request-helpers.ts   # Schema cleaning, thinking filters
-    ├── thinking-recovery.ts # Turn boundary detection
-    ├── recovery.ts          # Session recovery (tool_result_missing)
-    ├── quota.ts             # Quota checking (API usage stats)
-    ├── cache.ts             # Auth & signature caching
-    ├── accounts.ts          # Multi-account management & storage
-    ├── rotation.ts          # Account rotation & error parsing
-    ├── stall-guard.ts       # Network header & stream body idle timers
-    ├── discovery-gate.ts    # Concurrency gate for model discovery
-    ├── storage.ts           # Persistent storage schemas (Zod)
-    ├── project.ts           # Managed project context resolution
-    ├── reset-time.ts        # Local-timezone reset stamps for user-facing output
-    └── debug.ts             # Debug logging utilities
+    ├── acp/                 # ACP core: transport, runtime, session map, catalog, limits, tool display
+    ├── compaction/          # override validation, alignment, soft-failure detection
+    ├── config/              # registry, schema, loader, writer, models
+    ├── dashboard-rpc.ts     # AntigravityDashboardRpc methods
+    ├── doctor.ts            # collectDoctorReport
+    ├── logger.ts            # createLogger
+    ├── migration/legacy-accounts.ts
+    ├── paths.ts             # resolvePluginPaths
+    ├── profiles/            # service, store, home, dotfiles, health, auth, command-runner, quota, router, runtime-manager
+    └── settings-service.ts  # SettingsService (list/save/migrate)
 ```
 
 ## Key Design Patterns
 
-### 1. Request Interception
-Plugin intercepts `fetch()` for `generativelanguage.googleapis.com`, transforms to Antigravity format. Two header styles: `antigravity` (Hub User-Agent) and `gemini-cli` (nodejs-client UA).
+### 1. Single ACP inference path
+All model requests go through `agy acp`. The plugin performs zero direct requests to Google endpoints. The only client Google observes is `agy` with its own OAuth login (`agy login`). Model availability depends on the agy presence probe only; per-profile benches are enforced at request time.
 
-### 2. Claude Thinking Blocks
-ALL thinking blocks are stripped from outgoing requests for Claude models. Claude generates fresh thinking each turn. This eliminates signature validation errors.
+### 2. Profile-isolated runtimes
+`ProfileRuntimeManager` creates one lazy `ProfileStack` (transport + runtime) per profile. Each stack is constructed with a profile-specific `spawnEnv` (`HOME=<profile home>`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, blocked variables removed) and a namespaced session store. The global child registry caps concurrent `agy acp` children at `acp_max_concurrent_children` (default 4).
 
-### 3. Session Recovery
-When tool execution is interrupted (ESC/timeout), the plugin injects synthetic `tool_result` blocks to recover the session without starting over.
+### 3. Session binding and profile resolution
+`ProfileRequestRouter.fetch` reads `x-opencode-session-id`, binds an unmapped session to the current default profile, dispatches to that profile's stack only, and leaves requests without a session header on the builtin default without persisting. Bindings persist in `ctx.storage` under `acp/session/<namespace>/<keyID>`.
 
-### 4. Schema Sanitization
-Tool schemas are cleaned via allowlist. Unsupported fields (`const`, `$ref`, `$defs`) are removed or converted to Antigravity-compatible format.
+### 4. Persistent notice benching
+TOS, verification, and license notices bench the profile immediately. The bench is persisted under `profile/health` and clears only through explicit `retry after review`, which disposes that profile stack and clears its stale session records. Auth, quota, and security notices do not bench.
 
-### 5. Multi-Account Load Balancing
-Accounts rotate on rate limits. Gemini has dual quota pools (Antigravity headers + Gemini CLI headers). Deterministic rejections (license, eligibility, TOS) bench accounts persistently instead of paying for another attempt.
+### 5. Compaction override validation and alignment
+`acp_auto_compact_override` (default `85%`) is parsed as an integer `50%`-`95%` or absolute tokens (floor 128K). `deriveCompactionPlan` guarantees `triggerTokens <= advertisedWindow <= modelWindow`; ineffective overrides send no `AGY_CLI_AUTO_COMPACT_OVERRIDE` env.
 
-### 6. Client Identity
-The only identity on the wire is the Hub User-Agent (`antigravity/hub/<version> (aidev_client; os_type=darwin; arch=arm64; cl=<changelist>)`), resolved at call time from the live Hub update manifest. The darwin/arm64 platform claim mirrors the only build channel the Hub updater publishes (`latest-arm64-mac.yml`; the linux/mac/generic channels return 404 as of 2026-12-07). Do not introduce per-account synthetic device identities (random deviceIds, session tokens, client metadata): the earlier fingerprint bookkeeping was removed because it was never sent on the wire and reads as evasion tooling. Legacy `fingerprint`/`fingerprintHistory` keys in `antigravity-accounts.json` are ignored on load and stripped by the v3-to-v4 migration.
+### 6. Session-map commit on success
+`AcpSessionMap` commits only the delivered prefix on establishment. The current user message commits only in post-prompt bookkeeping on success; any prompt failure leaves the mapping unchanged or invalidated, never advanced.
+
+### 7. Single-use permission replies
+`selectPermissionOption` returns only `allow_once`/`reject_once`; `allow_always`/`reject_always` are never selected. A tool-call target change during a pending permission fails closed (`cancelled`).
+
+### 8. Tool display: native or narration
+`selectToolDisplay` returns native mode (narration off) when the host exposes the tool-part capability; otherwise narration mode (`summary`/`full`/`off`) per `acp_tool_narration`. The mapping table affects display only and never forwards OpenCode tool definitions into agy.
+
+### 9. Auxiliary session isolation
+`title`, `compaction`, and `generate` run in isolated agy ACP sessions per function, persist separate ACP sessions, execute no tools, and fail locally when `acp_aux_requests` is `skip`.
+
+### 10. Config v2 provenance
+`loadConfigState` parses each key against its registry schema, merges defaults then user then project, skips user-only keys from project config, and reports diagnostics without auto-rewriting. Explicit writes go through `writeUserConfig` (atomic rename, mode `0600`, `0700` backup dir).
 
 ## Dependencies
 
 - `zod ^4` — schema validation (NOT zod v3)
 - `@opencode-ai/plugin` — OpenCode plugin interface
-- `@openauthjs/openauth` — OAuth client
+- `@ai-sdk/google` — generativelanguage SSE stream parsing on the ACP transport
+- `@opencode/ai`, `@opencode/client`, `@opencode/plugin` — OpenCode host packages
 - `proper-lockfile` — file locking for concurrent access
 - `xdg-basedir` — XDG directory resolution
 

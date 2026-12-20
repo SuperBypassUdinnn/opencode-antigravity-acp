@@ -48,7 +48,6 @@ const ACP_PROVIDER_ID = "antigravity-acp"
 const ACP_API_KEY = "antigravity-acp-oauth"
 const ACP_DUMMY_BASE_URL = "https://antigravity-acp.invalid/v1beta"
 const ACP_MODEL_CATALOG_KEY = "acp-model-catalog"
-const ownsAcpModel = (id: string) => id.startsWith("gemini-4-") || id.startsWith("gemini-pro-orchestrator") || id.startsWith("claude-opus-5-5") || id.startsWith("claude-sonnet-5-5")
 
 const SDK_PACKAGE = typeof import.meta.resolve === "function"
   ? import.meta.resolve("@ai-sdk/google")
