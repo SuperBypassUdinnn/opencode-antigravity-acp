@@ -262,7 +262,7 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 - Create: `src/plugin/profiles/command-runner.ts`, `src/plugin/profiles/command-runner.test.ts`
 - Create: `src/plugin/profiles/quota.ts`, `src/plugin/profiles/quota.test.ts`
 - Create: `src/plugin/profiles/auth.ts`, `src/plugin/profiles/auth.test.ts`
-- Modify: `src/plugin/profiles/dotfiles.ts`, `dotfiles.test.ts` (credential-storage pin), `src/plugin/acp/connection.ts`, `connection.test.ts`, `src/plugin/profiles/runtime-manager.ts`, `runtime-manager.test.ts` (authenticate wiring)
+- Modify: `src/plugin/profiles/dotfiles.ts`, `dotfiles.test.ts` (credential-storage pin), `src/plugin/acp/connection.ts`, `connection.test.ts` (authenticate wiring lives in `AcpConnection.spawn`, shared by all connections including profile stacks)
 
 **Interfaces:**
 - Consumes: `buildProfileEnvironment` from Task 5, `agy_path`, and both profile homes.
