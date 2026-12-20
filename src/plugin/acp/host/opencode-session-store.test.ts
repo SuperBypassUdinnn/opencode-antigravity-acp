@@ -65,4 +65,52 @@ describe("opencode session store", () => {
     })
     await expect(failing.save(record)).rejects.toThrow("storage down")
   })
+
+  describe("namespaces", () => {
+    function makeStores() {
+      const storage = new Map<string, unknown>()
+      const opencodeStorage = {
+        get: (key: string) => Promise.resolve(storage.get(key)),
+        set: (key: string, value: unknown) => { storage.set(key, value); return Promise.resolve() },
+        remove: (key: string) => { storage.delete(key); return Promise.resolve() },
+      }
+      return {
+        storage,
+        defaultStore: createOpencodeSessionStore(opencodeStorage),
+        namedStore: createOpencodeSessionStore(opencodeStorage, "alpha"),
+      }
+    }
+
+    it("defaults the namespace to 'default'", async () => {
+      const { storage, defaultStore } = makeStores()
+      await defaultStore.save(record)
+      expect(storage.has("acp/session/default/ses_abc")).toBe(true)
+      expect(await defaultStore.load("ses_abc")).toEqual(record)
+    })
+
+    it("prefixes keys with acp/session/<namespace>/", async () => {
+      const { storage, namedStore } = makeStores()
+      await namedStore.save(record)
+      expect(storage.has("acp/session/alpha/ses_abc")).toBe(true)
+      expect(storage.has("acp/session/default/ses_abc")).toBe(false)
+      expect(await namedStore.load("ses_abc")).toEqual(record)
+    })
+
+    it("isolates identical session ids across namespaces", async () => {
+      const { storage, defaultStore, namedStore } = makeStores()
+      const alphaRecord = { ...record, agySessionID: "agy-alpha" }
+      const defaultRecord = { ...record, agySessionID: "agy-default" }
+      await namedStore.save(alphaRecord)
+      await defaultStore.save(defaultRecord)
+      expect(await namedStore.load("ses_abc")).toEqual(alphaRecord)
+      expect(await defaultStore.load("ses_abc")).toEqual(defaultRecord)
+    })
+
+    it("removes only the namespaced record", async () => {
+      const { storage, namedStore } = makeStores()
+      await namedStore.save(record)
+      await namedStore.remove("ses_abc")
+      expect(await namedStore.load("ses_abc")).toBeUndefined()
+    })
+  })
 })

@@ -40,6 +40,10 @@ export interface AcpConnectionOptions {
   autoApprove: boolean
   geminiDir?: string
   disableTelemetry: boolean
+  // The fully-built child environment (e.g. a profile-specific spawn env with
+  // HOME set and credential variables stripped). Used as-is; real HOME is never
+  // merged back in. AGY_CLI_DISABLE_AUTO_UPDATE is always added.
+  env?: NodeJS.ProcessEnv
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   spawnProcess?: SpawnAcpProcess
   onServerRequest?: (req: AcpServerRequest) => void
@@ -96,7 +100,7 @@ export class AcpConnection {
           ...(opts.disableTelemetry ? ["--disable-telemetry"] : []),
         ],
         cwd: opts.cwd,
-        env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+        env: { ...(opts.env ?? {}), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
       })
     } catch {
       throw new Error(

@@ -216,6 +216,10 @@ export interface AcpTransportConfig {
   permissionWaitMs?: number
   mcp?: McpCatalog
   forms?: FormGateway
+  // Per-profile spawn environment (HOME set to the profile home, credential
+  // variables stripped). Used as-is for the agy child; real HOME is never merged
+  // back in. AGY_CLI_DISABLE_AUTO_UPDATE is always added by the connection.
+  spawnEnv?: NodeJS.ProcessEnv
   // Display-only tool part gateway: reflects agy tool calls into the OpenCode
   // transcript as native tool parts on cores that expose ctx.session.toolPart.
   // Undefined on older cores; the synthesizer then narrates tool calls as text.

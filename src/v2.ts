@@ -1,11 +1,10 @@
+import { homedir } from "node:os"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
 import { z } from "zod"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { Model, Plugin, Provider } from "@opencode/plugin"
 
-import { AcpTransport } from "./plugin/acp/transport.ts"
-import { AcpRuntime } from "./plugin/acp/runtime.ts"
 import { createOpencodeFormGateway } from "./plugin/acp/host/opencode-form-gateway.ts"
 import { createOpencodeToolPartGateway, detectToolPartAPI } from "./plugin/acp/host/opencode-tool-part-gateway"
 import { createOpencodeMcpCatalog } from "./plugin/acp/host/opencode-mcp-catalog.ts"
@@ -24,7 +23,14 @@ import { AGY_OVERLAY_TEXT } from "./plugin/acp/agy-overlay.ts"
 import { createPromptPolicy } from "./plugin/acp/prompt-policy.ts"
 import { createLogger } from "./plugin/logger.ts"
 import { loadConfigState } from "./plugin/config/index.ts"
+import { writeUserConfig } from "./plugin/config/writer.ts"
 import { OPENCODE_V2_MODEL_DEFINITIONS } from "./plugin/config/models-v2.ts"
+import { resolvePluginPaths } from "./plugin/paths.ts"
+import { ProfileRequestRouter } from "./plugin/profiles/router.ts"
+import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager.ts"
+import { ProfileService } from "./plugin/profiles/service.ts"
+import { createSessionProfileStore } from "./plugin/profiles/store.ts"
+import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./plugin/profiles/dotfiles.ts"
 
 const ACP_PROVIDER_ID = "antigravity-acp"
 const ACP_API_KEY = "antigravity-acp-oauth"
@@ -88,9 +94,12 @@ export const AntigravityV2Plugin = Plugin.define({
     const acpCachedResult = AcpCatalogCacheSchema.safeParse(await ctx.storage.get(ACP_MODEL_CATALOG_KEY))
     const acpCached = acpCachedResult.success ? acpCachedResult.data?.models : undefined
     const acpModels = mergeCatalog(acpCached, undefined)
+    // Model availability is presence-probe based: models are enabled when agy is
+    // reachable; per-profile benches are enforced at request time (Task 8).
+    const acpDisabled = !acpPresence.available
 
     const acpIdentity = createOpencodeSessionIdentity()
-    const acpStore = createOpencodeSessionStore(ctx.storage)
+    const sessionBindings = createSessionProfileStore(ctx.storage)
     const toolPartAPI = detectToolPartAPI(ctx.session)
     const toolPartGateway = toolPartAPI
       ? createOpencodeToolPartGateway({ toolPart: toolPartAPI, onDiagnostic })
@@ -189,20 +198,38 @@ export const AntigravityV2Plugin = Plugin.define({
       ...(toolPartGateway ? { toolParts: toolPartGateway } : {}),
       onDiagnostic,
     }
-    const acpRuntime = new AcpRuntime({
-      config: acpTransportConfig,
+    const manager = new ProfileRuntimeManager({
+      sessionBindings,
+      storage: ctx.storage,
+      transportConfig: acpTransportConfig,
       cwd: ctx.location.directory,
+      registry: childRegistry,
       identity: acpIdentity,
-      store: acpStore,
       permission: acpPermission,
       mcp: acpMcp,
       forms: acpFormGateway,
       onDiagnostic,
+      buildProfileEnvironment,
+      baseEnv: process.env,
+      blockedVariables: S1_BLOCKED_ENV_VARIABLES,
     })
-    const acpTransport = new AcpTransport({
-      runtime: acpRuntime,
-      config: acpTransportConfig,
-      cwd: ctx.location.directory,
+    const profileService = new ProfileService({
+      paths: resolvePluginPaths(process.env),
+      realHome: process.env.HOME ?? homedir(),
+      loadState: loadConfigState,
+      writeUserConfig,
+      sessionBindings,
+      activity: {
+        hasLiveRuntime: (profileID: string) => manager.hasLiveRuntime(profileID),
+        hasLiveTurn: (profileID: string) => manager.hasLiveTurn(profileID),
+      },
+      onDiagnostic: (message: string) => log.debug(message),
+    })
+    const router = new ProfileRequestRouter({
+      manager,
+      profileService,
+      sessionBindings,
+      replaySupported: true,
     })
 
     const registrations: Registration[] = []
@@ -227,8 +254,6 @@ export const AntigravityV2Plugin = Plugin.define({
         }
         return
       }
-      const acpFlags = acpTransport.getFlags()
-      const acpDisabled = acpFlags.tosDisabled || acpFlags.verificationRequired
       for (const modelInfo of groupAcpModelFamilies(acpModels)) {
         const id = String(Model.ID.make(modelInfo.modelId))
         const representative = acpRepresentativeWireId(modelInfo)
@@ -294,20 +319,18 @@ export const AntigravityV2Plugin = Plugin.define({
       await ctx.aisdk.hook("sdk", async (event) => {
         event.sdk = createGoogleGenerativeAI({
           ...event.options,
-          fetch: (input, init) => acpTransport.fetch(input, init),
+          fetch: (input, init) => router.fetch(input, init),
           apiKey: ACP_API_KEY,
           baseURL: event.options.baseURL ?? ACP_DUMMY_BASE_URL,
         })
       }, { providerID: ACP_PROVIDER_ID }),
     )
 
-    // ACP model.transform: apply enabled/disabled from transport flags.
+    // ACP model.transform: apply enabled/disabled from presence probe only.
     registrations.push(
       await ctx.model.transform((editor) => {
         for (const model of editor.list(ACP_PROVIDER_ID)) {
           const id = String(model.id)
-          const acpFlags = acpTransport.getFlags()
-          const acpDisabled = acpFlags.tosDisabled || acpFlags.verificationRequired
           editor.update(ACP_PROVIDER_ID, id, (target) => {
             target.enabled = !acpDisabled
           })
@@ -319,7 +342,7 @@ export const AntigravityV2Plugin = Plugin.define({
       if (disposed) return
       disposed = true
       lifetime.abort(new Error("Antigravity plugin disposed"))
-      await acpTransport.dispose?.()
+      await router.dispose?.()
     }
 
     // Session disposal: forget agy-side state and cancel pending forms when an
@@ -329,7 +352,7 @@ export const AntigravityV2Plugin = Plugin.define({
         if (event.type !== "session.deleted" && event.type !== "session.archived") continue
         const sessionID = event.data?.sessionID
         if (typeof sessionID !== "string") continue
-        acpRuntime.forgetSession(sessionID)
+        await manager.clearSession(sessionID)
         await acpFormGateway.cancelAll(sessionID).catch((error) => {
           onDiagnostic("warn", "ACP: failed to cancel pending forms", {
             openCodeSessionID: sessionID,

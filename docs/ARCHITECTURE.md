@@ -139,6 +139,47 @@ All create/delete mutations are wrapped in `withPluginLock`, the config is
 re-read on every call and never mutated in memory, and project config is never
 written.
 
+### Profiles: per-profile ACP runtime routing
+
+`src/plugin/profiles/runtime-manager.ts` provides `ProfileRuntimeManager`, which
+keeps one lazy `ProfileStack` (an `AcpTransport` plus its `AcpRuntime`) per
+profile. Each stack is built with a profile-specific child environment from
+`buildProfileEnvironment` (`HOME` set to the profile home, every variable in
+`S1_BLOCKED_ENV_VARIABLES` removed, `AGY_CLI_DISABLE_AUTO_UPDATE` always added,
+real HOME never merged back) and a namespaced ACP session store
+`createOpencodeSessionStore(storage, profile.id)` prefixing keys with
+`acp/session/<profile-id>/`. Host gateways (permission, MCP catalog, forms) and
+the global `childRegistry` are shared across stacks, so
+`acp_max_concurrent_children` remains a single process-wide concurrency boundary.
+Stacks are created lazily on first use; the agy child is only spawned on a
+profile's first turn. `getStack`, `hasLiveRuntime`, `hasLiveTurn`,
+`hasStoredSession` (no child spawn), `clearSession`, `clearProfile`, and
+`dispose` manage per-profile lifecycle, and `dispose` closes every stack and
+releases its registry slots.
+
+`src/plugin/profiles/router.ts` provides `ProfileRequestRouter`, which routes
+ACP `fetch` calls to the selected profile's stack only. It reads the
+`x-opencode-session-id` header: an unmapped session is bound to the current
+`default_profile` via `ProfileService.resolveForSession`, headerless requests run
+on the built-in `default` profile without persisting a binding, and every
+request dispatches to its bound profile's stack -- there is never a silent
+fallback to another profile. `ensureDefaultConnection()` primes the default
+stack. `selectSessionProfile(sessionID, profileID)` gates switching: before any
+stored history it succeeds and moves subsequent requests; after stored history it
+succeeds only when context replay into a fresh agy session on the target profile
+is supported (spike S6), clearing the old in-memory and persisted mappings for
+the session so the next turn replays the full OpenCode transcript on the new
+stack; when replay is unsupported it returns `replay-required`, keeps the
+previous binding, and does not dispatch. An unknown profile returns
+`profile-not-found`.
+
+In `src/v2.ts`, the provider-scoped `ctx.aisdk.hook("sdk")` injects
+`router.fetch` as the SDK fetch (replacing direct `acpTransport.fetch`), model
+enabled/disabled is derived from the agy presence probe only (per-profile benches
+are enforced at request time in a later task), and disposal runs through
+`router.dispose()`. The direct `acpTransport.getFlags()` model disabling is
+removed.
+
 ---
 
 ## Request Flow

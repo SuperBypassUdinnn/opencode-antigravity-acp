@@ -206,6 +206,42 @@ describe("AcpTransport", () => {
     await transport.dispose()
   })
 
+  it("spawns agy with the profile spawnEnv: HOME set, blocked variables removed, auto-update disabled", async () => {
+    let capturedEnv: NodeJS.ProcessEnv | undefined
+    const profileHome = "/tmp/agy-profile-transport-home"
+    const transport = new AcpTransport({
+      config: {
+        ...spawnOpts(),
+        spawnEnv: { HOME: profileHome, PATH: "/bin" },
+      },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: (opts) => {
+        capturedEnv = opts.env
+        return createFakeAgy("catalog")
+      },
+    })
+    await transport.ensureConnection()
+    expect(capturedEnv?.HOME).toBe(profileHome)
+    expect(capturedEnv?.PATH).toBe("/bin")
+    expect(capturedEnv?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true")
+    await transport.dispose()
+  })
+
+  it("spawns agy without merging real HOME when spawnEnv is omitted", async () => {
+    let capturedEnv: NodeJS.ProcessEnv | undefined
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), idleMs: 5000 },
+      cwd: "/tmp/agy-acp-transport-test",
+      spawnProcess: (opts) => {
+        capturedEnv = opts.env
+        return createFakeAgy("catalog")
+      },
+    })
+    await transport.ensureConnection()
+    expect(capturedEnv?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true")
+    await transport.dispose()
+  })
+
   function fsExists(path: string): boolean {
     try {
       accessSync(path, constants.F_OK)

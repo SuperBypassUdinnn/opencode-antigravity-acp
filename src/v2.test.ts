@@ -64,25 +64,34 @@ vi.mock("./plugin/acp/agent-presence.ts", () => ({
   probeAgentPresence: vi.fn(async () => state.presence),
   resetAgentPresenceCache: vi.fn(),
 }))
-vi.mock("./plugin/acp/transport.ts", () => ({
-  AcpTransport: vi.fn().mockImplementation(function (_opts: {
-    config: unknown
-    cwd: string
-    runtime?: unknown
-    identity?: unknown
-    store?: unknown
-    spawnProcess?: unknown
-    registry?: unknown
-    permission?: unknown
-    forms?: unknown
-  }) {
-    return {
-      fetch: vi.fn(async () => new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } })),
-      ensureConnection: vi.fn(async () => ({})),
-      getFlags: vi.fn(() => ({ tosDisabled: false, verificationRequired: false })),
-      forgetSession: vi.fn(),
+vi.mock("./plugin/profiles/runtime-manager.ts", () => ({
+  ProfileRuntimeManager: vi.fn().mockImplementation(function (this: any) {
+    this.getStack = vi.fn(() => ({
+      transport: {
+        fetch: vi.fn(async () => new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } })),
+        ensureConnection: vi.fn(async () => ({})),
+      },
+      runtime: {},
       dispose: vi.fn(async () => undefined),
-    }
+    }))
+    this.hasLiveRuntime = vi.fn(() => false)
+    this.hasLiveTurn = vi.fn(() => false)
+    this.dispose = vi.fn(async () => undefined)
+  }),
+}))
+vi.mock("./plugin/profiles/service.ts", () => ({
+  ProfileService: vi.fn().mockImplementation(function (this: any) {
+    this.list = vi.fn(async () => [])
+    this.bindSession = vi.fn(async () => ({}))
+  }),
+}))
+vi.mock("./plugin/profiles/router.ts", () => ({
+  ProfileRequestRouter: vi.fn().mockImplementation(function (this: any) {
+    this.fetch = vi.fn(async () => new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } }))
+    this.ensureDefaultConnection = vi.fn(async () => undefined)
+    this.resolveProfileForRequest = vi.fn(async () => ({ id: "default" }))
+    this.selectSessionProfile = vi.fn(async () => ({ ok: true }))
+    this.dispose = vi.fn(async () => undefined)
   }),
 }))
 
@@ -283,18 +292,20 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
   })
 
   it("does not spawn agy during setup", async () => {
-    const { AcpTransport } = await import("./plugin/acp/transport.ts")
+    const { ProfileRequestRouter } = await import("./plugin/profiles/router.ts")
     const adapter = await host()
-    const transportInstance = vi.mocked(AcpTransport).mock.results.at(-1)?.value
-    expect(transportInstance).toBeDefined()
-    expect(vi.mocked(transportInstance.ensureConnection)).not.toHaveBeenCalled()
+    const routerInstance = vi.mocked(ProfileRequestRouter).mock.results.at(-1)?.value
+    expect(routerInstance).toBeDefined()
+    expect(vi.mocked(routerInstance.fetch)).not.toHaveBeenCalled()
+    expect(vi.mocked(routerInstance.ensureDefaultConnection)).not.toHaveBeenCalled()
   })
 
-  it("returns a cleanup function that disposes the transport", async () => {
-    const { AcpTransport } = await import("./plugin/acp/transport.ts")
+  it("returns a cleanup function that disposes the router", async () => {
+    const { ProfileRequestRouter } = await import("./plugin/profiles/router.ts")
     const adapter = await host()
-    const transportInstance = vi.mocked(AcpTransport).mock.results.at(-1)?.value
+    const routerInstance = vi.mocked(ProfileRequestRouter).mock.results.at(-1)?.value
+    expect(routerInstance).toBeDefined()
     await adapter.cleanup()
-    expect(vi.mocked(transportInstance.dispose)).toHaveBeenCalledOnce()
+    expect(vi.mocked(routerInstance.dispose)).toHaveBeenCalledOnce()
   })
 })

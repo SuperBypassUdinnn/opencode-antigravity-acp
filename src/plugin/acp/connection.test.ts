@@ -963,3 +963,90 @@ describe("createProcessTerminator", () => {
     expect(groupCalls).toEqual([])
   })
 })
+
+describe("AcpConnection spawn environment", () => {
+  const profileHome = "/tmp/agy-profile-acp-home"
+  const realHome = process.env.HOME ?? "/real/home"
+
+  function spawnWithEnv(env: NodeJS.ProcessEnv): {
+    handshake: Promise<AcpConnection>
+    stdin: PassThrough
+    stdout: PassThrough
+    capturedEnv: NodeJS.ProcessEnv | undefined
+  } {
+    const { proc, stdin, stdout } = makeProc()
+    let capturedEnv: NodeJS.ProcessEnv | undefined
+    const handshake = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      autoApprove: false,
+      disableTelemetry: false,
+      env,
+      spawnProcess: (opts) => {
+        capturedEnv = opts.env
+        return proc
+      },
+    })
+    return { handshake, stdin, stdout, capturedEnv }
+  }
+
+  async function completeHandshake(handshake: Promise<AcpConnection>, stdin: PassThrough, stdout: PassThrough): Promise<AcpConnection> {
+    // The initialize request is written client -> server on proc.stdin.
+    const initLine = await waitLine(stdin as unknown as NodeJS.ReadableStream)
+    const initId = JSON.parse(initLine).id
+    // The initialize response is written server -> client on proc.stdout.
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    return handshake
+  }
+
+  it("uses the supplied env with HOME set to the profile home", async () => {
+    const { handshake, stdin, stdout, capturedEnv } = spawnWithEnv({ HOME: profileHome, PATH: "/bin" })
+    await completeHandshake(handshake, stdin, stdout)
+    const connection = await handshake
+    expect(capturedEnv?.HOME).toBe(profileHome)
+    expect(capturedEnv?.PATH).toBe("/bin")
+    await connection.close()
+  })
+
+  it("adds AGY_CLI_DISABLE_AUTO_UPDATE=true to the supplied env", async () => {
+    const { handshake, stdin, stdout, capturedEnv } = spawnWithEnv({ HOME: profileHome })
+    await completeHandshake(handshake, stdin, stdout)
+    const connection = await handshake
+    expect(capturedEnv?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true")
+    await connection.close()
+  })
+
+  it("does not merge the real HOME back into the supplied env", async () => {
+    const { handshake, stdin, stdout, capturedEnv } = spawnWithEnv({ HOME: profileHome })
+    await completeHandshake(handshake, stdin, stdout)
+    const connection = await handshake
+    expect(capturedEnv?.HOME).toBe(profileHome)
+    expect(capturedEnv?.HOME).not.toBe(realHome)
+    await connection.close()
+  })
+
+  it("passes the supplied env through unchanged (plus the auto-update flag)", async () => {
+    const { handshake, stdin, stdout, capturedEnv } = spawnWithEnv({ HOME: profileHome, PATH: "/bin", CUSTOM_VAR: "retained" })
+    await completeHandshake(handshake, stdin, stdout)
+    const connection = await handshake
+    expect(capturedEnv?.HOME).toBe(profileHome)
+    expect(capturedEnv?.HOME).not.toBe(realHome)
+    expect(capturedEnv?.PATH).toBe("/bin")
+    expect(capturedEnv?.CUSTOM_VAR).toBe("retained")
+    expect(capturedEnv?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true")
+    await connection.close()
+  })
+})

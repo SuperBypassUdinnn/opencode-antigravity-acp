@@ -245,6 +245,11 @@ export class AcpRuntime {
     return this.connection !== null && this.connection.isAlive()
   }
 
+  /** True while a turn's background prompt is in flight (activityCount > 0). */
+  isActive(): boolean {
+    return this.activityCount > 0
+  }
+
   markFlagged(flag: "tosDisabled" | "verificationRequired"): void {
     this.flags[flag] = true
   }
@@ -1128,6 +1133,10 @@ export class AcpRuntime {
         autoApprove: this.config.autoApprove,
         geminiDir,
         disableTelemetry: this.config.disableTelemetry,
+        // The profile-specific spawn env (HOME set to the profile home,
+        // credential variables stripped) is used as-is; real HOME is never
+        // merged back in.
+        env: this.config.spawnEnv,
         onDiagnostic: this.onDiagnostic,
         spawnProcess: this.spawnProcess,
         onServerRequest: (req) => void this.handleServerRequest(req),
