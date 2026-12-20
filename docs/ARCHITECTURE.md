@@ -471,27 +471,36 @@ reason from the account state (tos-appeal-pending, verification-pending,
 disabled, manual) or takes an explicit one. `clearLimits` does not touch the
 park state: the two are separate decisions. The accounts `list` payload omits
 `parkedReason` entirely when unset - the RPC response encoder rejects
-undefined values. The TUI account menu (src/tui.ts) exposes the same workflow:
-a Park/Unpark toggle with an optional reason prompt (empty = server-derived),
-"Use this account" disabled while parked, and a `[parked]` marker in the pool
-list. The TUI menu also carries **Verify (probe only)** (menu value
-`verify-flag`, distinct from the quotas item's `verify` - sharing the value
-once routed the probe selection into the quotas dialog): it runs the
-`verify` RPC, whose probe (refresh token + 1-token generate) reports whether
-the browser challenge is complete. A passing probe is diagnostic only - it
-does NOT clear the flag or re-enable the account. A second menu item,
-**Confirm verified (lift flag)** (menu value `confirm-verified`), re-runs the
-`verify` RPC with `confirm: true` to clear the verification flag, re-enable the
-account, and lift a verification-related park. A blocked probe returns Google's
-message and verification URL without mutating state.
-A blocked probe also refreshes the account's stored `verificationUrl` with
-Google's current challenge link (the one captured at flag time expires), so
-the verification queue stays actionable. The pool list menu adds **Probe all
-flagged accounts** (the same RPC without
-an id), showing the per-account probe report in a dialog. Incident entries
-for verification probes log the real pool index, not the target-list
-position, and the incidents file is append-only operational record - test
-suites mock the incident logger rather than writing into it.
+undefined values. The `/antigravity` TUI dashboard (src/tui.ts, alias `/ag`, plugin id
+`opencode-antigravity-acp`) replaces the account menu. Opening the command
+shows a six-area menu - Status, Profiles, Quota, Settings, Doctor, Migrate -
+rendered with host dialogs and toasts only (no JSX, no web UI, no client-side
+credentials). Every action calls the Task 13 dashboard RPC methods through
+`ctx.client.rpc(AntigravityDashboardRpc)`; router refusals such as
+`replay-required` are displayed verbatim with no silent retry or fallback.
+
+- **Status**: session profile, global default, runtime, login, and bench
+  state; the bench shows its message and appeal URL and clears only through
+  the explicit retry-after-review action.
+- **Profiles**: create, select for the current session, set global default,
+  login, retry after review, and delete. Deleting a plugin-owned home asks a
+  second confirmation before `profileDelete({ deleteHome: true })`; deletion
+  is blocked while the profile has a live runtime or turn.
+- **Quota**: opens on demand with `force: false`, refreshes with `force:
+  true`, honors the 60-second cache, and offers an advisory profile switch
+  that requires confirmation and never selects automatically.
+- **Settings**: editable registry keys with provenance (default/user/project,
+  project read-only), validation and restart-pending status; risky keys such
+  as `acp_auto_approve=true` show the concrete security consequence and write
+  only after confirmation; cancel writes nothing.
+- **Doctor**: diagnostics with copy-only commands and links to Settings and
+  Migrate; never repairs state silently.
+- **Migrate**: requires confirmation and reports the backup path, removed
+  keys, and preserved unknown keys.
+
+The login flow renders the extracted sign-in URL, accepts the pasted code,
+polls profile login status without printing raw identity, and falls back to
+the exact `HOME="<profile home>" agy login --no-browser` manual command.
 
 ---
 
