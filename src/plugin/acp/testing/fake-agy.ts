@@ -45,6 +45,16 @@ interface FakeOpts {
   setConfigOptionCalls?: Array<{ sessionId: string; configId: string; value: string }>
   /** Session id echoed in the session/request_permission params; defaults to the created agy session id. */
   permissionSessionId?: string
+  /** When true, the permission request is sent before the tool_call notification
+   *  instead of after it (used to test the approval-target guard with a pending
+   *  permission). */
+  sendPermissionFirst?: boolean
+  /** Extra fields merged into the tool_call notification (tool-allow/tool-deny),
+   *  e.g. `{ name: "write_file", rawInput: { Path: "/tmp/x" } }` to make the
+   *  call target diverge from the permission request's target. */
+  toolCallNotification?: Json
+  /** Extra fields merged into the session/request_permission params. */
+  permissionParams?: Json
 }
 
 type Json = Record<string, unknown>
@@ -319,15 +329,16 @@ export function createFakeAgy(
           break
         }
         if (scenario === "tool-allow" || scenario === "tool-deny") {
-          notify(sessionId, "tool_call", {
+          const toolCallFields = {
             toolCallId: "call_1",
             status: "execute",
             title: "echo test",
             rawInput: {},
-          })
+            ...opts.toolCallNotification,
+          }
           const reqId = "perm-1"
           const agySessionID = opts.permissionSessionId ?? sessionId
-          serverRequest(reqId, "session/request_permission", {
+          const permissionParams = {
             sessionId: agySessionID,
             toolName: "run_command",
             toolKind: "execute",
@@ -337,7 +348,15 @@ export function createFakeAgy(
               { optionId: "allow", name: "Allow", kind: "allow_once" },
               { optionId: "deny", name: "Deny", kind: "reject_once" },
             ],
-          })
+            ...opts.permissionParams,
+          }
+          if (opts.sendPermissionFirst) {
+            serverRequest(reqId, "session/request_permission", permissionParams)
+            notify(sessionId, "tool_call", toolCallFields)
+          } else {
+            notify(sessionId, "tool_call", toolCallFields)
+            serverRequest(reqId, "session/request_permission", permissionParams)
+          }
           pendingServer.set(reqId, (result: unknown) => {
             permissionResults.push(result)
             // The client answers with the ACP schema shape:

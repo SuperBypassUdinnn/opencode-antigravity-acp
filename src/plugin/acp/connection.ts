@@ -49,6 +49,12 @@ export interface AcpConnectionOptions {
   onServerRequest?: (req: AcpServerRequest) => void
 }
 
+/** Setup (initialize handshake) cap: initialize must settle within 60 seconds. */
+export const SETUP_TIMEOUT_MS = 60_000
+
+/** A single ndjson line larger than this is a fatal protocol violation. */
+export const MAX_NDJSON_LINE_BYTES = 16 * 1024 * 1024
+
 export class AcpConnection {
   private initializeValue!: AcpInitializeInfo
   get initialize(): AcpInitializeInfo {
@@ -120,10 +126,21 @@ export class AcpConnection {
     })
 
     // Race the initialize handshake against an early child error (e.g. ENOENT)
-    // so a real spawn failure rejects spawn instead of crashing the process.
+    // so a real spawn failure rejects spawn instead of crashing the process, and
+    // against an abortable setup cap so a hung handshake cannot leave a child
+    // running forever.
+    const setupTimeout = new Promise<{ kind: "timeout" }>((resolve) => {
+      AbortSignal.timeout(SETUP_TIMEOUT_MS).addEventListener(
+        "abort",
+        () => resolve({ kind: "timeout" }),
+        { once: true },
+      )
+    })
+
     const settled = await Promise.race([
       initPromise.then((init) => ({ kind: "init" as const, init })),
       proc.errored().then((err) => ({ kind: "error" as const, err })),
+      setupTimeout,
     ])
 
     if (settled.kind === "error") {
@@ -134,6 +151,17 @@ export class AcpConnection {
       await proc.exited().catch(() => {})
       throw new Error(
         `Failed to spawn agy at "${opts.command}" (agy_path): ${settled.err.message}. Install agy: https://antigravity.google/docs/getting-started`,
+      )
+    }
+
+    if (settled.kind === "timeout") {
+      // The handshake did not settle within the setup cap: kill the child and
+      // surface a clear setup-timeout error instead of hanging.
+      initPromise.catch(() => {})
+      proc.kill()
+      await proc.exited().catch(() => {})
+      throw new Error(
+        `ACP setup timed out after ${SETUP_TIMEOUT_MS / 1000} seconds: the initialize handshake did not settle for "${opts.command}". Check agy_path and agy availability.`,
       )
     }
 
@@ -391,6 +419,19 @@ export class AcpConnection {
   private handleLine(line: string): void {
     const trimmed = line.trim()
     if (trimmed.length === 0) {
+      return
+    }
+    // A single ndjson line larger than 16 MB is a fatal protocol violation:
+    // kill the child and reject every pending request so no partial or
+    // oversized message is ever processed.
+    if (Buffer.byteLength(trimmed) > MAX_NDJSON_LINE_BYTES) {
+      this.dead = true
+      this.process.kill()
+      const error = new Error("ndjson line exceeds the 16 MB protocol limit")
+      for (const { reject } of this.pending.values()) {
+        reject(error)
+      }
+      this.pending.clear()
       return
     }
     let parsed: unknown

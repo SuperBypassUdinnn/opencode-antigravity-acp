@@ -88,10 +88,12 @@ export function mapPermissionRequest(request: AcpPermissionRequest): AcpPermissi
 }
 
 /**
- * Selects the option an agy answer maps to for a permission decision. `allow`
- * prefers `allow_once`, falling back to `allow_always`. `deny` prefers
- * `reject_once`, falling back to `reject_always`. `cancel` and any decision
- * with no matching option yields `undefined` so the runtime answers cancelled.
+ * Selects the option an agy answer maps to for a permission decision. Only
+ * single-use options are selectable: `allow` maps to `allow_once` and `deny`
+ * maps to `reject_once`. `allow_always`/`reject_always` are never selected;
+ * host-persistent policy stays in OpenCode's permission rules. `cancel` and any
+ * decision with no matching single-use option yields `undefined` so the
+ * runtime answers cancelled.
  */
 export function selectPermissionOption(
   options: AcpPermissionOption[],
@@ -101,7 +103,7 @@ export function selectPermissionOption(
     options.find((option) => option.kind === kind)
 
   if (decision === "cancel") return undefined
-  if (decision === "allow") return byKind("allow_once") ?? byKind("allow_always")
-  if (decision === "deny") return byKind("reject_once") ?? byKind("reject_always")
+  if (decision === "allow") return byKind("allow_once")
+  if (decision === "deny") return byKind("reject_once")
   return undefined
 }

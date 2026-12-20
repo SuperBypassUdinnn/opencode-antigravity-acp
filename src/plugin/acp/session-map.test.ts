@@ -172,4 +172,17 @@ describe("AcpSessionMap lifecycle", () => {
     expect(map.get("s9")).toBeUndefined()
     expect(map.get("s10")).toBeUndefined()
   })
+
+  it("commitFresh records only the fingerprints of the contents it is given", () => {
+    const map = new AcpSessionMap()
+    map.commitFresh("s", "agy-1", "gemini-2.5", [u1, a1, u2])
+    expect(map.get("s")!.fingerprints).toEqual([u1, a1, u2].map(contentFingerprint))
+
+    // Re-committing with a delivered prefix replaces the stored fingerprints
+    // with just the prefix: establishment paths commit only the prefix.
+    map.commitFresh("s", "agy-2", "gemini-2.5", [u1])
+    expect(map.get("s")!.agySessionId).toBe("agy-2")
+    expect(map.get("s")!.fingerprints).toEqual([contentFingerprint(u1)])
+    expect(map.get("s")!.modelId).toBe("gemini-2.5")
+  })
 })

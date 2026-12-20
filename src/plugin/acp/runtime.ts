@@ -212,6 +212,13 @@ export class AcpRuntime {
   // Last applied session config values per agy session id, so a reused session
   // only receives `session/set_config_option` for values that changed.
   private readonly appliedConfig = new Map<string, { thoughtLevel?: string; mode?: string }>()
+  // Permission request currently awaiting a gateway decision, keyed by agy
+  // session id. While pending, any tool call whose normalized target diverges
+  // from the approved target fails closed (spec 7.1.1).
+  private readonly pendingPermissions = new Map<
+    string,
+    { reqId: number | string; target: ToolTarget }
+  >()
 
   constructor(opts: AcpRuntimeOptions) {
     this.config = opts.config
@@ -334,6 +341,13 @@ export class AcpRuntime {
       args: toolCall.args ?? params?.args,
       options: Array.isArray(params?.options) ? params.options : [],
     }
+    // Record the pending permission target before waiting for the decision, so
+    // a tool call/update that arrives mid-turn and diverges from the approved
+    // target fails closed instead of being executed.
+    this.pendingPermissions.set(agySessionID, {
+      reqId: req.id,
+      target: normalizeToolTarget(request),
+    })
     let decision: AcpPermissionDecision
     try {
       decision = await this.waitForPermission(request)
@@ -341,6 +355,13 @@ export class AcpRuntime {
       // A fault while waiting for the decision must never grant execution.
       decision = "cancel"
     }
+    // The target-binding guard may already have answered cancelled for this
+    // request (a diverging tool call arrived while the decision was pending).
+    const pending = this.pendingPermissions.get(agySessionID)
+    if (pending === undefined || pending.reqId !== req.id) {
+      return
+    }
+    this.pendingPermissions.delete(agySessionID)
     if (decision === "cancel") {
       conn.respondPermissionCancelled(req.id)
       return
@@ -622,14 +643,13 @@ export class AcpRuntime {
       if (plan.kind === "forkAndContinue") {
         const forked = await conn.forkSession(plan.forkFrom, this.cwd, mcpServers)
         sessionId = forked.sessionId
+        newDeltaModelId = forked.models.currentModelId
         await conn.setModel(sessionId, input.modelId, forked.models.availableModels)
         await this.applyTurnConfig(conn, sessionId, input)
-        this.sessionMap.commitFresh(
-          key,
-          forked.sessionId,
-          forked.models.currentModelId,
-          contents,
-        )
+        // Deliberately do not commit here: the forked session only holds the
+        // delivered prefix until the prompt settles. The full contents are
+        // committed in commitTurn on success, so a failed prompt leaves the
+        // mapping unchanged instead of advancing past an undelivered message.
       } else if (plan.kind === "replayFresh") {
         const info = await this.establishFreshSession(
           conn,
@@ -639,6 +659,7 @@ export class AcpRuntime {
           mcpServers,
         )
         sessionId = info.sessionId
+        newDeltaModelId = info.models.currentModelId
         await conn.setModel(sessionId, input.modelId, info.models.availableModels)
         await this.applyTurnConfig(conn, sessionId, input)
         if (plan.prefixBlocks.length > 0) {
@@ -661,7 +682,9 @@ export class AcpRuntime {
             throw new Error(replayNotice)
           }
         }
-        this.sessionMap.commitFresh(key, info.sessionId, info.models.currentModelId, contents)
+        // Commit only the delivered prefix (the replayed transcript). The
+        // current message is committed in commitTurn once the prompt settles.
+        this.sessionMap.commitFresh(key, info.sessionId, info.models.currentModelId, contents.slice(0, -1))
       } else {
         const mapped = this.sessionMap.get(key)
         if (mapped && !wasRespawned) {
@@ -743,7 +766,10 @@ export class AcpRuntime {
             }
             const last = contents[contents.length - 1]
             promptBlocks = last ? geminiPartsToAcpBlocks(last.parts) : []
-            this.sessionMap.commitFresh(key, sessionId, info.models.currentModelId, contents)
+            // Commit only the delivered prefix (the replayed transcript). The
+            // current message is committed in commitTurn once the prompt
+            // settles, so a failed load/replay leaves the mapping unchanged.
+            this.sessionMap.commitFresh(key, sessionId, info.models.currentModelId, contents.slice(0, -1))
             committed = true
           }
         } else {
@@ -780,6 +806,23 @@ export class AcpRuntime {
     const promptPromise = (async (): Promise<AcpTurnResult> => {
       const result = await conn.prompt(sessionId, promptBlocks, (update) => {
         if (failure !== null) return
+        // Approval target binding: while a permission request is pending for
+        // this agy session, a tool_call/tool_call_update whose normalized
+        // target diverges from the pending permission's target fails closed:
+        // answer cancelled to the permission and drop the update so no
+        // unapproved work is narrated (spec 7.1.1).
+        const kind = String(update.update["sessionUpdate"] ?? "")
+        if (kind === "tool_call" || kind === "tool_call_update") {
+          const pending = this.pendingPermissions.get(sessionId)
+          if (pending !== undefined) {
+            const target = normalizeToolTarget(update.update)
+            if (!targetsEqual(pending.target, target)) {
+              conn.respondPermissionCancelled(pending.reqId)
+              this.pendingPermissions.delete(sessionId)
+              return // fail the tool part: no narration of unapproved work
+            }
+          }
+        }
         const noticeText = noticeTextFromUpdate(update)
         if (noticeText !== undefined) {
           const notice = classifyNoticeText(noticeText)
@@ -841,6 +884,14 @@ export class AcpRuntime {
       } else {
         this.sessionMap.commitFresh(key, sessionId, newDeltaModelId, contents)
       }
+    } else {
+      // Establishment paths (forkAndContinue, replayFresh) and the committed
+      // respawned-load replay committed only the delivered prefix before the
+      // prompt. The full contents are now in the agy session, so commit them
+      // on success. A prompt failure never reaches this branch, so the mapping
+      // is left unchanged or invalidated, never advanced with an undelivered
+      // message.
+      this.sessionMap.commitFresh(key, sessionId, newDeltaModelId, contents)
     }
 
     // Persist the record after every successful primary turn. A storage
@@ -1303,5 +1354,73 @@ export async function validateSystemPromptAppend(
   }
   const supported = caps._meta?.antigravity?.systemPrompt?.append === true
   return { supported, shape: supported ? "session-new-param" : "unsupported" }
+}
+
+/**
+ * The normalized target of an agy tool call, used for approval target binding.
+ * `kind`/`name` identify the operation; `locations`, `rawInput` and `diffs`
+ * carry the operation's arguments so any mutation of an approved call is
+ * detected.
+ */
+export interface ToolTarget {
+  kind?: string
+  name?: string
+  locations?: unknown
+  rawInput?: unknown
+  diffs?: unknown
+}
+
+/**
+ * Reduce an agy permission request or tool call notification to a comparable
+ * target. Permission requests expose `toolKind`/`toolName`/`args`; tool call
+ * notifications may also expose `kind`/`name`/`locations`/`rawInput`/`diffs`.
+ */
+function normalizeToolTarget(source: {
+  toolKind?: unknown
+  toolName?: unknown
+  kind?: unknown
+  name?: unknown
+  args?: unknown
+  rawInput?: unknown
+  locations?: unknown
+  diffs?: unknown
+}): ToolTarget {
+  const kind =
+    typeof source.toolKind === "string"
+      ? source.toolKind
+      : typeof source.kind === "string"
+        ? source.kind
+        : undefined
+  const name =
+    typeof source.toolName === "string"
+      ? source.toolName
+      : typeof source.name === "string"
+        ? source.name
+        : undefined
+  const rawInput =
+    typeof source.rawInput === "object" && source.rawInput !== null
+      ? source.rawInput
+      : typeof source.args === "object" && source.args !== null
+        ? source.args
+        : undefined
+  return { kind, name, locations: source.locations, rawInput, diffs: source.diffs }
+}
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/**
+ * True when two tool targets are identical. Any field difference (including a
+ * field present on only one side) means the targets diverge.
+ */
+function targetsEqual(a: ToolTarget, b: ToolTarget): boolean {
+  return (
+    a.kind === b.kind &&
+    a.name === b.name &&
+    jsonEqual(a.locations, b.locations) &&
+    jsonEqual(a.rawInput, b.rawInput) &&
+    jsonEqual(a.diffs, b.diffs)
+  )
 }
 

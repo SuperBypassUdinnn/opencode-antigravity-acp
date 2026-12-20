@@ -718,6 +718,18 @@ After the first successful `session/new` on a connection, `countDescendants(chil
 
 Concurrent `agy acp` children are capped process-global by `ChildRegistry` (`src/plugin/acp/child-registry.ts`). The registry holds a FIFO queue of pending acquirers and an `active` counter; `acquire()` grants a slot immediately when under the limit and otherwise queues the request (never failed fast), `release()` frees exactly one granted slot and is idempotent, and `setLimit()` lowers the limit for future acquisitions without revoking active slots. The module-global `childRegistry` defaults to limit 4 (`acp_max_concurrent_children`). `src/v2.ts` calls `childRegistry.setLimit(acpConfig.acp_max_concurrent_children)` during setup and passes the value into `AcpTransportConfig.maxConcurrentChildren`. Each `AcpTransport` acquires a slot before spawning its `agy acp` child and releases it on every exit path — spawn failure, dispose, idle close, and unexpected child exit — so the queue can never deadlock and no orphan children accumulate.
 
+### ACP session-map and permission hardening (spec 7.1.1)
+
+The ACP core adopts four hardening invariants from design spec section 7.1.1; none of them relaxes section 7.1 and none forwards OpenCode tool definitions to agy.
+
+- **Commit-only-on-success session mapping.** The `AcpSessionMap` records content as delivered to an agy session only after the corresponding `session/prompt` settled successfully. The establishment paths (`forkAndContinue`, `replayFresh`, and the respawned `session/load` replay) commit only the delivered prefix; the current user message advances only in `commitTurn` on prompt success. Any prompt failure leaves the mapping unchanged or invalidated, never advanced, so a failed prompt is re-sent on the next turn (`commitFresh` in `src/plugin/acp/session-map.ts` records exactly the contents it is given; `commitTurn` in `src/plugin/acp/runtime.ts` commits establishment paths on success).
+
+- **Single-use permission replies.** `selectPermissionOption` (`src/plugin/acp/permission-map.ts`) answers `session/request_permission` only with `allow_once` or `reject_once`; `allow_always` and `reject_always` are never selected. A decision with no matching single-use option resolves to cancellation.
+
+- **Approval target binding.** While a permission request is pending for an agy session, a `tool_call`/`tool_call_update` for that session whose normalized target (kind, name, locations, rawInput, diffs) diverges from the pending request's target fails closed: the permission is answered `cancelled` and the tool update is dropped so no unapproved work is narrated (`normalizeToolTarget`/`targetsEqual` and the pending-permission guard in `src/plugin/acp/runtime.ts`).
+
+- **Connection caps.** `AcpConnection.spawn` (`src/plugin/acp/connection.ts`) bounds the initialize handshake with an abortable 60-second cap (`AbortSignal.timeout` raced with the handshake; on timeout the child is killed and a clear setup-timeout error is thrown) and treats a single ndjson line larger than 16 MB as a fatal protocol violation (child killed, all pending requests rejected). The existing early-child-error race and `acp_min_version` gate are preserved.
+
 ## V2 Provider Registration (`src/v2.ts`)
 
 ### `antigravity-acp` provider

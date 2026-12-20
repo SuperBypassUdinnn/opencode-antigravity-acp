@@ -54,27 +54,38 @@ describe("mapPermissionRequest", () => {
 })
 
 describe("selectPermissionOption", () => {
-  const options: AcpPermissionOption[] = [
+  const singleUse: AcpPermissionOption[] = [
     { optionId: "a", kind: "allow_once" },
     { optionId: "d", kind: "reject_once" },
   ]
 
-  it("prefers allow_once and reject_once options", () => {
-    expect(selectPermissionOption(options, "allow")?.optionId).toBe("a")
-    expect(selectPermissionOption(options, "deny")?.optionId).toBe("d")
-    expect(selectPermissionOption(options, "cancel")).toBeUndefined()
+  it("selects only allow_once and reject_once options", () => {
+    expect(selectPermissionOption(singleUse, "allow")?.optionId).toBe("a")
+    expect(selectPermissionOption(singleUse, "deny")?.optionId).toBe("d")
+    expect(selectPermissionOption(singleUse, "cancel")).toBeUndefined()
   })
 
-  it("falls back to allow_always and reject_always", () => {
+  it("never selects allow_always or reject_always", () => {
     const always = [
       { optionId: "allow-always", kind: "allow_always" },
       { optionId: "reject-always", kind: "reject_always" },
     ]
-    expect(selectPermissionOption(always, "allow")?.optionId).toBe("allow-always")
-    expect(selectPermissionOption(always, "deny")?.optionId).toBe("reject-always")
+    expect(selectPermissionOption(always, "allow")).toBeUndefined()
+    expect(selectPermissionOption(always, "deny")).toBeUndefined()
+    expect(selectPermissionOption(always, "cancel")).toBeUndefined()
   })
 
-  it("returns undefined when no matching option exists", () => {
+  it("ignores always options even when they are the only options", () => {
+    const mixed = [
+      { optionId: "a", kind: "allow_once" },
+      { optionId: "allow-always", kind: "allow_always" },
+      { optionId: "reject-always", kind: "reject_always" },
+    ]
+    expect(selectPermissionOption(mixed, "allow")?.optionId).toBe("a")
+    expect(selectPermissionOption(mixed, "deny")).toBeUndefined()
+  })
+
+  it("returns undefined when no matching single-use option exists", () => {
     expect(selectPermissionOption([], "allow")).toBeUndefined()
     expect(selectPermissionOption([], "deny")).toBeUndefined()
     expect(selectPermissionOption([], "cancel")).toBeUndefined()

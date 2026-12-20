@@ -511,6 +511,74 @@ describe("AcpConnection", () => {
     await connection.close()
   })
 
+  it("setup cap kills the child and throws a clear timeout error when initialize hangs", async () => {
+    const { proc } = makeProc()
+    const killSpy = vi.spyOn(proc, "kill")
+    // AbortSignal.timeout is not fake-timer compatible, so stub it to abort
+    // after 1 ms instead of waiting the full 60 seconds.
+    const originalTimeout = AbortSignal.timeout
+    AbortSignal.timeout = ((ms: number): AbortSignal => {
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(), 1)
+      return controller.signal
+    }) as typeof AbortSignal.timeout
+    try {
+      const promise = AcpConnection.spawn({
+        command: "agy",
+        minVersion: "1.5.22",
+        cwd: "/tmp/agy-acp-test",
+        sandbox: false,
+        autoApprove: false,
+        disableTelemetry: false,
+        spawnProcess: () => proc,
+      })
+      // Never reply to initialize: the handshake hangs until the setup cap.
+      await expect(promise).rejects.toThrow(/timed out after 60 seconds/)
+      expect(killSpy).toHaveBeenCalled()
+    } finally {
+      AbortSignal.timeout = originalTimeout
+      await proc.exited().catch(() => {})
+    }
+  })
+
+  it("treats a single ndjson line larger than 16 MB as a fatal protocol violation", async () => {
+    const { proc, stdin, stdout } = makeProc()
+    const connectionPromise = AcpConnection.spawn({
+      command: "agy",
+      minVersion: "1.5.22",
+      cwd: "/tmp/agy-acp-test",
+      sandbox: false,
+      autoApprove: false,
+      disableTelemetry: false,
+      spawnProcess: () => proc,
+    })
+    const initLine = await waitLine(stdin)
+    const initId = JSON.parse(initLine).id
+    stdout.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: initId,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: {},
+          agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+          authMethods: [],
+        },
+      }) + "\n",
+    )
+    const connection = await connectionPromise
+    const killSpy = vi.spyOn(connection.process, "kill")
+    // A pending request makes the rejection observable.
+    const pending = connection.request("session/nonexistent", {})
+    // A single line larger than 16 MB.
+    const giantLine = "x".repeat(16 * 1024 * 1024 + 1)
+    ;(connection.process.stdout as PassThrough).write(giantLine + "\n")
+    await expect(pending).rejects.toThrow(/16 MB/)
+    expect(killSpy).toHaveBeenCalled()
+    expect(connection.isAlive()).toBe(false)
+    await connection.close()
+  })
+
   describe("session lifecycle", () => {
     it("newSession returns session id and models", async () => {
       const connection = await AcpConnection.spawn(spawnOpts({ scenario: "catalog" }))

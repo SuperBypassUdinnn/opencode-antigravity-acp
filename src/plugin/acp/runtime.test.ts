@@ -924,4 +924,97 @@ describe("AcpRuntime", () => {
       await runtime.dispose()
     }
   })
+
+  it("keeps the mapping unchanged after a failed fork turn so the next turn re-sends the current message", async () => {
+    const forkSpy = vi.spyOn(AcpConnection.prototype, "forkSession").mockRejectedValueOnce(new Error("fork failed"))
+    const { fake, methodCount } = spawnSpy("pong", { sessionCount: 3 })
+    const runtime = buildRuntime(fake)
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const u1: GeminiContent = { role: "user", parts: [{ text: "u1" }] }
+    const a1: GeminiContent = { role: "user", parts: [{ text: "a1" }] }
+    const u2: GeminiContent = { role: "user", parts: [{ text: "u2" }] }
+    try {
+      // Turn 1: [u1, a1] establishes agy-1 and commits [u1, a1] on success.
+      await (await runtime.startTurn({ key, modelId, contents: [u1, a1] }, sink)).done
+      expect(methodCount("session/new")).toBe(1)
+
+      // Turn 2: [u1, u2] forks at u1, but the fork fails before the prompt is sent.
+      // startTurn rejects because establishment throws before a handle exists.
+      await expect(
+        runtime.startTurn({ key, modelId, contents: [u1, u2] }, sink),
+      ).rejects.toThrow(/fork failed/)
+
+      // The map is still at [u1, a1]: u2 was never delivered, so the next turn
+      // forks again (re-sending u2) instead of treating u2 as already delivered.
+      const third = await (await runtime.startTurn({ key, modelId, contents: [u1, u2] }, sink)).done
+      expect(typeof third.sessionId).toBe("string")
+      expect(methodCount("session/new")).toBe(1) // no fresh establishment: u2 re-sent via fork
+      expect(forkSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      await runtime.dispose()
+      forkSpy.mockRestore()
+    }
+  })
+
+  it("answers cancelled and drops narration when a pending permission's tool target diverges", async () => {
+    const permission = vi.fn().mockResolvedValue("allow" as const)
+    const { fake, writes, writeSpy } = spawnSpy("tool-allow", {
+      sendPermissionFirst: true,
+      // The tool call target (write_file) diverges from the permission target
+      // (run_command / echo test).
+      toolCallNotification: { name: "write_file", rawInput: { Path: "/tmp/x" } },
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: permission } as unknown as PermissionGateway,
+    })
+    const sinkUpdates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { sinkUpdates.push(update) } }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(typeof outcome.sessionId).toBe("string")
+      expect(permission).toHaveBeenCalledTimes(1)
+      // The permission is answered cancelled even though the gateway allows it,
+      // because the tool call target diverged from the approved target.
+      const answer = writes().find((line) => line.includes('"outcome":{"outcome":"cancelled"'))
+      expect(answer).toBeDefined()
+      // The diverging tool call was never narrated to the sink.
+      expect(
+        sinkUpdates.some((update) => {
+          const kind = String(update.update["sessionUpdate"] ?? "")
+          return kind === "tool_call" || kind === "tool_call_update"
+        }),
+      ).toBe(false)
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
+    }
+  })
+
+  it("allows and narrates a tool call whose target matches the pending permission", async () => {
+    const permission = vi.fn().mockResolvedValue("allow" as const)
+    const { fake, writes } = spawnSpy("tool-allow", {
+      sendPermissionFirst: true,
+      // Tool call target matches the permission target exactly.
+      toolCallNotification: { toolKind: "execute", name: "run_command", rawInput: { CommandLine: "echo test" } },
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: permission } as unknown as PermissionGateway,
+    })
+    const sinkUpdates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { sinkUpdates.push(update) } }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      expect(permission).toHaveBeenCalledTimes(1)
+      // The permission is answered selected (single-use), not cancelled.
+      const selected = writes().find((line) => line.includes('"outcome":{"outcome":"selected"'))
+      expect(selected).toBeDefined()
+      // The matching tool call was narrated to the sink.
+      expect(
+        sinkUpdates.some((update) => String(update.update["sessionUpdate"]) === "tool_call"),
+      ).toBe(true)
+    } finally {
+      await runtime.dispose()
+    }
+  })
 })
