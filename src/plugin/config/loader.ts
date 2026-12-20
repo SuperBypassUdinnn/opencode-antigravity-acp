@@ -18,22 +18,22 @@
  * No file is ever written by this module.
  */
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { homedir } from "node:os"
 import {
   DEFAULT_CONFIG,
   type AntigravityConfig,
   type SettingKey,
   settingDefinition,
-} from "./schema";
-import { OBSOLETE_CONFIG_KEYS } from "./writer";
-import { createLogger } from "../logger";
+} from "./schema"
+import { OBSOLETE_CONFIG_KEYS } from "./writer"
+import { createLogger } from "../logger"
 
-const log = createLogger("config");
+const log = createLogger("config")
 
 export interface ConfigDiagnostic {
-  severity: "error" | "warning";
+  severity: "error" | "warning"
   code:
     | "invalid-json"
     | "invalid-value"
@@ -41,32 +41,32 @@ export interface ConfigDiagnostic {
     | "unknown-key"
     | "user-only-ignored"
     | "invalid-profile-reference"
-    | "profile-limit-exceeded";
-  key?: string;
-  source: "user" | "project";
-  path: string;
-  message: string;
+    | "profile-limit-exceeded"
+  key?: string
+  source: "user" | "project"
+  path: string
+  message: string
 }
 
 interface ConfigSource {
-  scope: "user" | "project";
-  path: string;
-  exists: boolean;
-  version?: number;
+  scope: "user" | "project"
+  path: string
+  exists: boolean
+  version?: number
 }
 
 export interface LoadedConfig {
-  config: AntigravityConfig;
-  usable: boolean;
-  diagnostics: ConfigDiagnostic[];
-  provenance: Record<string, "default" | "user" | "project">;
-  ignoredKeys: Array<{ key: string; source: "user" | "project"; path: string; reason: string }>;
-  sources: { user: ConfigSource; project: ConfigSource };
+  config: AntigravityConfig
+  usable: boolean
+  diagnostics: ConfigDiagnostic[]
+  provenance: Record<string, "default" | "user" | "project">
+  ignoredKeys: Array<{ key: string; source: "user" | "project"; path: string; reason: string }>
+  sources: { user: ConfigSource; project: ConfigSource }
 }
 
 type FileRead =
   | { ok: true; value: unknown; version: number | undefined }
-  | { ok: false; code: "missing" | "unreadable" | "invalid-json"; path: string };
+  | { ok: false; code: "missing" | "unreadable" | "invalid-json"; path: string }
 
 // =============================================================================
 // Path utilities
@@ -83,13 +83,13 @@ type FileRead =
  * config path in a temp directory without touching the real HOME.
  */
 function getConfigDir(env?: NodeJS.ProcessEnv): string {
-  const e = env ?? process.env;
+  const e = env ?? process.env
   if (e.OPENCODE_CONFIG_DIR) {
-    return e.OPENCODE_CONFIG_DIR;
+    return e.OPENCODE_CONFIG_DIR
   }
-  const home = e.HOME ?? process.env.HOME ?? homedir();
-  const xdgConfig = e.XDG_CONFIG_HOME ?? join(home, ".config");
-  return join(xdgConfig, "opencode");
+  const home = e.HOME ?? process.env.HOME ?? homedir()
+  const xdgConfig = e.XDG_CONFIG_HOME ?? join(home, ".config")
+  return join(xdgConfig, "opencode")
 }
 
 /**
@@ -97,14 +97,14 @@ function getConfigDir(env?: NodeJS.ProcessEnv): string {
  * callers and tests; process env is only the fallback.
  */
 export function getUserConfigPath(env?: NodeJS.ProcessEnv): string {
-  return join(getConfigDir(env), "antigravity.json");
+  return join(getConfigDir(env), "antigravity.json")
 }
 
 /**
  * Get the project-level config file path: `<directory>/.opencode/antigravity.json`.
  */
 export function getProjectConfigPath(directory: string): string {
-  return join(directory, ".opencode", "antigravity.json");
+  return join(directory, ".opencode", "antigravity.json")
 }
 
 // =============================================================================
@@ -113,36 +113,36 @@ export function getProjectConfigPath(directory: string): string {
 
 function readConfigFile(path: string): FileRead {
   if (!existsSync(path)) {
-    return { ok: false, code: "missing", path };
+    return { ok: false, code: "missing", path }
   }
-  let content: string;
+  let content: string
   try {
-    content = readFileSync(path, "utf-8");
+    content = readFileSync(path, "utf-8")
   } catch (error) {
-    log.warn("Failed to read config file", { path, error: String(error) });
-    return { ok: false, code: "unreadable", path };
+    log.warn("Failed to read config file", { path, error: String(error) })
+    return { ok: false, code: "unreadable", path }
   }
-  let value: unknown;
+  let value: unknown
   try {
-    value = JSON.parse(content);
+    value = JSON.parse(content)
   } catch (error) {
     if (error instanceof SyntaxError) {
-      log.warn("Invalid JSON in config file", { path, error: error.message });
+      log.warn("Invalid JSON in config file", { path, error: error.message })
     } else {
-      log.warn("Failed to parse config file", { path, error: String(error) });
+      log.warn("Failed to parse config file", { path, error: String(error) })
     }
-    return { ok: false, code: "invalid-json", path };
+    return { ok: false, code: "invalid-json", path }
   }
-  let version: number | undefined;
+  let version: number | undefined
   if (isPlainObject(value)) {
-    const declared = (value as Record<string, unknown>).config_version;
-    version = typeof declared === "number" ? declared : undefined;
+    const declared = (value as Record<string, unknown>).config_version
+    version = typeof declared === "number" ? declared : undefined
   }
-  return { ok: true, value, version };
+  return { ok: true, value, version }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 // =============================================================================
@@ -155,15 +155,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * so valid sibling keys are never dropped.
  */
 function parsePresentKey(key: string, rawValue: unknown): { ok: true; value: unknown } | { ok: false } {
-  const definition = settingDefinition(key);
+  const definition = settingDefinition(key)
   if (!definition) {
-    return { ok: false };
+    return { ok: false }
   }
   try {
-    return { ok: true, value: definition.schema.parse(rawValue) };
+    return { ok: true, value: definition.schema.parse(rawValue) }
   } catch (error) {
-    log.warn("Invalid value for config key", { key, error: String(error) });
-    return { ok: false };
+    log.warn("Invalid value for config key", { key, error: String(error) })
+    return { ok: false }
   }
 }
 
@@ -179,7 +179,7 @@ function configDiagnostic(
   message: string,
   key?: string,
 ): ConfigDiagnostic {
-  return { severity, code, key, source, path, message };
+  return { severity, code, key, source, path, message }
 }
 
 function ignoredEntry(
@@ -188,7 +188,7 @@ function ignoredEntry(
   path: string,
   reason: string,
 ): LoadedConfig["ignoredKeys"][number] {
-  return { key, source, path, reason };
+  return { key, source, path, reason }
 }
 
 function applySource(
@@ -201,14 +201,14 @@ function applySource(
   ignoredKeys: LoadedConfig["ignoredKeys"],
 ): void {
   if (!isPlainObject(input)) {
-    return;
+    return
   }
   for (const [key, rawValue] of Object.entries(input)) {
     // Optional root metadata; excluded from the registry and never reported.
     if (key === "$schema") {
-      continue;
+      continue
     }
-    const definition = settingDefinition(key);
+    const definition = settingDefinition(key)
     if (!definition) {
       if (OBSOLETE_CONFIG_KEYS.has(key)) {
         diagnostics.push(
@@ -220,8 +220,8 @@ function applySource(
             `obsolete native key "${key}" is ignored in the v2 config`,
             key,
           ),
-        );
-        ignoredKeys.push(ignoredEntry(key, source, path, "obsolete native key; ignored in v2 config"));
+        )
+        ignoredKeys.push(ignoredEntry(key, source, path, "obsolete native key; ignored in v2 config"))
       } else {
         diagnostics.push(
           configDiagnostic(
@@ -232,10 +232,10 @@ function applySource(
             `unknown key "${key}" is not a registered v2 setting and is ignored`,
             key,
           ),
-        );
-        ignoredKeys.push(ignoredEntry(key, source, path, "not a registered v2 setting; ignored"));
+        )
+        ignoredKeys.push(ignoredEntry(key, source, path, "not a registered v2 setting; ignored"))
       }
-      continue;
+      continue
     }
     // User-only keys are accepted from the user file only; the project file
     // must not override profile ownership.
@@ -249,11 +249,11 @@ function applySource(
           `user-only key "${key}" from the project config is ignored; only the user config may set it`,
           key,
         ),
-      );
-      ignoredKeys.push(ignoredEntry(key, source, path, "user-only setting; project config ignored it"));
-      continue;
+      )
+      ignoredKeys.push(ignoredEntry(key, source, path, "user-only setting; project config ignored it"))
+      continue
     }
-    const parsed = parsePresentKey(key, rawValue);
+    const parsed = parsePresentKey(key, rawValue)
     if (!parsed.ok) {
       diagnostics.push(
         configDiagnostic(
@@ -264,36 +264,36 @@ function applySource(
           `invalid value for key "${key}"; falling back to the schema default`,
           key,
         ),
-      );
-      continue;
+      )
+      continue
     }
-    const settingKey = key as SettingKey;
-    config[settingKey] = parsed.value;
-    provenance[settingKey] = source;
+    const settingKey = key as SettingKey
+    config[settingKey] = parsed.value
+    provenance[settingKey] = source
   }
 }
 
 export function loadConfigState(directory: string, env?: NodeJS.ProcessEnv): LoadedConfig {
-  const userPath = getUserConfigPath(env);
-  const projectPath = getProjectConfigPath(directory);
+  const userPath = getUserConfigPath(env)
+  const projectPath = getProjectConfigPath(directory)
 
-  const userRead = readConfigFile(userPath);
-  const projectRead = readConfigFile(projectPath);
+  const userRead = readConfigFile(userPath)
+  const projectRead = readConfigFile(projectPath)
 
-  const configRecord: Record<string, unknown> = { ...structuredClone(DEFAULT_CONFIG) };
-  const diagnostics: ConfigDiagnostic[] = [];
-  const ignoredKeys: LoadedConfig["ignoredKeys"] = [];
-  const provenance: LoadedConfig["provenance"] = {};
+  const configRecord: Record<string, unknown> = { ...structuredClone(DEFAULT_CONFIG) }
+  const diagnostics: ConfigDiagnostic[] = []
+  const ignoredKeys: LoadedConfig["ignoredKeys"] = []
+  const provenance: LoadedConfig["provenance"] = {}
   for (const key of Object.keys(DEFAULT_CONFIG)) {
-    provenance[key] = "default";
+    provenance[key] = "default"
   }
-  provenance["acp_thought_level"] = "default";
+  provenance["acp_thought_level"] = "default"
 
-  let usable = true;
+  let usable = true
 
   if (!userRead.ok) {
     if (userRead.code === "invalid-json" || userRead.code === "unreadable") {
-      usable = false;
+      usable = false
       diagnostics.push(
         configDiagnostic(
           "invalid-json",
@@ -302,15 +302,15 @@ export function loadConfigState(directory: string, env?: NodeJS.ProcessEnv): Loa
           userPath,
           `could not load the user config file at ${userPath}; falling back to defaults`,
         ),
-      );
+      )
     }
   } else {
-    applySource(userRead.value, "user", userPath, configRecord, provenance, diagnostics, ignoredKeys);
+    applySource(userRead.value, "user", userPath, configRecord, provenance, diagnostics, ignoredKeys)
   }
 
   if (!projectRead.ok) {
     if (projectRead.code === "invalid-json" || projectRead.code === "unreadable") {
-      usable = false;
+      usable = false
       diagnostics.push(
         configDiagnostic(
           "invalid-json",
@@ -319,18 +319,18 @@ export function loadConfigState(directory: string, env?: NodeJS.ProcessEnv): Loa
           projectPath,
           `could not load the project config file at ${projectPath}; falling back to defaults`,
         ),
-      );
+      )
     }
   } else {
-    applySource(projectRead.value, "project", projectPath, configRecord, provenance, diagnostics, ignoredKeys);
+    applySource(projectRead.value, "project", projectPath, configRecord, provenance, diagnostics, ignoredKeys)
   }
 
   // Cross-field profile validation runs after the merge: default_profile must
   // reference an existing named profile (or the built-in default), and the
   // named profile count may not exceed max_profiles.
-  const defaultProfile = configRecord.default_profile as string;
-  const profiles = configRecord.profiles as Record<string, unknown>;
-  const maxProfiles = configRecord.max_profiles as number;
+  const defaultProfile = configRecord.default_profile as string
+  const profiles = configRecord.profiles as Record<string, unknown>
+  const maxProfiles = configRecord.max_profiles as number
 
   if (
     defaultProfile !== "default" &&
@@ -345,9 +345,9 @@ export function loadConfigState(directory: string, env?: NodeJS.ProcessEnv): Loa
         `default_profile "${defaultProfile}" is not "default" or a defined named profile; the built-in "default" profile is used`,
         "default_profile",
       ),
-    );
+    )
   }
-  const namedProfileCount = Object.keys(profiles).length;
+  const namedProfileCount = Object.keys(profiles).length
   if (namedProfileCount > maxProfiles) {
     diagnostics.push(
       configDiagnostic(
@@ -358,7 +358,7 @@ export function loadConfigState(directory: string, env?: NodeJS.ProcessEnv): Loa
         `named profiles (${namedProfileCount}) exceed max_profiles (${maxProfiles}); profile creation beyond the limit is blocked`,
         "profiles",
       ),
-    );
+    )
   }
 
   return {
@@ -381,11 +381,11 @@ export function loadConfigState(directory: string, env?: NodeJS.ProcessEnv): Loa
         version: projectRead.ok ? projectRead.version : undefined,
       },
     },
-  };
+  }
 }
 
 export function loadConfig(directory: string): AntigravityConfig {
-  return loadConfigState(directory).config;
+  return loadConfigState(directory).config
 }
 
 

@@ -11,17 +11,17 @@
  * never falls back to the real HOME.
  */
 
-import { existsSync, lstatSync, linkSync, mkdirSync, realpathSync, statSync, symlinkSync } from "node:fs";
-import type { Stats } from "node:fs";
-import { join, dirname } from "node:path";
+import { existsSync, lstatSync, linkSync, mkdirSync, realpathSync, statSync, symlinkSync } from "node:fs"
+import type { Stats } from "node:fs"
+import { join, dirname } from "node:path"
 
 export interface DotfileLinkSpec {
-  relativePath: string;
-  reason: string;
+  relativePath: string
+  reason: string
 }
 
 // Spike S1 ruling: no dotfile is approved for automatic linking.
-export const SAFE_DOTFILE_ALLOWLIST: readonly DotfileLinkSpec[] = [];
+export const SAFE_DOTFILE_ALLOWLIST: readonly DotfileLinkSpec[] = []
 
 // Credential/state environment variables proven by S1 to redirect agy
 // credentials or state back to the real home. HOME is always included.
@@ -40,7 +40,7 @@ export const S1_BLOCKED_ENV_VARIABLES: readonly string[] = [
   "AGY_ACCOUNT",
   "AGY_CLI_TOKEN_SEEDED",
   "ANTIGRAVITY_PROJECT_ID",
-];
+]
 
 // Credential-bearing paths from spec Section 6.2 that are never linked
 // automatically, even if an injected allowlist names them.
@@ -57,7 +57,7 @@ const EXCLUDED_DOTFILE_PATHS = [
   ".pypirc",
   ".bash_history",
   ".zsh_history",
-];
+]
 
 /**
  * Link allowlisted dotfiles from the real home into a profile home.
@@ -68,82 +68,82 @@ const EXCLUDED_DOTFILE_PATHS = [
  * links share the source inode where the filesystem permits.
  */
 export async function linkProfileDotfiles(input: {
-  profileHome: string;
-  realHome: string;
-  allowlist?: readonly DotfileLinkSpec[];
+  profileHome: string
+  realHome: string
+  allowlist?: readonly DotfileLinkSpec[]
 }): Promise<{ linked: string[]; skipped: Array<{ path: string; reason: string }> }> {
-  const allowlist = input.allowlist ?? SAFE_DOTFILE_ALLOWLIST;
-  const linked: string[] = [];
-  const skipped: Array<{ path: string; reason: string }> = [];
+  const allowlist = input.allowlist ?? SAFE_DOTFILE_ALLOWLIST
+  const linked: string[] = []
+  const skipped: Array<{ path: string; reason: string }> = []
 
   for (const spec of allowlist) {
-    const target = join(input.profileHome, spec.relativePath);
+    const target = join(input.profileHome, spec.relativePath)
 
     if (isExcludedDotfile(spec.relativePath)) {
-      skipped.push({ path: target, reason: "excluded" });
-      continue;
+      skipped.push({ path: target, reason: "excluded" })
+      continue
     }
 
-    const source = join(input.realHome, spec.relativePath);
-    let sourceStat: Stats | undefined;
+    const source = join(input.realHome, spec.relativePath)
+    let sourceStat: Stats | undefined
     try {
-      sourceStat = lstatSync(source);
+      sourceStat = lstatSync(source)
     } catch {
-      sourceStat = undefined;
+      sourceStat = undefined
     }
     if (sourceStat === undefined) {
-      skipped.push({ path: target, reason: "missing" });
-      continue;
+      skipped.push({ path: target, reason: "missing" })
+      continue
     }
     if (sourceStat.isSymbolicLink()) {
-      skipped.push({ path: target, reason: "symlink" });
-      continue;
+      skipped.push({ path: target, reason: "symlink" })
+      continue
     }
     if (!sourceStat.isFile() && !sourceStat.isDirectory()) {
-      skipped.push({ path: target, reason: "not-regular" });
-      continue;
+      skipped.push({ path: target, reason: "not-regular" })
+      continue
     }
 
     // realpath is used for validation only: a resolved source that escapes the
     // real home is never linked.
-    let resolvedSource: string;
+    let resolvedSource: string
     try {
-      resolvedSource = realpathSync(source);
+      resolvedSource = realpathSync(source)
     } catch {
-      resolvedSource = source;
+      resolvedSource = source
     }
     if (resolvedSource !== input.realHome && !resolvedSource.startsWith(input.realHome + "/")) {
-      skipped.push({ path: target, reason: "escapes-home" });
-      continue;
+      skipped.push({ path: target, reason: "escapes-home" })
+      continue
     }
 
     if (existsSync(target)) {
-      skipped.push({ path: target, reason: "exists" });
-      continue;
+      skipped.push({ path: target, reason: "exists" })
+      continue
     }
 
-    mkdirSync(dirname(target), { recursive: true });
+    mkdirSync(dirname(target), { recursive: true })
     try {
-      linkSync(source, target);
+      linkSync(source, target)
     } catch {
       // Fall back to a symlink when hard links are unavailable (e.g. across
       // mount points, or for directories which cannot be hard-linked).
-      symlinkSync(source, target);
+      symlinkSync(source, target)
     }
-    linked.push(target);
+    linked.push(target)
   }
 
-  return { linked, skipped };
+  return { linked, skipped }
 }
 
 function isExcludedDotfile(relativePath: string): boolean {
-  const normalized = relativePath.replace(/\\/g, "/");
+  const normalized = relativePath.replace(/\\/g, "/")
   for (const excluded of EXCLUDED_DOTFILE_PATHS) {
     if (normalized === excluded || normalized.startsWith(excluded + "/")) {
-      return true;
+      return true
     }
   }
-  return false;
+  return false
 }
 
 /**
@@ -158,21 +158,21 @@ function isExcludedDotfile(relativePath: string): boolean {
  * Default-HOME sessions are byte-identical to before -- no pin is applied.
  */
 export function buildProfileEnvironment(input: {
-  baseEnv: NodeJS.ProcessEnv;
-  profileHome: string;
-  blockedVariables?: readonly string[];
-  isDefaultHome?: boolean;
+  baseEnv: NodeJS.ProcessEnv
+  profileHome: string
+  blockedVariables?: readonly string[]
+  isDefaultHome?: boolean
 }): NodeJS.ProcessEnv {
-  const blocked = input.blockedVariables ?? S1_BLOCKED_ENV_VARIABLES;
-  const env: NodeJS.ProcessEnv = { ...input.baseEnv };
+  const blocked = input.blockedVariables ?? S1_BLOCKED_ENV_VARIABLES
+  const env: NodeJS.ProcessEnv = { ...input.baseEnv }
   for (const variable of blocked) {
-    delete env[variable];
+    delete env[variable]
   }
-  env.HOME = input.profileHome;
+  env.HOME = input.profileHome
   if (input.isDefaultHome !== true) {
     // Force file-based token storage under the profile HOME so named profiles
     // do not leak credentials to an OS keyring that ignores HOME (S8 shipped).
-    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "true";
+    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "true"
   }
-  return env;
+  return env
 }

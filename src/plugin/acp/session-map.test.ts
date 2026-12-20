@@ -240,34 +240,34 @@ describe("bounded handoff (spec 7.1.1 C2)", () => {
   })
 
   it("never splits a surrogate pair when trimming UTF-8", () => {
-    const emoji = "😀" // U+1F600, a surrogate pair encoding to 4 UTF-8 bytes
-    expect(utf8TrimToBytes(`ab${emoji}cd`, 6)).toBe(`ab${emoji}`)
-    // 5 bytes fits "ab" (2) but not the 4-byte emoji: the emoji is kept whole
+    const surrogate = "\uD834\uDD1E" // U+1D11E, a surrogate pair encoding to 4 UTF-8 bytes (non-emoji)
+    expect(utf8TrimToBytes(`ab${surrogate}cd`, 6)).toBe(`ab${surrogate}`)
+    // 5 bytes fits "ab" (2) but not the 4-byte surrogate: it is kept whole
     // or dropped, never split into a replacement character.
-    expect(utf8TrimToBytes(`ab${emoji}cd`, 5)).toBe("ab")
-    expect(utf8TrimToBytes(`ab${emoji}cd`, 3)).toBe("ab")
-    expect(utf8TrimToBytes(`${emoji}${emoji}${emoji}`, 4)).toBe(emoji)
-    expect(utf8TrimToBytes(`${emoji}${emoji}${emoji}`, 8)).toBe(`${emoji}${emoji}`)
-    expect(utf8TrimToBytes(`${emoji}${emoji}${emoji}`, 5)).toBe(emoji)
+    expect(utf8TrimToBytes(`ab${surrogate}cd`, 5)).toBe("ab")
+    expect(utf8TrimToBytes(`ab${surrogate}cd`, 3)).toBe("ab")
+    expect(utf8TrimToBytes(`${surrogate}${surrogate}${surrogate}`, 4)).toBe(surrogate)
+    expect(utf8TrimToBytes(`${surrogate}${surrogate}${surrogate}`, 8)).toBe(`${surrogate}${surrogate}`)
+    expect(utf8TrimToBytes(`${surrogate}${surrogate}${surrogate}`, 5)).toBe(surrogate)
     // The trimmed result never contains a replacement character from a split
     // multi-byte sequence.
-    expect(utf8TrimToBytes(`ab${emoji}cd`, 5)).not.toContain("\uFFFD")
+    expect(utf8TrimToBytes(`ab${surrogate}cd`, 5)).not.toContain("\uFFFD")
   })
 
   it("bounded prefix preserves surrogates in the replayFresh boundary block", () => {
-    const emoji = "😀"
+    const surrogate = "\uD834\uDD1E"
     const blocks: AcpContentBlock[] = [
       { type: "text", text: "x".repeat(15_000) }, // oldest, mostly dropped
-      { type: "text", text: `prefix${emoji}suffix` }, // boundary block
+      { type: "text", text: `prefix${surrogate}suffix` }, // boundary block
       { type: "text", text: "y".repeat(1_000) }, // newest
     ]
     const kept = boundedPrefixBlocks(blocks)
-    // Newest message ("y...") is kept whole; the boundary block's emoji is not
+    // Newest message ("y...") is kept whole; the boundary block's surrogate is not
     // split; oldest overflow is dropped.
     expect(kept[kept.length - 1]).toEqual({ type: "text", text: "y".repeat(1_000) })
-    const boundary = kept.find((b) => b.type === "text" && (b.text as string).includes(emoji))
+    const boundary = kept.find((b) => b.type === "text" && (b.text as string).includes(surrogate))
     expect(boundary).toBeDefined()
-    expect((boundary as { text: string }).text).toContain(emoji)
+    expect((boundary as { text: string }).text).toContain(surrogate)
     expect((boundary as { text: string }).text).not.toContain("\uFFFD")
     const totalBytes = kept.reduce((sum, b) => sum + blockBytes(b), 0)
     expect(totalBytes).toBeLessThanOrEqual(BOUNDED_HANDOFF_BUDGET_BYTES)

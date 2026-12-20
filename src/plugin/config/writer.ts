@@ -13,8 +13,8 @@
  * No account email, token, or secret is ever logged or included in results.
  */
 
-import { createHash } from "node:crypto";
-import * as fs from "node:fs";
+import { createHash } from "node:crypto"
+import * as fs from "node:fs"
 import {
   chmodSync,
   closeSync,
@@ -26,17 +26,17 @@ import {
   readFileSync,
   renameSync,
   writeSync,
-} from "node:fs";
-import { join } from "node:path";
-import { lock } from "proper-lockfile";
+} from "node:fs"
+import { join } from "node:path"
+import { lock } from "proper-lockfile"
 
-import { resolvePluginPaths } from "../paths";
+import { resolvePluginPaths } from "../paths"
 import {
   AntigravityConfigSchema,
   type AntigravityConfig,
   DEFAULT_CONFIG,
   settingDefinition,
-} from "./schema";
+} from "./schema"
 
 /**
  * Removed native keys that are obsolete in v2. The single authoritative
@@ -73,20 +73,20 @@ export const OBSOLETE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "thinking",
   "quiet_mode",
   "web_search",
-]);
+])
 
 export interface BackupInfo {
-  path: string;
-  sha256: string;
-  size: number;
+  path: string
+  sha256: string
+  size: number
 }
 
 export interface WriteUserConfigResult {
-  path: string;
-  backup?: BackupInfo;
-  removedKeys: string[];
-  preservedUnknownKeys: string[];
-  config: AntigravityConfig;
+  path: string
+  backup?: BackupInfo
+  removedKeys: string[]
+  preservedUnknownKeys: string[]
+  config: AntigravityConfig
 }
 
 /**
@@ -95,11 +95,11 @@ export interface WriteUserConfigResult {
  * lockfile lands state-adjacent (next to the file being mutated).
  */
 export async function withPluginLock<T>(lockTarget: string, fn: () => Promise<T>): Promise<T> {
-  const release = await lock(lockTarget, { stale: 30_000, realpath: false, retries: { retries: 8, minTimeout: 10, maxTimeout: 80 } });
+  const release = await lock(lockTarget, { stale: 30_000, realpath: false, retries: { retries: 8, minTimeout: 10, maxTimeout: 80 } })
   try {
-    return await fn();
+    return await fn()
   } finally {
-    await release();
+    await release()
   }
 }
 
@@ -116,47 +116,47 @@ export async function backupPrivateFile(
   now: Date = new Date(),
   fsModule: typeof fs = fs,
 ): Promise<BackupInfo> {
-  mkdirRecursive(backupDir, 0o700);
+  mkdirRecursive(backupDir, 0o700)
 
-  const source = fsModule.readFileSync(sourcePath);
-  const size = source.length;
-  const sha256 = createHash("sha256").update(source).digest("hex");
+  const source = fsModule.readFileSync(sourcePath)
+  const size = source.length
+  const sha256 = createHash("sha256").update(source).digest("hex")
 
-  const timestamp = now.toISOString().replace(/[:.]/g, "-");
-  const backupPath = join(backupDir, `${label}-${timestamp}.bak`);
-  const fd = fsModule.openSync(backupPath, "w", 0o600);
+  const timestamp = now.toISOString().replace(/[:.]/g, "-")
+  const backupPath = join(backupDir, `${label}-${timestamp}.bak`)
+  const fd = fsModule.openSync(backupPath, "w", 0o600)
   try {
-    fsModule.fchmodSync(fd, 0o600);
-    fsModule.writeSync(fd, source);
-    fsModule.fsyncSync(fd);
+    fsModule.fchmodSync(fd, 0o600)
+    fsModule.writeSync(fd, source)
+    fsModule.fsyncSync(fd)
   } finally {
-    fsModule.closeSync(fd);
+    fsModule.closeSync(fd)
   }
 
-  const backup = fsModule.readFileSync(backupPath);
+  const backup = fsModule.readFileSync(backupPath)
   if (backup.length !== size) {
     try {
-      fsModule.unlinkSync(backupPath);
+      fsModule.unlinkSync(backupPath)
     } catch {
       // Best effort: never delete a verified backup; this one is unverified.
     }
-    throw new Error(`backup verification failed: size mismatch for ${sourcePath}`);
+    throw new Error(`backup verification failed: size mismatch for ${sourcePath}`)
   }
   if (createHash("sha256").update(backup).digest("hex") !== sha256) {
     try {
-      fsModule.unlinkSync(backupPath);
+      fsModule.unlinkSync(backupPath)
     } catch {
       // Best effort: never delete a verified backup; this one is unverified.
     }
-    throw new Error(`backup verification failed: SHA-256 mismatch for ${sourcePath}`);
+    throw new Error(`backup verification failed: SHA-256 mismatch for ${sourcePath}`)
   }
 
-  return { path: backupPath, sha256, size };
+  return { path: backupPath, sha256, size }
 }
 
 function mkdirRecursive(dir: string, mode: number): void {
-  mkdirSync(dir, { recursive: true, mode });
-  chmodSync(dir, mode);
+  mkdirSync(dir, { recursive: true, mode })
+  chmodSync(dir, mode)
 }
 
 /**
@@ -166,33 +166,33 @@ function mkdirRecursive(dir: string, mode: number): void {
  */
 function isLegacyOrUnknownContent(existing: Record<string, unknown> | undefined): boolean {
   if (!existing) {
-    return false;
+    return false
   }
-  const version = existing["config_version"];
+  const version = existing["config_version"]
   if (version === undefined || version === 1) {
-    return true;
+    return true
   }
   for (const key of Object.keys(existing)) {
     if (key === "$schema") {
-      continue;
+      continue
     }
     if (OBSOLETE_CONFIG_KEYS.has(key) || settingDefinition(key) === undefined) {
-      return true;
+      return true
     }
   }
-  return false;
+  return false
 }
 
 export function fsyncDirectory(dir: string): void {
-  let dirFd: number | null = null;
+  let dirFd: number | null = null
   try {
-    dirFd = openSync(dir, "r");
-    fsyncSync(dirFd);
+    dirFd = openSync(dir, "r")
+    fsyncSync(dirFd)
   } catch {
     // Best effort: the rename itself is already atomic.
   } finally {
     if (dirFd !== null) {
-      closeSync(dirFd);
+      closeSync(dirFd)
     }
   }
 }
@@ -204,76 +204,76 @@ export function fsyncDirectory(dir: string): void {
  * the result is validated against the v2 schema before anything is written.
  */
 export async function writeUserConfig(input: {
-  directory: string;
-  updates: Record<string, unknown>;
-  reason: "settings-save" | "explicit-migration";
-  env?: NodeJS.ProcessEnv;
-  now?: Date;
+  directory: string
+  updates: Record<string, unknown>
+  reason: "settings-save" | "explicit-migration"
+  env?: NodeJS.ProcessEnv
+  now?: Date
 }): Promise<WriteUserConfigResult> {
-  const { directory, updates, reason, env, now = new Date() } = input;
-  const configPath = join(directory, "antigravity.json");
-  const backupsDir = resolvePluginPaths(env).backupsDir;
+  const { directory, updates, reason, env, now = new Date() } = input
+  const configPath = join(directory, "antigravity.json")
+  const backupsDir = resolvePluginPaths(env).backupsDir
 
   // The lock target's parent must exist before locking; the directory is
   // created idempotently outside the lock so lock acquisition cannot hang.
-  mkdirSync(directory, { recursive: true });
+  mkdirSync(directory, { recursive: true })
 
   return withPluginLock(configPath, async () => {
-    let existing: Record<string, unknown> | undefined;
+    let existing: Record<string, unknown> | undefined
     if (existsSync(configPath)) {
       try {
-        existing = JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>;
+        existing = JSON.parse(readFileSync(configPath, "utf-8")) as Record<string, unknown>
       } catch (error) {
-        throw new Error(`cannot write user config: ${configPath} contains invalid JSON (${String(error)})`);
+        throw new Error(`cannot write user config: ${configPath} contains invalid JSON (${String(error)})`)
       }
     }
 
-    const merged: Record<string, unknown> = { ...DEFAULT_CONFIG };
+    const merged: Record<string, unknown> = { ...DEFAULT_CONFIG }
     if (existing) {
       for (const [key, value] of Object.entries(existing)) {
-        merged[key] = value;
+        merged[key] = value
       }
     }
     for (const [key, value] of Object.entries(updates)) {
-      merged[key] = value;
+      merged[key] = value
     }
 
-    const removedKeys: string[] = [];
+    const removedKeys: string[] = []
     for (const key of Object.keys(merged)) {
       if (OBSOLETE_CONFIG_KEYS.has(key)) {
-        delete merged[key];
-        removedKeys.push(key);
+        delete merged[key]
+        removedKeys.push(key)
       }
     }
-    merged.config_version = 2;
+    merged.config_version = 2
 
-    const parsed = AntigravityConfigSchema.safeParse(merged);
+    const parsed = AntigravityConfigSchema.safeParse(merged)
     if (!parsed.success) {
-      const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ");
-      throw new Error(`failed to validate user config for ${configPath}: ${issues}`);
+      const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ")
+      throw new Error(`failed to validate user config for ${configPath}: ${issues}`)
     }
 
     const preservedUnknownKeys = Object.keys(merged)
       .filter((key) => key !== "$schema" && !OBSOLETE_CONFIG_KEYS.has(key) && settingDefinition(key) === undefined)
-      .sort();
+      .sort()
 
-    let backup: BackupInfo | undefined;
+    let backup: BackupInfo | undefined
     if (isLegacyOrUnknownContent(existing)) {
-      backup = await backupPrivateFile(configPath, backupsDir, reason, now);
+      backup = await backupPrivateFile(configPath, backupsDir, reason, now)
     }
 
-    const tempPath = join(directory, `.antigravity.json.tmp-${process.pid}-${Date.now()}`);
-    const content = JSON.stringify(merged, null, 2);
-    const fd = openSync(tempPath, "w", 0o600);
+    const tempPath = join(directory, `.antigravity.json.tmp-${process.pid}-${Date.now()}`)
+    const content = JSON.stringify(merged, null, 2)
+    const fd = openSync(tempPath, "w", 0o600)
     try {
-      fchmodSync(fd, 0o600);
-      writeSync(fd, content);
-      fsyncSync(fd);
+      fchmodSync(fd, 0o600)
+      writeSync(fd, content)
+      fsyncSync(fd)
     } finally {
-      closeSync(fd);
+      closeSync(fd)
     }
-    renameSync(tempPath, configPath);
-    fsyncDirectory(directory);
+    renameSync(tempPath, configPath)
+    fsyncDirectory(directory)
 
     return {
       path: configPath,
@@ -281,6 +281,6 @@ export async function writeUserConfig(input: {
       removedKeys: removedKeys.sort(),
       preservedUnknownKeys,
       config: parsed.data as AntigravityConfig,
-    };
-  });
+    }
+  })
 }

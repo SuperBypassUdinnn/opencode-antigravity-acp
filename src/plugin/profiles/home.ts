@@ -11,22 +11,22 @@
  * removing a home, and no file contents are ever copied.
  */
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import type { Stats } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import type { Stats } from "node:fs"
+import { join } from "node:path"
 
-import type { PluginPaths } from "../paths";
+import type { PluginPaths } from "../paths"
 
-const OWNER_MARKER_FILENAME = ".opencode-antigravity-acp-owner.json";
-const OWNER_MARKER_VERSION = 1;
+const OWNER_MARKER_FILENAME = ".opencode-antigravity-acp-owner.json"
+const OWNER_MARKER_VERSION = 1
 
 // Directories reserved by the operating system; never usable as a profile home.
-const SYSTEM_DIRS = ["/usr", "/etc", "/var", "/bin", "/boot", "/proc", "/sys", "/dev"];
+const SYSTEM_DIRS = ["/usr", "/etc", "/var", "/bin", "/boot", "/proc", "/sys", "/dev"]
 
 export interface PreparedProfileHome {
-  home: string;
-  ownership: "plugin" | "user";
-  created: boolean;
+  home: string
+  ownership: "plugin" | "user"
+  created: boolean
 }
 
 type PrepareHomeErrorCode =
@@ -35,37 +35,37 @@ type PrepareHomeErrorCode =
   | "system-path"
   | "symlink-path"
   | "duplicate-path"
-  | "nested-path";
+  | "nested-path"
 
 interface PrepareProfileHomeOk {
-  ok: true;
-  value: PreparedProfileHome;
+  ok: true
+  value: PreparedProfileHome
 }
 
 interface PrepareProfileHomeError {
-  ok: false;
-  code: PrepareHomeErrorCode;
-  message: string;
+  ok: false
+  code: PrepareHomeErrorCode
+  message: string
 }
 
-export type PrepareProfileHomeResult = PrepareProfileHomeOk | PrepareProfileHomeError;
+export type PrepareProfileHomeResult = PrepareProfileHomeOk | PrepareProfileHomeError
 
 interface ValidationResult {
-  ok: true;
-  canonical: string;
+  ok: true
+  canonical: string
 }
 
 interface ValidationError {
-  ok: false;
-  code: PrepareHomeErrorCode;
-  message: string;
+  ok: false
+  code: PrepareHomeErrorCode
+  message: string
 }
 
-type ValidationOutcome = ValidationResult | ValidationError;
+type ValidationOutcome = ValidationResult | ValidationError
 
 interface OwnerMarker {
-  version: number;
-  profileId: string;
+  version: number
+  profileId: string
 }
 
 /**
@@ -77,39 +77,39 @@ interface OwnerMarker {
  * exists, or created without a marker when it does not.
  */
 export async function prepareNamedProfileHome(input: {
-  profileID: string;
-  configuredHome?: string;
-  paths: PluginPaths;
-  realHome: string;
-  existingProfiles: Readonly<Record<string, { home: string }>>;
+  profileID: string
+  configuredHome?: string
+  paths: PluginPaths
+  realHome: string
+  existingProfiles: Readonly<Record<string, { home: string }>>
 }): Promise<PrepareProfileHomeResult> {
-  const { profileID, configuredHome, paths, realHome, existingProfiles } = input;
+  const { profileID, configuredHome, paths, realHome, existingProfiles } = input
 
   if (configuredHome === undefined || configuredHome === "") {
-    const home = join(paths.profilesDir, profileID, "home");
-    let created = false;
+    const home = join(paths.profilesDir, profileID, "home")
+    let created = false
     if (!existsSync(home)) {
-      mkdirSync(home, { recursive: true, mode: 0o700 });
-      writeMarker(home, profileID);
-      created = true;
+      mkdirSync(home, { recursive: true, mode: 0o700 })
+      writeMarker(home, profileID)
+      created = true
     } else if (!markerMatches(home, profileID)) {
       // A pre-existing managed-path directory without our marker stays user-owned.
-      return { ok: true, value: { home, ownership: "user", created: false } };
+      return { ok: true, value: { home, ownership: "user", created: false } }
     }
-    return { ok: true, value: { home, ownership: "plugin", created } };
+    return { ok: true, value: { home, ownership: "plugin", created } }
   }
 
-  const validation = validateCustomHome(configuredHome, realHome, existingProfiles);
+  const validation = validateCustomHome(configuredHome, realHome, existingProfiles)
   if (!validation.ok) {
-    return validation;
+    return validation
   }
 
-  const home = validation.canonical;
+  const home = validation.canonical
   if (!existsSync(home)) {
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    return { ok: true, value: { home, ownership: "user", created: true } };
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    return { ok: true, value: { home, ownership: "user", created: true } }
   }
-  return { ok: true, value: { home, ownership: "user", created: false } };
+  return { ok: true, value: { home, ownership: "user", created: false } }
 }
 
 /**
@@ -121,40 +121,40 @@ function validateCustomHome(
   existingProfiles: Readonly<Record<string, { home: string }>>,
 ): ValidationOutcome {
   if (!configuredHome.startsWith("/")) {
-    return { ok: false, code: "invalid-path", message: `profile home must be absolute: ${configuredHome}` };
+    return { ok: false, code: "invalid-path", message: `profile home must be absolute: ${configuredHome}` }
   }
 
   if (configuredHome === "/") {
-    return { ok: false, code: "reserved-path", message: `the filesystem root is reserved: ${configuredHome}` };
+    return { ok: false, code: "reserved-path", message: `the filesystem root is reserved: ${configuredHome}` }
   }
 
-  const canonical = canonicalizeAbsolute(configuredHome);
+  const canonical = canonicalizeAbsolute(configuredHome)
 
   for (const systemDir of SYSTEM_DIRS) {
     if (canonical === systemDir || canonical.startsWith(systemDir + "/")) {
-      return { ok: false, code: "system-path", message: `${canonical} is a system directory` };
+      return { ok: false, code: "system-path", message: `${canonical} is a system directory` }
     }
   }
 
   if (canonical === realHome || realHome.startsWith(canonical + "/")) {
-    return { ok: false, code: "reserved-path", message: `${canonical} is the real HOME or one of its ancestors` };
+    return { ok: false, code: "reserved-path", message: `${canonical} is the real HOME or one of its ancestors` }
   }
 
   if (existsSync(configuredHome) && lstatSync(configuredHome).isSymbolicLink()) {
-    return { ok: false, code: "symlink-path", message: `profile home must not be a symlink: ${configuredHome}` };
+    return { ok: false, code: "symlink-path", message: `profile home must not be a symlink: ${configuredHome}` }
   }
 
   for (const existing of Object.values(existingProfiles)) {
-    const other = existing.home;
+    const other = existing.home
     if (other === canonical || other === configuredHome) {
-      return { ok: false, code: "duplicate-path", message: `${canonical} is already used by another profile` };
+      return { ok: false, code: "duplicate-path", message: `${canonical} is already used by another profile` }
     }
     if (canonical.startsWith(other + "/") || other.startsWith(canonical + "/")) {
-      return { ok: false, code: "nested-path", message: `${canonical} is nested with another profile home` };
+      return { ok: false, code: "nested-path", message: `${canonical} is nested with another profile home` }
     }
   }
 
-  return { ok: true, canonical };
+  return { ok: true, canonical }
 }
 
 /**
@@ -163,92 +163,92 @@ function validateCustomHome(
  * components are appended literally and never followed.
  */
 function canonicalizeAbsolute(candidate: string): string {
-  const parts = candidate.split("/");
-  let resolved = "/";
-  let i = 1;
+  const parts = candidate.split("/")
+  let resolved = "/"
+  let i = 1
   for (; i < parts.length; i++) {
-    const part = parts[i];
+    const part = parts[i]
     if (part === undefined) {
-      break;
+      break
     }
-    const next = join(resolved, part);
-    let existing = false;
+    const next = join(resolved, part)
+    let existing = false
     try {
-      existing = existsSync(next);
+      existing = existsSync(next)
     } catch {
-      existing = false;
+      existing = false
     }
     if (!existing) {
-      break;
+      break
     }
     try {
-      resolved = realpathSync(next);
+      resolved = realpathSync(next)
     } catch {
-      resolved = next;
+      resolved = next
     }
   }
   for (; i < parts.length; i++) {
-    const part = parts[i];
+    const part = parts[i]
     if (part === undefined) {
-      break;
+      break
     }
-    resolved = join(resolved, part);
+    resolved = join(resolved, part)
   }
-  return resolved;
+  return resolved
 }
 
 function markerMatches(home: string, profileID: string): boolean {
-  const marker = readOwnerMarker(home);
-  return marker !== undefined && marker.version === OWNER_MARKER_VERSION && marker.profileId === profileID;
+  const marker = readOwnerMarker(home)
+  return marker !== undefined && marker.version === OWNER_MARKER_VERSION && marker.profileId === profileID
 }
 
 function writeMarker(home: string, profileID: string): void {
-  const markerPath = join(home, OWNER_MARKER_FILENAME);
-  writeFileSync(markerPath, JSON.stringify({ version: OWNER_MARKER_VERSION, profileId: profileID }), "utf8");
-  chmodSync(markerPath, 0o600);
+  const markerPath = join(home, OWNER_MARKER_FILENAME)
+  writeFileSync(markerPath, JSON.stringify({ version: OWNER_MARKER_VERSION, profileId: profileID }), "utf8")
+  chmodSync(markerPath, 0o600)
 }
 
 function readOwnerMarker(home: string): OwnerMarker | undefined {
-  const markerPath = join(home, OWNER_MARKER_FILENAME);
+  const markerPath = join(home, OWNER_MARKER_FILENAME)
   if (!existsSync(markerPath)) {
-    return undefined;
+    return undefined
   }
-  let raw: string;
+  let raw: string
   try {
-    raw = readFileSync(markerPath, "utf8");
+    raw = readFileSync(markerPath, "utf8")
   } catch {
-    return undefined;
+    return undefined
   }
-  let parsed: unknown;
+  let parsed: unknown
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw)
   } catch {
-    return undefined;
+    return undefined
   }
   if (parsed === null || typeof parsed !== "object") {
-    return undefined;
+    return undefined
   }
-  const record = parsed as { version?: unknown; profileId?: unknown };
+  const record = parsed as { version?: unknown; profileId?: unknown }
   if (typeof record.version !== "number" || typeof record.profileId !== "string") {
-    return undefined;
+    return undefined
   }
-  return { version: record.version, profileId: record.profileId };
+  return { version: record.version, profileId: record.profileId }
 }
 
 /**
  * Inspect the ownership of a profile home without following symlinks.
  */
 export async function inspectProfileOwnership(home: string, profileID: string): Promise<"plugin" | "user" | "invalid"> {
-  let stat: Stats;
+  let stat: Stats
   try {
-    stat = lstatSync(home);
+    stat = lstatSync(home)
   } catch {
-    return "invalid";
+    return "invalid"
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    return "invalid";
+    return "invalid"
   }
-  return markerMatches(home, profileID) ? "plugin" : "user";
+  return markerMatches(home, profileID) ? "plugin" : "user"
 }
 
 /**
@@ -257,27 +257,27 @@ export async function inspectProfileOwnership(home: string, profileID: string): 
  * deleted.
  */
 export async function removeProfileHome(home: string, profileID: string): Promise<"removed" | "retained" | "not-owned"> {
-  let stat: Stats;
+  let stat: Stats
   try {
-    stat = lstatSync(home);
+    stat = lstatSync(home)
   } catch {
-    return "retained";
+    return "retained"
   }
   if (stat.isSymbolicLink()) {
-    return "not-owned";
+    return "not-owned"
   }
   if (!stat.isDirectory()) {
-    return "retained";
+    return "retained"
   }
 
-  const marker = readOwnerMarker(home);
+  const marker = readOwnerMarker(home)
   if (marker === undefined) {
-    return "retained";
+    return "retained"
   }
   if (marker.version !== OWNER_MARKER_VERSION || marker.profileId !== profileID) {
-    return "not-owned";
+    return "not-owned"
   }
 
-  rmSync(home, { recursive: true, force: true });
-  return "removed";
+  rmSync(home, { recursive: true, force: true })
+  return "removed"
 }

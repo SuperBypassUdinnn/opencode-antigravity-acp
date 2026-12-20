@@ -182,6 +182,14 @@ reports diagnostics (`invalid-json`, `invalid-value`, `legacy-key`,
 `profile-limit-exceeded`) without auto-rewriting. Explicit writes go through
 `writeUserConfig` (atomic rename, mode `0600`, `0700` backup dir).
 
+### 11. Connection setup cap
+
+`AcpConnection.spawn` bounds the initialize handshake with an abortable
+`SETUP_TIMEOUT_MS` (60 seconds). The same cap covers session establishment:
+`session/new`, `session/load`, and `session/fork` are sent through
+`requestCapped`, which applies the 60-second timeout and kills the agy child on
+timeout so a stalled setup cannot leave an orphaned process.
+
 ## Request Flow
 
 ### 1. Interception and registration

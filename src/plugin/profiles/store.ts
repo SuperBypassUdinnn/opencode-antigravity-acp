@@ -7,105 +7,105 @@
  * stored value falls back to an empty map.
  */
 
-import type { OpencodeStorage } from "../acp/host/opencode-session-store";
+import type { OpencodeStorage } from "../acp/host/opencode-session-store"
 
 export interface SessionProfileStore {
-  get(sessionID: string): Promise<string | undefined>;
-  set(sessionID: string, profileID: string): Promise<void>;
-  remove(sessionID: string): Promise<void>;
-  bindings(): Promise<Record<string, string>>;
-  removeProfileBindings(profileID: string): Promise<string[]>;
+  get(sessionID: string): Promise<string | undefined>
+  set(sessionID: string, profileID: string): Promise<void>
+  remove(sessionID: string): Promise<void>
+  bindings(): Promise<Record<string, string>>
+  removeProfileBindings(profileID: string): Promise<string[]>
 }
 
-const BINDINGS_KEY = "profile/session-bindings";
-const BINDINGS_VERSION = 1;
+const BINDINGS_KEY = "profile/session-bindings"
+const BINDINGS_VERSION = 1
 
 interface BindingsPayload {
-  v: number;
-  bindings: Record<string, string>;
+  v: number
+  bindings: Record<string, string>
 }
 
 function parseBindings(raw: unknown): Record<string, string> {
   if (raw === null || typeof raw !== "object") {
-    return {};
+    return {}
   }
-  const record = raw as { v?: unknown; bindings?: unknown };
+  const record = raw as { v?: unknown; bindings?: unknown }
   if (record.v !== BINDINGS_VERSION) {
-    return {};
+    return {}
   }
-  const bindings = record.bindings;
+  const bindings = record.bindings
   if (bindings === null || typeof bindings !== "object" || Array.isArray(bindings)) {
-    return {};
+    return {}
   }
-  const result: Record<string, string> = {};
+  const result: Record<string, string> = {}
   for (const [sessionID, profileID] of Object.entries(bindings as Record<string, unknown>)) {
     if (typeof profileID === "string") {
-      result[sessionID] = profileID;
+      result[sessionID] = profileID
     }
   }
-  return result;
+  return result
 }
 
 export function createSessionProfileStore(storage: OpencodeStorage): SessionProfileStore {
-  let writeChain: Promise<unknown> = Promise.resolve();
+  let writeChain: Promise<unknown> = Promise.resolve()
 
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = writeChain.then(fn);
-    writeChain = next.catch(() => undefined);
-    return next;
-  };
+    const next = writeChain.then(fn)
+    writeChain = next.catch(() => undefined)
+    return next
+  }
 
   async function readBindings(): Promise<Record<string, string>> {
-    const raw = await storage.get(BINDINGS_KEY);
-    return parseBindings(raw);
+    const raw = await storage.get(BINDINGS_KEY)
+    return parseBindings(raw)
   }
 
   async function writeBindings(bindings: Record<string, string>): Promise<void> {
-    await storage.set(BINDINGS_KEY, { v: BINDINGS_VERSION, bindings });
+    await storage.set(BINDINGS_KEY, { v: BINDINGS_VERSION, bindings })
   }
 
   return {
     async get(sessionID: string): Promise<string | undefined> {
-      const bindings = await readBindings();
-      return bindings[sessionID];
+      const bindings = await readBindings()
+      return bindings[sessionID]
     },
 
     async set(sessionID: string, profileID: string): Promise<void> {
       await serialize(async () => {
-        const bindings = await readBindings();
-        bindings[sessionID] = profileID;
-        await writeBindings(bindings);
-      });
+        const bindings = await readBindings()
+        bindings[sessionID] = profileID
+        await writeBindings(bindings)
+      })
     },
 
     async remove(sessionID: string): Promise<void> {
       await serialize(async () => {
-        const bindings = await readBindings();
+        const bindings = await readBindings()
         if (bindings[sessionID] === undefined) {
-          return;
+          return
         }
-        delete bindings[sessionID];
-        await writeBindings(bindings);
-      });
+        delete bindings[sessionID]
+        await writeBindings(bindings)
+      })
     },
 
     async bindings(): Promise<Record<string, string>> {
-      return readBindings();
+      return readBindings()
     },
 
     async removeProfileBindings(profileID: string): Promise<string[]> {
       return serialize(async () => {
-        const bindings = await readBindings();
-        const cleared: string[] = [];
+        const bindings = await readBindings()
+        const cleared: string[] = []
         for (const [sessionID, boundProfile] of Object.entries(bindings)) {
           if (boundProfile === profileID) {
-            delete bindings[sessionID];
-            cleared.push(sessionID);
+            delete bindings[sessionID]
+            cleared.push(sessionID)
           }
         }
-        await writeBindings(bindings);
-        return cleared;
-      });
+        await writeBindings(bindings)
+        return cleared
+      })
     },
-  };
+  }
 }

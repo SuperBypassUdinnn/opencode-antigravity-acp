@@ -244,6 +244,22 @@ export class AcpConnection {
     })
   }
 
+  /**
+   * Send an ACP request bounded by the setup cap. A timeout kills the child so
+   * a stalled session establishment cannot leave an orphaned agy process.
+   */
+  private async requestCapped(method: string, params: unknown): Promise<unknown> {
+    try {
+      return await this.request(method, params, SETUP_TIMEOUT_MS)
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("timed out")) {
+        this.process.kill()
+        await this.process.exited().catch(() => {})
+      }
+      throw err
+    }
+  }
+
   respondToServerRequest(id: number | string, result: unknown): void {
     const payload = JSON.stringify({ jsonrpc: "2.0", id, result })
     this.process.stdin.write(`${payload}\n`)
@@ -293,7 +309,7 @@ export class AcpConnection {
     if (meta !== undefined) {
       params._meta = meta
     }
-    const result = await this.request("session/new", params)
+    const result = await this.requestCapped("session/new", params)
     this.maybeReportDescendants()
     return result as AcpSessionInfo
   }
@@ -321,7 +337,7 @@ export class AcpConnection {
   ): Promise<AcpSessionInfo> {
     const unsub = onUpdate ? this.subscribeUpdate(sessionId, onUpdate) : undefined
     try {
-      const result = await this.request("session/load", {
+      const result = await this.requestCapped("session/load", {
         sessionId,
         cwd,
         mcpServers,
@@ -337,7 +353,7 @@ export class AcpConnection {
     cwd: string,
     mcpServers: AcpMcpServer[] = [],
   ): Promise<AcpSessionInfo> {
-    const result = await this.request("session/fork", { sessionId, cwd, mcpServers })
+    const result = await this.requestCapped("session/fork", { sessionId, cwd, mcpServers })
     return result as AcpSessionInfo
   }
 

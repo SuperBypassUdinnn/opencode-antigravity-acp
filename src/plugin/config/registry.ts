@@ -87,8 +87,6 @@ const debugSchema = z.boolean().default(false);
 // ---------------------------------------------------------------------------
 
 export const AntigravityConfigSchema = z.object({
-  /** JSON Schema reference for IDE support. Excluded from the registry. */
-  $schema: z.string().optional(),
   config_version: configVersionSchema,
   profiles: profilesSchema,
   default_profile: defaultProfileSchema,

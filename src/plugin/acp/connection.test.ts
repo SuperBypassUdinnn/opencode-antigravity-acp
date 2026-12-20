@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { PassThrough } from "node:stream"
-import { AcpConnection, createProcessTerminator, type AcpProcess } from "./connection"
+import { AcpConnection, createProcessTerminator, type AcpProcess, SETUP_TIMEOUT_MS } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import type {
   AcpContentBlock,
@@ -622,6 +622,43 @@ describe("AcpConnection", () => {
       expect(info.models.availableModels.length).toBeGreaterThan(0)
       expect(info.models.currentModelId).toBe("gemini-4-neon-high")
       await connection.close()
+    })
+
+    it("session/new rejects within the setup cap and kills the child when agy never replies", async () => {
+      vi.useFakeTimers()
+      const { proc, stdin, stdout } = makeProc()
+      const killSpy = vi.spyOn(proc, "kill")
+      const handshake = AcpConnection.spawn({
+        command: "agy",
+        minVersion: "1.5.22",
+        cwd: "/tmp/agy-acp-test",
+        sandbox: false,
+        autoApprove: false,
+        disableTelemetry: false,
+        spawnProcess: () => proc,
+      })
+      const initLine = await waitLine(stdin)
+      const initId = JSON.parse(initLine).id
+      stdout.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: initId,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: {},
+            agentInfo: { name: "Antigravity ACP Server", version: "1.5.29" },
+            authMethods: [],
+          },
+        }) + "\n",
+      )
+      const connection = await handshake
+      // Never reply to session/new: it hangs until the setup cap kills the child.
+      const promise = connection.newSession("/tmp/agy-acp-test")
+      vi.advanceTimersByTime(SETUP_TIMEOUT_MS + 1)
+      await expect(promise).rejects.toThrow(/timed out after 60000ms/)
+      expect(killSpy).toHaveBeenCalled()
+      vi.useRealTimers()
+      await proc.exited().catch(() => {})
     })
 
     it("sends mcpServers on new, load, and fork", async () => {
