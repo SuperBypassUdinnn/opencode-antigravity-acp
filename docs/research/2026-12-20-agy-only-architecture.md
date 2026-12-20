@@ -139,7 +139,7 @@ Installed version during this research: `agy` 1.6.0 (1.5.32 was observed two day
 | `AGY_CLI_CMD_OUTPUT_PERCENTAGE` | Name only | Candidate; probe before exposing |
 | `AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS` | Name only | Candidate; probe before exposing |
 | `AGY_CLI_WORK_EFFICIENTLY`, `AGY_CLI_MODEL_EXPERIMENT_PROFILES`, `AGY_CLI_VARIANTS`, `AGY_CLI_SWARM_BEE`, `AGY_ENABLE_SHARED_SERVER` | Name only, behavior-altering and likely experimental | Do not expose |
-| `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` | Name suggests credential storage backend | Do not expose; credential handling stays inside agy |
+| `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` | Verified 2026-12-20 (binary strings + `acp-full-support` usage): pins token storage to files under the credential HOME so an available OS credential manager cannot bypass HOME scoping | **Set `true` for non-default profile HOMEs only** (plan Task 9, gated on spike S8); default-HOME sessions unchanged |
 | `AGY_CLI_TOKEN_SEEDED` | Name suggests credential seeding | Never use; would route credentials through the plugin |
 | `AGY_CLI_DISABLE_SAFETY_FILTERING` | Name suggests disabling model safety filtering | **Exclude.** The Gemini API Additional Terms prohibit bypassing protective measures. |
 | `AGY_CLI_VERSION_OVERRIDE`, `--override_user_agent_name` | Name suggests identity override | **Exclude.** Presenting a different client identity is exactly what the architecture is meant to stop doing. |

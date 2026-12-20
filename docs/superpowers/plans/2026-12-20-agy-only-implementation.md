@@ -213,6 +213,25 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 - [ ] **Step 5: Run** the listed tests, `npx vitest run src/v2.test.ts`, and `python3 scripts/verify_pipeline.py --fast`; expected PASS.
 - [ ] **Step 6: Commit** `feat(profiles): route ACP requests through isolated profile runtimes`.
 
+### Task 7.5: Harden ACP core with adopted patterns
+
+**Files:**
+- Modify: `src/plugin/acp/runtime.ts`, `runtime.test.ts`, `src/plugin/acp/session-map.ts`, `session-map.test.ts`, `src/plugin/acp/permission-map.ts`, `permission-map.test.ts`, `src/plugin/acp/connection.ts`, `connection.test.ts`, `src/plugin/acp/synthesizer.ts`, `synthesizer.test.ts`, `src/plugin/acp/host/opencode-tool-part-gateway.ts` and its test, `src/plugin/acp/testing/fake-agy.ts`
+
+**Interfaces:**
+- Consumes: Task 7 profile routing and the adopted-pattern invariants in spec Section 7.1.1.
+- Produces:
+  - `AcpSessionMap` gains prefix-aware commit helpers so establishment paths (fork, replay, respawned load) commit only the delivered prefix; the current user message is committed only in post-prompt bookkeeping on success, and any prompt failure leaves the mapping unchanged or invalidated, never advanced.
+  - `selectPermissionOption` returns only `allow_once`/`reject_once` matches; `allow_always`/`reject_always` are never selected; a decision with no single-use option resolves to cancellation.
+  - While a permission request is pending for an agy session, a tool call update for that session whose normalized target (kind, name, locations, raw input, diffs) diverges from the pending request's target fails closed: the permission is answered `cancelled` and the tool part fails.
+  - `AcpConnection.spawn` bounds initialize plus session creation with an abortable 60-second cap and treats a single ndjson message larger than 16 MB as a fatal protocol violation.
+
+- [ ] **Step 1: Write failing tests** for commit-on-success (fork, replay, respawn, and failure paths, including "a failed replay turn's user message is re-sent next turn"), single-use replies, target-change rejection, and both connection caps.
+- [ ] **Step 2: Run** `npx vitest run src/plugin/acp`; expected FAIL on the new cases.
+- [ ] **Step 3: Implement** the four changes with no behavior change beyond the invariants.
+- [ ] **Step 4: Run** `npx vitest run src/plugin/acp src/plugin/profiles src/v2.test.ts`, `npm run typecheck`, `npm run build`, and `python3 scripts/verify_pipeline.py --fast`; expected PASS.
+- [ ] **Step 5: Commit** `fix(acp): commit sessions on success, single-use permissions, and connection caps`.
+
 ### Task 8: Persist profile benches and stop on TOS, verification, or license notices
 
 **Files:**
@@ -243,6 +262,7 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 - Create: `src/plugin/profiles/command-runner.ts`, `src/plugin/profiles/command-runner.test.ts`
 - Create: `src/plugin/profiles/quota.ts`, `src/plugin/profiles/quota.test.ts`
 - Create: `src/plugin/profiles/auth.ts`, `src/plugin/profiles/auth.test.ts`
+- Modify: `src/plugin/profiles/dotfiles.ts`, `dotfiles.test.ts` (credential-storage pin), `src/plugin/acp/connection.ts`, `connection.test.ts`, `src/plugin/profiles/runtime-manager.ts`, `runtime-manager.test.ts` (authenticate wiring)
 
 **Interfaces:**
 - Consumes: `buildProfileEnvironment` from Task 5, `agy_path`, and both profile homes.
@@ -256,6 +276,13 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
   - `class QuotaService { constructor(deps: { getProfile(profileID: string): Promise<ProfileInfo>; run: typeof runCommand; agyPath: string; now?: () => number }); get(profileID: string, options?: { force?: boolean }): Promise<{ ok: true; profileID: string; quota: ParsedQuota; fetchedAt: number } | { ok: false; profileID: string; error: string; fetchedAt: number }>; invalidate(profileID?: string): void }`
   - `interface AgyAuthService { status(profileID: string): Promise<{ signedIn: boolean; message: string }>; login(profileID: string): Promise<{ ok: boolean; message: string; manualCommand?: string }> }`
   - `export function createAgyAuthService(deps: { getProfile(profileID: string): Promise<ProfileInfo>; run: typeof runCommand; agyPath: string; loginTimeoutMs?: number }): AgyAuthService`
+
+
+**Adopts (owner-approved 2026-12-20, spec 7.1.1):**
+- Pin `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` in the non-default-HOME profile environment only; gate the behavior on spike S8 (verified file-path token storage with a desktop keyring present). Default-HOME sessions are unchanged; update the research doc row when S8 passes.
+- After `initialize`, profile connection establishment calls the official ACP `authenticate` with `methodId: "oauth-personal"` and treats benign already-authenticated errors as success; a signed-out profile surfaces the login path (Tasks 13/14) instead of a mid-turn auth failure.
+- Upstream quota/permission/license errors trip the Task 8 bench/cooldown on first occurrence: fail fast, no retry loop, no automatic replay after restart. No new setting is introduced.
+- Tests: env pin assertions per HOME class; authenticate success/already-authenticated/error paths; single-attempt breaker behavior.
 
 - [ ] **Step 1: Write failing runner tests.** Assert stdin is ignored, timeout kills the child, nonzero exit returns code plus sanitized streams, and no secret is logged by the runner.
 - [ ] **Step 2: Write failing quota tests with injected `run` and `now`.** Assert structured buckets parse percentages, windows, and reset stamps; structured data beats text; malformed/missing structured data falls back to text; malformed both returns an error. Assert first `get` runs `agy usage --json` once, second call within 59,999 ms uses cache, call at 60,000 ms refetches, `force` refetches, `invalidate` clears only the named or all entries, and no timer or polling function is created.
@@ -276,6 +303,13 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 
 **Interfaces:**
 - Consumes: `acp_auto_compact_override` from Task 2, profile stack creation from Task 7, notice processing from Task 8, and S3 measurements.
+
+**Adopts (owner-approved 2026-12-20, spec 7.1.1):**
+- `usage_update` carries context occupancy (`used`, `size`), not token counters: record occupancy against the model window for alignment, attribute an update to a turn only after its `session/prompt` was written and the turn produced output, and persist verified windows under per-model storage keys. The advertised catalog window is never sourced from `usage_update` (S3).
+- Bound replay/fresh-establishment prompts to a 32,000-byte budget with newest-message preservation and UTF-8-safe trimming, reserving a 16,000-character carve-out for compaction checkpoints.
+- Interrupted turns preserve the usage collected so far in the final frame.
+- Tests: setup-vs-turn attribution, budget trimming (newest kept, checkpoint preserved), interrupt usage preservation.
+
 - Produces:
   - `type ParsedOverride = { kind: "percent"; percent: number } | { kind: "tokens"; tokens: number }`
   - `export function parseCompactionOverride(input: string): { ok: true; value: ParsedOverride } | { ok: false; code: "syntax" | "percent-range" | "token-floor"; message: string }` accepting integer `50%`..`95%` and positive integer token text with optional case-insensitive `K`/`M` suffix, floor `131072`.
@@ -352,6 +386,10 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 
 **Interfaces:**
 - Consumes: `SETTINGS`, `DEFAULT_CONFIG`, `settingDefinition` (Task 2), `loadConfigState` (Task 3), `writeUserConfig` (Task 4), `ProfileService` (Task 6), `ProfileRequestRouter` (Task 7), `ProfileHealthStore` (Task 8), `QuotaService` and `AgyAuthService` (Task 9), `validateCompactionOverride` (Task 10), `collectDoctorReport` (Task 12), and host `ctx.rpc.register`.
+
+**Adopts (owner-approved 2026-12-20, spec 7.1.1):**
+- `profileLogin` runs the interactive flow: `agy login --no-browser` under the profile environment with bounded output capture, sign-in URL extraction, pasted-code completion, and `agy login --status` verification before the profile is committed; an uncommitted profile directory is removed on failure or cancel. The exact manual command remains the degraded fallback.
+
 - Produces:
   - `interface SettingView { key: SettingKey; effective: unknown; defaultValue: unknown; provenance: "default" | "user" | "project"; sourcePath?: string; validation: "valid" | "invalid-fallback"; validationMessage?: string; channel: SettingDefinition["channel"]; applies: SettingDefinition["applies"]; editable: boolean; risk: "normal" | "risky"; restartPending: boolean; description: string; reason?: string; projectOverride?: { value: unknown; path: string } }`
   - `interface MigrationSummary { path: string; backup?: BackupInfo; removedKeys: string[]; preservedUnknownKeys: string[] }`
@@ -375,6 +413,10 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 
 **Interfaces:**
 - Consumes: `AntigravityDashboardRpc` (Task 13) through `ctx.client.rpc`, host `ui.dialog`/`ui.toast`/`keymap.layer`, and the TUI plugin contract.
+
+**Adopts (owner-approved 2026-12-20, spec 7.1.1):**
+- The login panel drives the Task 13 interactive flow: show the extracted URL, accept the pasted code, recheck status without printing raw identity, and keep the manual command as fallback.
+
 - Produces:
   - `export type DashboardArea = "status" | "profiles" | "quota" | "settings" | "doctor" | "migrate"`
   - `export const DASHBOARD_AREAS: ReadonlyArray<{ id: DashboardArea; label: string; description: string }>`
@@ -403,6 +445,10 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 
 **Interfaces:**
 - Consumes: `detectToolPartAPI`, `createOpencodeToolPartGateway`, `AcpSynthesizer.onToolObservation`, `acp_tool_narration`, profile services, `AuxiliaryToolGuard`, and compaction plan derivation.
+
+**Adopts (owner-approved 2026-12-20, spec 7.1.1):**
+- `tool-display.ts` includes a pure mapping table from agy tool names and kinds to native display names and input fields; it affects display only and never forwards OpenCode tool definitions.
+
 - Produces:
   - `export type ToolDisplayMode = { kind: "native"; gateway: AcpToolPartGateway } | { kind: "narration"; narration: "summary" | "full" | "off" }`
   - `export function selectToolDisplay(input: { capability: ToolPartCapability | undefined; gateway: AcpToolPartGateway; narration: "summary" | "full" | "off" }): ToolDisplayMode` returning native mode with narration forced off when the capability exists, otherwise narration mode; callers guard against `__proto__`/non-function capability shapes inside the existing detector.
@@ -425,6 +471,11 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 
 **Interfaces:**
 - Consumes: S5 rename findings from the preflight gate and all removed native modules from Task 1.
+
+**Adopts (owner-approved 2026-12-20, spec 7.1.1):**
+- Package identity note: the npm name `opencode-antigravity-acp` is taken by an unrelated plugin. Keep the local package/plugin id; decide a scoped publish name (for example `@<owner>/opencode-antigravity-acp`) only if publishing is ever instructed. The two plugins must not be installed together (same provider id and command surface).
+- Parity checks in `release-invariants.test.ts`: a saved selection naming a collapsed exact id still resolves, and duplicate tool terminal updates collapse.
+
 - Produces:
   - `package.json` `name` is `"opencode-antigravity-acp"` with a new major version and no publish performed in this task; `bin`/`exports`/OpenCode plugin metadata point only at the ACP V2/TUI entrypoints. Remove `src/plugin.ts`/legacy server references from `knip.json` entries.
   - V2 and TUI plugin ids are `"opencode-antigravity-acp"`; provider id stays `"antigravity-acp"`, config file stays `"antigravity.json"`, commands stay `/antigravity` and `/ag`.
@@ -446,7 +497,11 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 - Modify: `AGENTS.md` only if module structure/commands changed (record the new plugin id, removed native modules, and updated scripts)
 
 **Interfaces:**
-- Consumes: every implemented contract, S1-S7 results, generated registry metadata, and Task 16 package identity.
+- Consumes: every implemented contract, S1-S8 results, generated registry metadata, and Task 16 package identity.
+
+**Adopts (owner-approved 2026-12-20, spec 7.1.1):**
+- Acceptance adds regression coverage for the spec 7.1.1 invariants (commit-on-success mapping, single-use permission replies, occupancy attribution, bounded handoff) and documents the adopted patterns plus the S8 result; docs state the npm-name caveat.
+
 - Produces: user-facing docs that state install under the new package name, migration from the old package, credential ownership by agy and `$HOME` scoping, profile creation/home rules, dotfile linking caveat (writes through links reach the real user file), config v2 provenance/user-only keys/backup behavior, privacy notice (no tokens/identifiers logged), legacy account cleanup and untouched OpenCode auth records, dashboard/quota/login/bench workflow, compaction override bounds and S3 effective fallback, tool display compatibility matrix link (`docs/COMPATIBILITY.md`), known upstream `#73708` status, and rollback via the old npm package. `docs/MIGRATION.md` lists manual logout commands when stale native credentials are detected and notes that old native-provider sessions fail as a missing provider and point to `antigravity-acp`.
 
 - [ ] **Step 1: Update docs and regenerate schema/settings docs.** Run `npm run build:schema` and `npx tsx script/build-settings-docs.ts` after any registry metadata change; verify generated files contain every registry key and no obsolete key.
