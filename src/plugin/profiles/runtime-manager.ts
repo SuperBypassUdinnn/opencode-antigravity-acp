@@ -10,6 +10,7 @@
  * use and the agy child is only spawned on the first turn of a profile.
  */
 
+import { join } from "node:path"
 import type { AcpTransportConfig } from "../acp/transport"
 import { AcpTransport } from "../acp/transport"
 import { AcpRuntime } from "../acp/runtime"
@@ -21,7 +22,7 @@ import { createOpencodeSessionStore, type OpencodeStorage } from "../acp/host/op
 import { createVerifiedWindowStore } from "../acp/verified-window"
 import type { AcpRequestKind, FormGateway, McpCatalog, PermissionGateway, SessionIdentity } from "../acp/ports"
 import { sessionKeyId } from "../acp/ports"
-import { createAuxiliaryToolGuard, type AuxiliaryToolGuard } from "../acp/aux-guard"
+import { createAuxiliaryToolGuard } from "../acp/aux-guard"
 import { createSessionProfileStore, type SessionProfileStore } from "./store"
 import { buildProfileEnvironment } from "./dotfiles"
 import type { ProfileInfo } from "./service"
@@ -57,9 +58,6 @@ export interface ProfileRuntimeManagerOptions {
   // The validated acp_auto_compact_override text (e.g. "85%"). Applied only
   // through the profile stack spawn environment, never process-wide.
   autoCompactOverride?: string
-  // Auxiliary tool guard (S7) enforced for every auxiliary turn on this
-  // profile's stacks before the prompt is delivered.
-  auxiliaryTools?: AuxiliaryToolGuard
 }
 
 /**
@@ -89,10 +87,6 @@ export class ProfileRuntimeManager {
   // The compaction env value last used to create each profile's stack, so a
   // change to the effective override disposes and recreates the stack.
   private readonly stackEnv = new Map<string, string | undefined>()
-  // Auxiliary tool guard (S7) enforced for every auxiliary turn on this
-  // profile's stacks before the prompt is delivered.
-  private readonly auxiliaryTools: AuxiliaryToolGuard | undefined
-
   constructor(opts: ProfileRuntimeManagerOptions) {
     this.sessionBindings = opts.sessionBindings
     this.storage = opts.storage
@@ -265,6 +259,11 @@ export class ProfileRuntimeManager {
     const runtimePermission: PermissionGateway = this.permission ?? {
       request: async () => "cancel" as const,
     }
+    // The dedicated auxiliary connection (S7) runs with the profile's spawn
+    // env (shared HOME credentials) but its own plugin-managed gemini dir,
+    // seeded with deny-all settings by the per-stack guard below.
+    const auxGeminiDir = join(profile.home, "antigravity-acp-aux-gemini")
+    const auxiliaryTools = createAuxiliaryToolGuard({ onDiagnostic: this.onDiagnostic, auxGeminiDir })
     const runtime = new AcpRuntime({
       config,
       cwd: this.cwd,
@@ -277,7 +276,8 @@ export class ProfileRuntimeManager {
       forms: this.forms,
       onDiagnostic: this.onDiagnostic,
       verifiedWindowStore,
-      auxiliaryTools: this.auxiliaryTools,
+      auxiliaryTools,
+      auxGeminiDir,
       // Bench this profile when the runtime surfaces a benching notice. The
       // health store persists it so the bench survives restarts and disposal.
       onNotice: (notice: AcpNotice): void => {

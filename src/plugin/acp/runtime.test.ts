@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
 import type {
   AcpElicitationRequest,
   AcpElicitationResult,
@@ -18,9 +21,10 @@ import type { AcpUpdate } from "./types"
 import type { GeminiContent } from "./session-map"
 import type { AcpNotice } from "./dialect"
 import { AcpConnection, type SpawnAcpProcess } from "./connection"
-import { createFakeAgy } from "./testing/fake-agy"
+import { createFakeAgy, type FakeAgy } from "./testing/fake-agy"
 import { AcpRuntime } from "./runtime"
 import { mcpSignature } from "./mcp-mirror"
+import { createAuxiliaryToolGuard, AUX_PERMISSIONS_DENY } from "./aux-guard"
 import type { ProfileInfo } from "../profiles/service"
 
 const key: AcpSessionKey = { kind: "primary", openCodeSessionID: "ses_1" }
@@ -61,6 +65,7 @@ function engineConfig(): {
   geminiDir: string
   disableTelemetry: boolean
   maxConcurrentChildren: number
+  spawnEnv: NodeJS.ProcessEnv
 } {
   return {
     agyPath: "agy",
@@ -73,7 +78,26 @@ function engineConfig(): {
     geminiDir: "",
     disableTelemetry: false,
     maxConcurrentChildren: 4,
+    spawnEnv: { HOME: "/state/profiles/alpha/home", PATH: "/usr/bin" },
   }
+}
+
+/** Records every agy child spawn and returns a distinct fake per call, so tests
+ *  can assert which connection (primary vs auxiliary) spawned which child. */
+function spawnRecorder(): {
+  spawned: Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }>
+  fakes: FakeAgy[]
+  spawnProcess: SpawnAcpProcess
+} {
+  const spawned: Array<{ command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = []
+  const fakes: FakeAgy[] = []
+  const spawnProcess: SpawnAcpProcess = (opts) => {
+    spawned.push({ command: opts.command, args: [...opts.args], cwd: opts.cwd, env: { ...opts.env } })
+    const fake = createFakeAgy("pong", { sessionCount: 8, distinctSessionIds: true })
+    fakes.push(fake)
+    return fake
+  }
+  return { spawned, fakes, spawnProcess }
 }
 
 function spawnSpy(scenario: Parameters<typeof createFakeAgy>[0], opts: Parameters<typeof createFakeAgy>[1] = {}) {
@@ -103,6 +127,7 @@ function buildRuntime(
     onNotice?: (notice: AcpNotice) => void
     verifiedWindowStore: { read(modelId: string): Promise<{ used: number; size: number } | undefined>; write(modelId: string, window: { used: number; size: number }): Promise<void> }
     auxiliaryTools?: { prepare(input: { conn: unknown; sessionId: string; profile: unknown }): Promise<void> } | undefined
+    auxGeminiDir?: string
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
@@ -121,6 +146,7 @@ function buildRuntime(
     onNotice: overrides.onNotice,
     verifiedWindowStore: overrides.verifiedWindowStore,
     auxiliaryTools: overrides.auxiliaryTools,
+    auxGeminiDir: overrides.auxGeminiDir,
   })
 }
 
@@ -1232,6 +1258,42 @@ describe("AcpRuntime auxiliary session isolation", () => {
       await runtime.dispose()
     }
   })
+
+  it("routes auxiliary turns through a dedicated child with its own --gemini-dir", async () => {
+    const auxGeminiDir = mkdtempSync(join(tmpdir(), "agy-acp-aux-"))
+    const { spawned, fakes, spawnProcess } = spawnRecorder()
+    const runtime = buildRuntime(createFakeAgy("pong"), { spawnProcess, auxGeminiDir })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const profile: ProfileInfo = {
+      id: "alpha",
+      home: "/state/profiles/alpha/home",
+      builtin: false,
+      ownership: "plugin",
+      currentDefault: false,
+    }
+    try {
+      const primary = await (
+        await runtime.startTurn({ key, modelId: modelA, contents, profile }, sink)
+      ).done
+      const aux = await (
+        await runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents, profile }, sink)
+      ).done
+      // Primary and auxiliary turns run on different agy children.
+      expect(spawned).toHaveLength(2)
+      expect(fakes[0]).not.toBe(fakes[1])
+      const auxSpawn = spawned.find((s) => s.args.includes("--gemini-dir"))
+      expect(auxSpawn).toBeDefined()
+      expect(auxSpawn!.args).toContain(auxGeminiDir)
+      expect(auxSpawn!.env.HOME).toBe(profile.home)
+      const primarySpawn = spawned.find((s) => !s.args.includes("--gemini-dir"))
+      expect(primarySpawn).toBeDefined()
+      expect(primarySpawn!.env.HOME).toBe(profile.home)
+      expect(primarySpawn).not.toBe(auxSpawn)
+    } finally {
+      await runtime.dispose()
+      rmSync(auxGeminiDir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe("AcpRuntime auxiliary tool guard", () => {
@@ -1304,6 +1366,128 @@ describe("AcpRuntime auxiliary tool guard", () => {
       expect(typeof input.sessionId).toBe("string")
       expect(input.sessionId.length).toBeGreaterThan(0)
       expect(input.profile).toBe(profile)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("writes the deny-all settings to the aux gemini dir before the aux prompt and re-verifies after tampering", async () => {
+    const auxGeminiDir = mkdtempSync(join(tmpdir(), "agy-acp-aux-"))
+    const settingsPath = join(auxGeminiDir, "antigravity-cli", "settings.json")
+    const guard = createAuxiliaryToolGuard({ onDiagnostic: () => undefined, auxGeminiDir })
+    const spawns: Array<{ args: string[] }> = []
+    const holds: FakeAgy[] = []
+    const spawnProcess: SpawnAcpProcess = (opts) => {
+      spawns.push({ args: [...opts.args] })
+      const hold = createFakeAgy("pong", { holdPrompt: true, sessionCount: 2, distinctSessionIds: true })
+      holds.push(hold)
+      return hold
+    }
+    const runtime = buildRuntime(createFakeAgy("pong"), {
+      spawnProcess,
+      store: memoryStore(),
+      auxiliaryTools: guard,
+      auxGeminiDir,
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const profile: ProfileInfo = {
+      id: "alpha",
+      home: "/state/profiles/alpha/home",
+      builtin: false,
+      ownership: "plugin",
+      currentDefault: false,
+    }
+    try {
+      // holdPrompt: the prompt is dispatched but not replied, so this is the
+      // window after prepare ran and before/while the prompt is in flight.
+      const handle = await runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents, profile }, sink)
+      const hold = holds[0]!
+      // The aux connection was spawned with --gemini-dir pointing at the aux dir
+      // that the guard seeds.
+      const auxSpawn = spawns[spawns.length - 1]!
+      expect(auxSpawn.args).toContain("--gemini-dir")
+      expect(auxSpawn.args).toContain(auxGeminiDir)
+      // prepare runs before conn.prompt: the deny-all settings file is seeded.
+      expect(existsSync(settingsPath)).toBe(true)
+      expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+        permissions: { deny: [...AUX_PERMISSIONS_DENY] },
+      })
+      // Tampering between prompts is re-corrected on the next aux turn.
+      writeFileSync(settingsPath, JSON.stringify({ permissions: { allow: ["command(*)"] } }))
+      hold.releasePrompt()
+      await handle.done
+      await (await runtime.startTurn({ key: auxKey("compaction"), modelId: modelA, contents, profile }, sink)).done
+      expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+        permissions: { deny: [...AUX_PERMISSIONS_DENY] },
+      })
+    } finally {
+      await runtime.dispose()
+      rmSync(auxGeminiDir, { recursive: true, force: true })
+    }
+  })
+
+  it("answers session/request_permission cancelled on the auxiliary connection, never approving on aux", async () => {
+    const auxGeminiDir = mkdtempSync(join(tmpdir(), "agy-acp-aux-"))
+    const primaryFake = createFakeAgy("pong", { sessionCount: 2, distinctSessionIds: true })
+    const auxFake = createFakeAgy("tool-allow", {
+      sessionCount: 2,
+      distinctSessionIds: true,
+      permissionSessionId: "fake-session-1",
+    })
+    let spawnIndex = 0
+    const spawnProcess: SpawnAcpProcess = () => {
+      const fake = spawnIndex === 0 ? primaryFake : auxFake
+      spawnIndex++
+      return fake
+    }
+    const guard = { prepare: async (): Promise<void> => undefined }
+    const runtime = buildRuntime(createFakeAgy("pong"), {
+      spawnProcess,
+      store: memoryStore(),
+      auxiliaryTools: guard,
+      auxGeminiDir,
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const profile: ProfileInfo = {
+      id: "alpha",
+      home: "/state/profiles/alpha/home",
+      builtin: false,
+      ownership: "plugin",
+      currentDefault: false,
+    }
+    try {
+      await (await runtime.startTurn({ key, modelId: modelA, contents, profile }, sink)).done
+      const auxHandle = await runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents, profile }, sink)
+      await auxHandle.done
+      // agy asked for permission on the auxiliary connection; the plugin answered
+      // cancelled and never approved a tool on aux.
+      expect(auxFake.permissionResults).toEqual([{ outcome: { outcome: "cancelled" } }])
+    } finally {
+      await runtime.dispose()
+      rmSync(auxGeminiDir, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects an auxiliary turn without a profile with a clear error, primary unaffected", async () => {
+    const { fake } = spawnSpy("pong", { sessionCount: 4, distinctSessionIds: true })
+    const prepare = vi.fn().mockResolvedValue(undefined)
+    const runtime = buildRuntime(fake, { auxiliaryTools: { prepare } })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    const profile: ProfileInfo = {
+      id: "alpha",
+      home: "/state/profiles/alpha/home",
+      builtin: false,
+      ownership: "plugin",
+      currentDefault: false,
+    }
+    try {
+      await expect(
+        runtime.startTurn({ key: auxKey("title"), modelId: modelA, contents }, sink),
+      ).rejects.toThrow("auxiliary turn requires a profile")
+      expect(prepare).not.toHaveBeenCalled()
+      // Primary turns do not require a profile and are unaffected.
+      const primary = await (await runtime.startTurn({ key, modelId: modelA, contents }, sink)).done
+      expect(typeof primary.sessionId).toBe("string")
     } finally {
       await runtime.dispose()
     }

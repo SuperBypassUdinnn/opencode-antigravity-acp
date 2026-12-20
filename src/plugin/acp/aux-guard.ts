@@ -19,11 +19,15 @@
  * every aux prompt and re-written if the dir is recreated.
  *
  * No prompt contents are passed to or logged by the guard; only the agy
- * connection, session id and profile are supplied.
+ * connection, session id and profile are supplied. All file system access is
+ * asynchronous (`fs/promises`) so no synchronous fs work runs on the shared
+ * connection's event loop. Directory derivation, path precomputation, directory
+ * creation, settings read, and conditional write are split into small
+ * single-responsibility steps.
  */
 
 import { join } from "node:path"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import type { AcpConnection } from "./connection"
 import type { ProfileInfo } from "../profiles/service"
 import { createLogger } from "../logger"
@@ -38,6 +42,7 @@ export const AUX_PERMISSIONS_DENY: readonly string[] = [
 ]
 
 const AUX_SETTINGS_FILENAME = "settings.json"
+const AUX_GEMINI_DIR_NAME = "antigravity-acp-aux-gemini"
 
 export interface AuxiliaryToolGuard {
   prepare(input: {
@@ -68,29 +73,53 @@ export function createAuxiliaryToolGuard(options: CreateAuxiliaryToolGuardOption
     2,
   ) + "\n"
 
+  // Derive the plugin-managed auxiliary gemini dir for a profile. Shared by
+  // the guard and the runtime so both the settings file and the aux child's
+  // `--gemini-dir` point at the same directory (S7).
+  const auxGeminiDir = (profile: ProfileInfo): string =>
+    options.auxGeminiDir ?? join(profile.home, AUX_GEMINI_DIR_NAME)
+
+  // Precompute paths under a gemini dir (no fs access).
+  const settingsPath = (geminiDir: string): string => join(geminiDir, "antigravity-cli", AUX_SETTINGS_FILENAME)
+  const settingsDir = (geminiDir: string): string => join(geminiDir, "antigravity-cli")
+
+  // Single-responsibility steps used by `prepare` (N-3).
+  async function ensureDirectory(geminiDir: string): Promise<void> {
+    await mkdir(settingsDir(geminiDir), { recursive: true })
+  }
+
+  async function readSettings(path: string): Promise<string | undefined> {
+    try {
+      return await readFile(path, "utf8")
+    } catch {
+      // No settings file yet: create it below.
+      return undefined
+    }
+  }
+
+  async function writeSettings(path: string): Promise<void> {
+    await writeFile(path, desiredSettings, { mode: 0o600 })
+  }
+
   return {
-    async prepare({ conn, sessionId, profile }): Promise<void> {
-      // The aux connection's plugin-managed gemini dir: dedicated to this
-      // profile stack's auxiliary sessions, distinct from the primary session's
-      // dir, while sharing the profile's HOME credentials.
-      const geminiDir = options.auxGeminiDir ?? join(profile.home, "antigravity-acp-aux-gemini")
-      const settingsDir = join(geminiDir, "antigravity-cli")
-      const settingsPath = join(settingsDir, AUX_SETTINGS_FILENAME)
+    async prepare(input): Promise<void> {
+      const { sessionId, profile } = input
+      // `input.conn` is the dedicated auxiliary connection the turn runs on;
+      // the guard enforces through the settings file on that connection's gemini
+      // dir, not through prompt contents.
+      void input.conn
+      const geminiDir = auxGeminiDir(profile)
+      const path = settingsPath(geminiDir)
 
-      mkdirSync(settingsDir, { recursive: true })
+      await ensureDirectory(geminiDir)
 
-      let current: string | undefined
-      try {
-        current = readFileSync(settingsPath, "utf8")
-      } catch {
-        // No settings file yet: create it below.
-      }
+      const current = await readSettings(path)
 
       // Idempotent: only write when the dir was just recreated or the settings
       // differ from the deny-all shape. This re-verifies the settings on every
-      // aux prompt and repairs them if the gemini dir is recreated.
+      // aux prompt and repairs them if the gemini dir is recreated or tampered.
       if (current !== desiredSettings) {
-        writeFileSync(settingsPath, desiredSettings, { mode: 0o600 })
+        await writeSettings(path)
       }
 
       log.debug("ACP auxiliary guard: deny-all settings ensured", {

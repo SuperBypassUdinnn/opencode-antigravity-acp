@@ -127,6 +127,11 @@ export interface AcpRuntimeOptions {
   // prompt is delivered. Uses the S7 deny-all mechanism so aux sessions execute
   // no workspace tools.
   auxiliaryTools?: AuxiliaryToolGuard
+  // The plugin-managed auxiliary gemini dir this stack's dedicated auxiliary
+  // agy child is spawned with (`--gemini-dir`). The guard seeds the same
+  // directory with deny-all settings, so aux sessions are tool-free while
+  // sharing the profile's HOME credentials (S7).
+  auxGeminiDir?: string
 }
 
 export interface AcpTurnInput {
@@ -202,7 +207,10 @@ export class AcpRuntime {
   private readonly permissionWaitMs: number
   private readonly registry: ChildRegistry
   private connection: AcpConnection | null = null
+  private auxiliaryConnection: AcpConnection | null = null
+  private auxGeminiDir: string | undefined
   private slot: Slot | null = null
+  private auxiliarySlot: Slot | null = null
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
   private activityCount = 0
@@ -211,6 +219,7 @@ export class AcpRuntime {
   // arriving mid-turn can consult it (elicitation and permission requests).
   private readonly headlessByAgySession = new Map<string, boolean>()
   private spawnPromise: Promise<AcpConnection> | null = null
+  private auxiliarySpawnPromise: Promise<AcpConnection> | null = null
   private permissionTimer: ReturnType<typeof setTimeout> | null = null
   // The MCP list resolved once per agy session (per connection). Reset when
   // the child respawns so the new session re-resolves from the current catalog.
@@ -266,6 +275,7 @@ export class AcpRuntime {
     this.onNotice = opts.onNotice
     this.verifiedWindowStore = opts.verifiedWindowStore
     this.auxiliaryTools = opts.auxiliaryTools
+    this.auxGeminiDir = opts.auxGeminiDir
   }
 
   /**
@@ -296,6 +306,27 @@ export class AcpRuntime {
     }
     this.spawnPromise = this.spawnConnection()
     return this.spawnPromise
+  }
+
+  /**
+   * Lazily spawn (or reuse) the dedicated auxiliary agy connection for this
+   * profile stack. The auxiliary child runs with the profile's spawn env
+   * (same HOME, same blocked-var stripping) but its own plugin-managed
+   * `--gemini-dir`, seeded with deny-all settings by the guard, so auxiliary
+   * turns are tool-free and isolated from primary sessions (S7).
+   */
+  ensureAuxiliaryConnection(): Promise<AcpConnection> {
+    if (this.disposed) {
+      return Promise.reject(new Error("runtime disposed"))
+    }
+    if (this.auxiliaryConnection !== null && this.auxiliaryConnection.isAlive()) {
+      return Promise.resolve(this.auxiliaryConnection)
+    }
+    if (this.auxiliarySpawnPromise !== null) {
+      return this.auxiliarySpawnPromise
+    }
+    this.auxiliarySpawnPromise = this.spawnAuxiliaryConnection()
+    return this.auxiliarySpawnPromise
   }
 
   isAlive(): boolean {
@@ -633,7 +664,9 @@ export class AcpRuntime {
     mcpServers: AcpMcpServer[]
     promptPromise: Promise<AcpTurnResult>
   }> {
-    const conn = await this.ensureConnection()
+    const conn = isPrimaryKey(input.key)
+      ? await this.ensureConnection()
+      : await this.ensureAuxiliaryConnection()
     const wasRespawned = this.connectionJustRespawned
     this.connectionJustRespawned = false
 
@@ -856,10 +889,13 @@ export class AcpRuntime {
     // delivered: the guard verifies/ensures the deny-all settings on the
     // auxiliary connection path. A guard failure rejects only this aux turn;
     // primary turns are unaffected and no prompt contents enter the guard.
-    // The transport always supplies the profile for auxiliary turns; a missing
-    // profile fails the guard closed.
+    // A missing profile fails the guard closed with an explicit error rather
+    // than an ungraceful TypeError inside the guard.
     if (!isPrimaryKey(input.key) && this.auxiliaryTools !== undefined) {
-      await this.auxiliaryTools.prepare({ conn, sessionId, profile: input.profile! })
+      if (input.profile === undefined) {
+        throw new Error("auxiliary turn requires a profile")
+      }
+      await this.auxiliaryTools.prepare({ conn, sessionId, profile: input.profile })
     }
 
     this.beginActivity()
@@ -1145,6 +1181,7 @@ export class AcpRuntime {
     this.clearIdleTimer()
     this.clearPermissionTimer()
     this.spawnPromise = null
+    this.auxiliarySpawnPromise = null
     if (this.forms) {
       for (const openCodeSessionID of this.sessionOpenCodeIDs.values()) {
         await this.forms.cancelAll(openCodeSessionID).catch((error) => {
@@ -1167,9 +1204,21 @@ export class AcpRuntime {
       }
       this.connection = null
     }
+    if (this.auxiliaryConnection !== null) {
+      try {
+        await this.auxiliaryConnection.close()
+        this.onDiagnostic("debug", "ACP auxiliary child closed")
+      } catch (error) {
+        this.onDiagnostic("warn", "ACP auxiliary child close failed", {
+          error: String(error),
+        })
+      }
+      this.auxiliaryConnection = null
+    }
     this.releaseSlot()
-    // The connection (and every agy session it held) is disposed, so drop all
-    // per-session config tracking.
+    this.releaseAuxiliarySlot()
+    // The connections (and every agy session they held) are disposed, so drop
+    // all per-session config tracking.
     this.appliedConfig.clear()
   }
 
@@ -1312,6 +1361,92 @@ export class AcpRuntime {
       this.releaseSlot()
       throw err
     }
+  }
+
+  /**
+   * Lazily spawn (or reuse) the dedicated auxiliary agy connection for this
+   * profile stack. Mirrors `spawnConnection` but uses this stack's
+   * `auxGeminiDir` as `--gemini-dir` and answers every server-side permission
+   * or elicitation request cancelled, because auxiliary sessions must never
+   * execute tools or be approved on the wire (S7 defense-in-depth).
+   */
+  private async spawnAuxiliaryConnection(): Promise<AcpConnection> {
+    const slot = await this.registry.acquire()
+    if (this.disposed) {
+      slot.release()
+      throw new Error("runtime disposed")
+    }
+    this.auxiliarySlot = slot
+    try {
+      const opts: AcpConnectionOptions = {
+        command: this.config.agyPath,
+        minVersion: this.config.minVersion,
+        cwd: this.cwd,
+        sandbox: this.config.sandbox,
+        autoApprove: this.config.autoApprove,
+        geminiDir: this.auxGeminiDir,
+        disableTelemetry: this.config.disableTelemetry,
+        // The profile-specific spawn env (HOME set to the profile home,
+        // credential variables stripped) is used as-is; real HOME is never
+        // merged back in.
+        env: this.config.spawnEnv,
+        onDiagnostic: this.onDiagnostic,
+        spawnProcess: this.spawnProcess,
+        onServerRequest: (req) => void this.handleAuxiliaryServerRequest(req),
+      }
+      const connection = await AcpConnection.spawn(opts)
+      this.auxiliarySpawnPromise = null
+      if (this.disposed) {
+        void connection.close()
+        this.releaseAuxiliarySlot()
+        this.auxiliaryConnection = null
+        throw new Error("runtime disposed")
+      }
+      this.auxiliaryConnection = connection
+      this.connectionJustRespawned = true
+      // A fresh connection carries fresh agy sessions, so no config tracking
+      // from the previous connection may survive it.
+      this.appliedConfig.clear()
+      connection.process.exited().then(() => {
+        this.auxiliaryConnection = null
+        this.releaseAuxiliarySlot()
+        // The child died and every agy session of this connection died with it;
+        // drop all per-session config tracking.
+        this.appliedConfig.clear()
+      })
+      return connection
+    } catch (err) {
+      this.auxiliarySpawnPromise = null
+      this.releaseAuxiliarySlot()
+      throw err
+    }
+  }
+
+  /** Release the auxiliary connection's registry slot, exactly once, idempotently. */
+  private releaseAuxiliarySlot(): void {
+    if (this.auxiliarySlot !== null) {
+      this.auxiliarySlot.release()
+      this.auxiliarySlot = null
+    }
+  }
+
+  /**
+   * Answer a server-to-client request arriving on the auxiliary connection.
+   * Deny-all means agy should not ask and the plugin must never approve on aux:
+   * permission requests are answered cancelled and elicitation is unavailable.
+   */
+  private async handleAuxiliaryServerRequest(req: AcpServerRequest): Promise<void> {
+    const conn = this.auxiliaryConnection
+    if (!conn) return
+    if (req.method === "session/request_permission") {
+      conn.respondPermissionCancelled(req.id)
+      return
+    }
+    if (req.method === "elicitation/create") {
+      conn.failServerRequest(req.id, "elicitation is not available on auxiliary sessions")
+      return
+    }
+    conn.failServerRequest(req.id, "method not found")
   }
 
   /**

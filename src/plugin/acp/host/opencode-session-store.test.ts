@@ -41,6 +41,33 @@ describe("opencode session store", () => {
     expect(await store.load("primary:ses_missing")).toBeUndefined()
   })
 
+  it("migrates a legacy unkeyed record to the keyed store on load", async () => {
+    const legacySessionID = "ses_legacy"
+    const legacyRecord = {
+      v: 1,
+      agySessionID: "agy-legacy",
+      modelID: "gemini-2.5",
+      fingerprints: [],
+      mcpServers: [],
+      mcpSignature: "",
+      updatedAt: "2026-12-16T00:00:00.000Z",
+      // Pre-Task-11 records were stored under the unkeyed path and had no keyID.
+    }
+    storage.set(`acp/session/default/${legacySessionID}`, legacyRecord)
+
+    const migrated = await store.load(`primary:${legacySessionID}`)
+
+    expect(migrated).toEqual({
+      ...legacyRecord,
+      keyID: `primary:${legacySessionID}`,
+      openCodeSessionID: legacySessionID,
+    })
+    // Re-saved under the keyed path ...
+    expect(storage.get(`acp/session/default/primary:${legacySessionID}`)).toEqual(migrated)
+    // ... and the legacy path is removed so the record is not stranded.
+    expect(storage.has(`acp/session/default/${legacySessionID}`)).toBe(false)
+  })
+
   it("removes a record by keyID", async () => {
     await store.save(record)
     await store.remove("primary:ses_abc")
