@@ -90,6 +90,7 @@ export class SseSynthesizer {
   private text = ""
   private thinking = ""
   private usage: AccumulatedUsage = { ...EMPTY_USAGE }
+  private peakOccupancy = { used: 0, size: 0 }
   private lastTitle: string | undefined
   private lastStatus: string | undefined
   private toolNarration: AcpToolNarrationMode = "summary"
@@ -129,6 +130,7 @@ export class SseSynthesizer {
     this.text = ""
     this.thinking = ""
     this.usage = { ...EMPTY_USAGE }
+    this.peakOccupancy = { used: 0, size: 0 }
     this.lastTitle = undefined
     this.lastStatus = undefined
     this.seenCallKeys.clear()
@@ -226,18 +228,13 @@ export class SseSynthesizer {
         return
       }
       case "usage_update": {
-        const keys = [
-          "inputTokens",
-          "outputTokens",
-          "thoughtTokens",
-          "cachedReadTokens",
-          "cachedWriteTokens",
-          "totalTokens",
-        ] as const
-        for (const key of keys) {
-          const v = asNumber(u.update[key])
-          if (v !== undefined) this.usage[key] += v
-        }
+        // usage_update carries context occupancy (`used`, `size`) against the
+        // model window, not token counters (spec 7.1.1). Record the peak
+        // occupancy for alignment; token counters come from the turn result.
+        const used = asNumber(u.update["used"])
+        const size = asNumber(u.update["size"])
+        if (used !== undefined) this.peakOccupancy.used = Math.max(this.peakOccupancy.used, used)
+        if (size !== undefined) this.peakOccupancy.size = Math.max(this.peakOccupancy.size, size)
         return
       }
       default:
@@ -367,6 +364,11 @@ export class SseSynthesizer {
 
   chunks(): string[] {
     return this.frames
+  }
+
+  /** Peak context occupancy (`used`, `size`) observed during the turn. */
+  occupancy(): { used: number; size: number } {
+    return { ...this.peakOccupancy }
   }
 
   stream(): ReadableStream<Uint8Array> {

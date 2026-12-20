@@ -13,9 +13,10 @@ import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"
 import { groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
 import { type AgentPresence, probeAgentPresence, resetAgentPresenceCache } from "./plugin/acp/agent-presence"
 import { acpModelLimits } from "./plugin/acp/model-limits"
-import { OPENCODE_V2_MODEL_DEFINITIONS } from "./plugin/config/models-v2"
 import { loadConfig } from "./plugin/config/index.ts"
 import { XHIGH_TIER_BUDGET } from "./plugin/config/models.ts"
+import { deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "./plugin/compaction/alignment.ts"
+import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "./plugin/acp/model-windows.ts"
 
 const state = vi.hoisted(() => ({
   storage: new Map<string, unknown>(),
@@ -41,6 +42,7 @@ const acpConfigMock = {
   acp_sandbox: false,
   acp_auto_approve: false,
   acp_gemini_dir: "",
+  acp_auto_compact_override: "85%",
   acp_tool_narration: "summary",
   acp_thought_level: undefined,
 }
@@ -273,12 +275,19 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     }
   })
 
-  it("applies ACP model limits from native definitions", async () => {
+  it("applies ACP model limits from the compaction plan", async () => {
     const adapter = await host()
     for (const modelInfo of groupAcpModelFamilies(ACP_STATIC_CATALOG)) {
       const model = adapter.models.get(modelInfo.modelId)
       expect(model).toBeDefined()
-      expect(model?.limit).toEqual(acpModelLimits(modelInfo.modelId, OPENCODE_V2_MODEL_DEFINITIONS))
+      const baseWindow = acpBaseModelWindow(modelInfo.modelId) ?? ACP_FALLBACK_WINDOW
+      const plan = deriveCompactionPlan({
+        modelWindow: baseWindow.context,
+        overrideText: acpConfigMock.acp_auto_compact_override ?? "",
+        overrideValid: true,
+        agyDefaultTokens: AGY_DEFAULT_COMPACTION_TOKENS,
+      })
+      expect(model?.limit).toEqual(acpModelLimits(modelInfo.modelId, plan))
     }
   })
 

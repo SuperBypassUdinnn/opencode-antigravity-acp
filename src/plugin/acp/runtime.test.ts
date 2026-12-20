@@ -167,6 +167,20 @@ describe("AcpRuntime", () => {
     }
   })
 
+  it("rejects a soft compaction error returned as assistant text and does not synthesize it", async () => {
+    const { fake } = spawnSpy("soft-compaction-error")
+    const runtime = buildRuntime(fake)
+    const updatesSink: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updatesSink.push(update) } }
+    try {
+      await expect((await runtime.startTurn({ key, modelId, contents }, sink)).done).rejects.toThrow(/soft failure/)
+      // No model text delta carrying the soft-error string reached the client.
+      expect(updatesSink.filter((u) => String(u.update["sessionUpdate"]) === "agent_message_chunk")).toHaveLength(0)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   it("forgetSession removes the session mapping so the next turn starts fresh", async () => {
     const { fake, methodCount } = spawnSpy("pong", { sessionCount: 2 })
     const runtime = buildRuntime(fake)

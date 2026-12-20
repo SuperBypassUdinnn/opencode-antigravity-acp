@@ -139,8 +139,9 @@ function profileEnv(profile: ProfileInfo): NodeJS.ProcessEnv {
     blockedVariables: S1_BLOCKED_ENV_VARIABLES,
     isDefaultHome: profile.builtin,
   })
-  // AGY_CLI_DISABLE_AUTO_UPDATE is applied by AcpConnection at spawn; auth
-  // commands inherit only the credential-stripped profile environment.
+  // AGY_CLI_DISABLE_AUTO_UPDATE is applied by AcpConnection at spawn for ACP
+  // connections; auth commands set it here as well so `agy login` never
+  // auto-updates under the profile environment.
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
   return env
 }

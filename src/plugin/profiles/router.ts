@@ -24,6 +24,13 @@ function requestHeaders(input: string | URL | Request, init?: RequestInit): Head
 
 const DEFAULT_PROFILE_ID = "default"
 
+/** Extracts the ACP model id from a `models/<id>:streamGenerateContent|generateContent` URL. */
+function modelIdFromUrl(input: string | URL | Request): string | undefined {
+  const url = input instanceof URL ? input : input instanceof Request ? new URL(input.url) : new URL(String(input))
+  const m = url.pathname.match(/\/models\/([^/:]+):(?:streamGenerateContent|generateContent)$/)
+  return m ? m[1] : undefined
+}
+
 export interface ProfileRequestRouterOptions {
   manager: ProfileRuntimeManager
   profileService: ProfileService
@@ -64,7 +71,8 @@ export class ProfileRequestRouter {
     const sessionID = requestHeaders(input, init).get("x-opencode-session-id") ?? undefined
     const profile = await this.resolveProfile(sessionID)
     await this.throwIfBenched(profile)
-    const stack = this.manager.getStack(profile)
+    const modelId = modelIdFromUrl(input)
+    const stack = modelId !== undefined ? await this.manager.getStackForModel(profile, modelId) : this.manager.getStack(profile)
     return stack.transport.fetch(input, init)
   }
 

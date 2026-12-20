@@ -6,7 +6,7 @@ export type FakeAgyScenario =
   | "catalog" | "pong" | "tool-allow" | "tool-deny" | "fork"
   | "load-replay" | "tos-notice" | "tos-notice-mid-stream"
   | "verification-notice" | "license-notice" | "quota-notice" | "auth-failure"
-  | "security-warning" | "crash-mid-turn" | "elicit-accept"
+  | "security-warning" | "crash-mid-turn" | "elicit-accept" | "soft-compaction-error"
 
 /** The in-process agy test double returned by `createFakeAgy`, including the
  *  test-only helpers that real agy processes do not expose. */
@@ -353,6 +353,18 @@ export function createFakeAgy(
         if (scenario === "pong") {
           notify(sessionId, "agent_message_chunk", {
             content: { type: "text", text: "PONG" },
+          })
+          endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
+          break
+        }
+        if (scenario === "soft-compaction-error") {
+          // Agy returns the compaction soft error as assistant text; the plugin
+          // must reject the turn and must not synthesize the error as model text.
+          notify(sessionId, "agent_message_chunk", {
+            content: {
+              type: "text",
+              text: "maxMessageTokens must be positive, got 0",
+            },
           })
           endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
           break

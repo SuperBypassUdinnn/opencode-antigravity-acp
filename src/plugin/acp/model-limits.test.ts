@@ -1,39 +1,39 @@
 import { describe, expect, it } from "vitest"
-import { OPENCODE_V2_MODEL_DEFINITIONS } from "../config/models-v2"
-import { acpModelLimits, acpNativeModelKey } from "./model-limits"
+import { acpModelLimits, type AcpModelLimits } from "./model-limits"
 
-describe("acpNativeModelKey", () => {
-  it("maps tier-suffixed ACP IDs to their native definition key", () => {
-    expect(acpNativeModelKey("gemini-4-hydrogen-high")).toBe("antigravity-gemini-4-hydrogen")
-    expect(acpNativeModelKey("claude-opus-5-5-medium")).toBe("antigravity-claude-opus-5-5")
-  })
-
-  it("keeps non-tiered IDs under the native prefix", () => {
-    expect(acpNativeModelKey("gemini-pro-orchestrator-neon")).toBe("antigravity-gemini-pro-orchestrator-neon")
-    expect(acpNativeModelKey("gemini-pro-orchestrator")).toBe("antigravity-gemini-pro-orchestrator")
-  })
-})
+const plan = {
+  envValue: "85%",
+  advertisedWindow: 891_289,
+  triggerTokens: 825_753,
+}
 
 describe("acpModelLimits", () => {
-  it("returns the limit of the matching native definition", () => {
-    expect(acpModelLimits("gemini-4-hydrogen-high", OPENCODE_V2_MODEL_DEFINITIONS)).toEqual({
-      context: 1048576,
-      output: 262144,
+  it("advertises the compaction plan's advertisedWindow as the context limit", () => {
+    expect(acpModelLimits("gemini-4-hydrogen-high", plan)).toEqual<AcpModelLimits>({
+      context: 891_289,
+      output: 262_144,
     })
-    expect(acpModelLimits("claude-opus-5-5-medium", OPENCODE_V2_MODEL_DEFINITIONS)).toEqual({
-      context: 200000,
-      output: 64000,
+    expect(acpModelLimits("claude-opus-5-5-medium", plan)).toEqual<AcpModelLimits>({
+      context: 891_289,
+      output: 64_000,
     })
   })
 
-  it("falls back to the native fallback limit for unknown models", () => {
-    expect(acpModelLimits("gemini-pro-orchestrator-neon", OPENCODE_V2_MODEL_DEFINITIONS)).toEqual({
-      context: 200000,
-      output: 64000,
+  it("advertises a different plan window per model", () => {
+    expect(acpModelLimits("gemini-4-neon-high", { ...plan, advertisedWindow: 500_000 }).context).toBe(500_000)
+    expect(acpModelLimits("claude-sonnet-5-5-high", { ...plan, advertisedWindow: 100_000 }).context).toBe(100_000)
+  })
+
+  it("uses the fallback output for a model with no ACP base window", () => {
+    expect(acpModelLimits("does-not-exist", plan)).toEqual<AcpModelLimits>({
+      context: 891_289,
+      output: 64_000,
     })
-    expect(acpModelLimits("does-not-exist", OPENCODE_V2_MODEL_DEFINITIONS)).toEqual({
-      context: 200000,
-      output: 64000,
-    })
+  })
+
+  it("never advertises a context above the advertised window", () => {
+    const limits = acpModelLimits("gemini-4-neon-high", { ...plan, advertisedWindow: 100_000 })
+    expect(limits.context).toBe(100_000)
+    expect(limits.context).toBeLessThanOrEqual(1_048_576)
   })
 })

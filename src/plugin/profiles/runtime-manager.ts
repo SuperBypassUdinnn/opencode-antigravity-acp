@@ -24,6 +24,8 @@ import { buildProfileEnvironment } from "./dotfiles"
 import type { ProfileInfo } from "./service"
 import type { ProfileHealthStore } from "./health"
 import type { AcpNotice } from "../acp/dialect"
+import { deriveCompactionPlan, type CompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "../compaction/alignment"
+import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "../acp/model-windows"
 
 export interface ProfileStack {
   transport: AcpTransport
@@ -49,6 +51,9 @@ export interface ProfileRuntimeManagerOptions {
   buildProfileEnvironment: typeof buildProfileEnvironment
   baseEnv?: NodeJS.ProcessEnv
   blockedVariables?: readonly string[]
+  // The validated acp_auto_compact_override text (e.g. "85%"). Applied only
+  // through the profile stack spawn environment, never process-wide.
+  autoCompactOverride?: string
 }
 
 /**
@@ -72,8 +77,12 @@ export class ProfileRuntimeManager {
   private readonly buildProfileEnvironment: typeof buildProfileEnvironment
   private readonly baseEnv: NodeJS.ProcessEnv
   private readonly blockedVariables: readonly string[]
+  private autoCompactOverride: string
   private readonly healthStore: ProfileHealthStore | undefined
   private disposed = false
+  // The compaction env value last used to create each profile's stack, so a
+  // change to the effective override disposes and recreates the stack.
+  private readonly stackEnv = new Map<string, string | undefined>()
 
   constructor(opts: ProfileRuntimeManagerOptions) {
     this.sessionBindings = opts.sessionBindings
@@ -90,6 +99,7 @@ export class ProfileRuntimeManager {
     this.buildProfileEnvironment = opts.buildProfileEnvironment
     this.baseEnv = opts.baseEnv ?? process.env
     this.blockedVariables = opts.blockedVariables ?? []
+    this.autoCompactOverride = opts.autoCompactOverride ?? ""
     this.healthStore = opts.healthStore
   }
 
@@ -103,6 +113,65 @@ export class ProfileRuntimeManager {
       this.stacks.set(profile.id, stack)
     }
     return stack
+  }
+
+  /**
+   * Returns the stack for the profile that runs the given model. Derives the
+   * model's compaction plan and, when the effective override env differs from
+   * the active stack's env, disposes that stack, clears its stored session
+   * records (so the next turn does a full transcript replay), and creates a
+   * new stack with the new env. The compaction env is applied only through the
+   * profile stack spawn environment, never process-wide.
+   */
+  async getStackForModel(profile: ProfileInfo, modelId: string): Promise<ProfileStack> {
+    if (this.disposed) {
+      throw new Error("ProfileRuntimeManager has been disposed")
+    }
+    const baseWindow = acpBaseModelWindow(modelId) ?? ACP_FALLBACK_WINDOW
+    const plan: CompactionPlan = deriveCompactionPlan({
+      modelWindow: baseWindow.context,
+      overrideText: this.autoCompactOverride,
+      overrideValid: true,
+      agyDefaultTokens: AGY_DEFAULT_COMPACTION_TOKENS,
+    })
+    const envValue = plan.envValue
+    const existing = this.stacks.get(profile.id)
+    if (existing !== undefined && this.stackEnv.get(profile.id) === envValue) {
+      return existing
+    }
+    if (existing !== undefined) {
+      await existing.dispose()
+      this.stacks.delete(profile.id)
+      const oldStore = this.stores.get(profile.id)
+      this.stores.delete(profile.id)
+      await this.clearStoredRecordsForProfile(profile.id, oldStore)
+    }
+    const stack = this.createStack(profile, envValue)
+    this.stacks.set(profile.id, stack)
+    this.stackEnv.set(profile.id, envValue)
+    return stack
+  }
+
+  /**
+   * Updates the effective compaction override. The next `getStackForModel` call
+   * for a profile whose stack was created under a different override disposes
+   * that stack and recreates it with the new env.
+   */
+  setCompactionOverride(overrideText: string): void {
+    this.autoCompactOverride = overrideText
+  }
+
+  /**
+   * Removes every persisted session record and session binding for a profile,
+   * so a stack recreated on a new compaction env replays the full transcript.
+   */
+  private async clearStoredRecordsForProfile(profileID: string, oldStore: ReturnType<typeof createOpencodeSessionStore> | undefined): Promise<void> {
+    const bindings = await this.sessionBindings.bindings()
+    for (const [sessionID, boundProfile] of Object.entries(bindings)) {
+      if (boundProfile !== profileID) continue
+      await this.sessionBindings.remove(sessionID)
+      await oldStore?.remove(sessionID).catch(() => undefined)
+    }
   }
 
   hasLiveRuntime(profileID: string): boolean {
@@ -156,12 +225,18 @@ export class ProfileRuntimeManager {
     await Promise.all(stacks.map((stack) => stack.dispose().catch(() => undefined)))
   }
 
-  private createStack(profile: ProfileInfo): ProfileStack {
+  private createStack(profile: ProfileInfo, compactOverride?: string): ProfileStack {
     const spawnEnv = this.buildProfileEnvironment({
       baseEnv: this.baseEnv,
       profileHome: profile.home,
       blockedVariables: this.blockedVariables,
     })
+    // The compaction override is applied only through this profile's spawn
+    // environment; real HOME is never merged back in and the value never leaks
+    // to the process environment.
+    if (compactOverride !== undefined && compactOverride.length > 0) {
+      spawnEnv.AGY_CLI_AUTO_COMPACT_OVERRIDE = compactOverride
+    }
     const store = createOpencodeSessionStore(this.storage, profile.id)
     this.stores.set(profile.id, store)
     const config: AcpTransportConfig = { ...this.transportConfig, spawnEnv }

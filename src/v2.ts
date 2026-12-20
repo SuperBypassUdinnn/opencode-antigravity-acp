@@ -24,7 +24,6 @@ import { createPromptPolicy } from "./plugin/acp/prompt-policy.ts"
 import { createLogger } from "./plugin/logger.ts"
 import { loadConfigState } from "./plugin/config/index.ts"
 import { writeUserConfig } from "./plugin/config/writer.ts"
-import { OPENCODE_V2_MODEL_DEFINITIONS } from "./plugin/config/models-v2.ts"
 import { resolvePluginPaths } from "./plugin/paths.ts"
 import { ProfileRequestRouter } from "./plugin/profiles/router.ts"
 import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager.ts"
@@ -32,6 +31,8 @@ import { ProfileService } from "./plugin/profiles/service.ts"
 import { createSessionProfileStore } from "./plugin/profiles/store.ts"
 import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./plugin/profiles/dotfiles.ts"
 import { createProfileHealthStore, ProfileHealthService } from "./plugin/profiles/health.ts"
+import { deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "./plugin/compaction/alignment.ts"
+import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "./plugin/acp/model-windows.ts"
 
 const ACP_PROVIDER_ID = "antigravity-acp"
 const ACP_API_KEY = "antigravity-acp-oauth"
@@ -216,6 +217,7 @@ export const AntigravityV2Plugin = Plugin.define({
       buildProfileEnvironment,
       baseEnv: process.env,
       blockedVariables: S1_BLOCKED_ENV_VARIABLES,
+      autoCompactOverride: acpConfig.acp_auto_compact_override,
       healthStore,
     })
     const profileService = new ProfileService({
@@ -269,12 +271,21 @@ export const AntigravityV2Plugin = Plugin.define({
       for (const modelInfo of groupAcpModelFamilies(acpModels)) {
         const id = String(Model.ID.make(modelInfo.modelId))
         const representative = acpRepresentativeWireId(modelInfo)
+        // Derive the compaction plan for this model from the base window and
+        // the validated override; the advertised context is the plan window.
+        const baseWindow = acpBaseModelWindow(representative) ?? ACP_FALLBACK_WINDOW
+        const plan = deriveCompactionPlan({
+          modelWindow: baseWindow.context,
+          overrideText: acpConfig.acp_auto_compact_override,
+          overrideValid: true,
+          agyDefaultTokens: AGY_DEFAULT_COMPACTION_TOKENS,
+        })
         editor.models.update(ACP_PROVIDER_ID, id, (model) => {
           Object.assign(model, structuredClone(Model.Info.default(acpProviderID, Model.ID.make(modelInfo.modelId))), {
             name: modelInfo.name,
             enabled: !acpDisabled,
             package: GOOGLE_PACKAGE,
-            limit: acpModelLimits(representative, OPENCODE_V2_MODEL_DEFINITIONS),
+            limit: acpModelLimits(representative, plan),
             ...(modelInfo.tiers.length > 0
               ? {
                   variants: modelInfo.tiers.map((tier) => ({

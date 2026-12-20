@@ -47,6 +47,7 @@ import type { GeminiContent, TurnPlan } from "./session-map"
 import { classifyNoticeText, type AcpNotice } from "./dialect"
 import { selectPermissionOption } from "./permission-map"
 import { filterReasoningParts } from "./prompt-policy"
+import { detectSoftFailure } from "../compaction/soft-errors"
 import { childRegistry, type ChildRegistry, type Slot } from "./child-registry"
 import type { AcpTransportConfig } from "./transport"
 import type {
@@ -726,6 +727,7 @@ export class AcpRuntime {
             sessionId = info.sessionId
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
             await this.applyTurnConfig(conn, sessionId, input)
+            newDeltaModelId = info.models.currentModelId
           } catch (err) {
             // An identity-level notice (tos, verification, auth) carried by
             // session/load is surfaced to the caller via enrichTurnFailure;
@@ -835,6 +837,14 @@ export class AcpRuntime {
         }
         const noticeText = noticeTextFromUpdate(update)
         if (noticeText !== undefined) {
+          // A soft failure returned as assistant text (e.g. an invalid
+          // compaction threshold) is rejected as an agy/plugin error and is
+          // never synthesized as model text (spec 7.3).
+          const softFailure = detectSoftFailure(noticeText)
+          if (softFailure !== undefined) {
+            failure = new Error(`agy soft failure: ${softFailure.message}`)
+            return
+          }
           const notice = classifyNoticeText(noticeText)
           if (notice.kind !== "none") {
             this.onNotice?.(notice)

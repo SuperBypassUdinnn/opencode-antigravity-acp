@@ -66,12 +66,13 @@ function toolCallFull(update: Record<string, unknown>): AcpUpdate {
   return { sessionId: "s1", update: update as AcpUpdate["update"] }
 }
 
-function usageUpdate(tokens: Record<string, number>): AcpUpdate {
+function usageUpdate(occupancy: { used: number; size: number }): AcpUpdate {
   return {
     sessionId: "s1",
     update: {
       sessionUpdate: "usage_update",
-      ...tokens,
+      used: occupancy.used,
+      size: occupancy.size,
     },
   }
 }
@@ -168,14 +169,40 @@ describe("SseSynthesizer", () => {
     expect(narrations).toHaveLength(2)
   })
 
-  it("usage_update accumulated, not emitted per notification; final frame carries turn-result usage", () => {
+  it("usage_update records context occupancy (used, size) instead of token counters", () => {
     const s = synth()
-    s.onUpdate(usageUpdate({ outputTokens: 3, totalTokens: 13 }))
+    s.onUpdate(usageUpdate({ used: 400_000, size: 1_048_576 }))
+    s.onUpdate(usageUpdate({ used: 800_000, size: 1_048_576 }))
     s.onUpdate(messageChunk("part"))
     s.onTurnDone({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 13, thoughtTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 23 } })
     const usageFrames = s.chunks().filter((c) => c.includes("usageMetadata"))
     expect(usageFrames).toHaveLength(1)
+    // Token counters come from the turn result, not from usage_update.
     expect(usageFrames[0]).toContain("totalTokenCount\":23")
+    expect(s.occupancy()).toEqual({ used: 800_000, size: 1_048_576 })
+  })
+
+  it("usage_update no longer accumulates inputTokens or outputTokens", () => {
+    const s = synth()
+    s.onUpdate({ sessionId: "s1", update: { sessionUpdate: "usage_update", inputTokens: 999, outputTokens: 999 } })
+    s.onTurnDone({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 13, thoughtTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 23 } })
+    const usageFrames = s.chunks().filter((c) => c.includes("usageMetadata"))
+    expect(usageFrames[0]).toContain("totalTokenCount\":23")
+    expect(usageFrames[0]).not.toContain("totalTokenCount\":999")
+  })
+
+  it("occupancy tracks the peak used and size across notifications", () => {
+    const s = synth()
+    s.onUpdate(usageUpdate({ used: 100, size: 1000 }))
+    s.onUpdate(usageUpdate({ used: 50, size: 2000 }))
+    expect(s.occupancy()).toEqual({ used: 100, size: 2000 })
+  })
+
+  it("fail() preserves the occupancy accumulated so far", () => {
+    const s = synth()
+    s.onUpdate(usageUpdate({ used: 700_000, size: 1_048_576 }))
+    s.fail(new Error("boom"))
+    expect(s.occupancy()).toEqual({ used: 700_000, size: 1_048_576 })
   })
 
   it("tos-notice-mid-stream still ends in the final frame (notice ignored, no text invented/dropped)", () => {

@@ -201,14 +201,15 @@ describe("QuotaService", () => {
     const { deps, now } = makeDeps({ now: () => 0 })
     const timers: string[] = []
     const origSetInterval = globalThis.setInterval
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(globalThis as any).setInterval = ((...args: unknown[]) => {
+    const handler = ((...args: unknown[]) => {
       timers.push(String(args[0]))
-      return origSetInterval.apply(globalThis, args as unknown as any) as unknown as ReturnType<typeof setInterval>
-    }) as unknown as typeof setInterval
+      return origSetInterval.apply(globalThis, args as unknown as Parameters<typeof setInterval>) as unknown as ReturnType<typeof setInterval>
+    })
+    vi.spyOn(globalThis, "setInterval").mockImplementation(handler as unknown as typeof setInterval)
     try {
       new QuotaService(deps)
     } finally {
+      vi.restoreAllMocks()
       globalThis.setInterval = origSetInterval
     }
     expect(timers).toHaveLength(0)
