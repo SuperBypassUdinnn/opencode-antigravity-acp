@@ -363,6 +363,10 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 
 **Interfaces:**
 - Consumes: `loadConfigState` (Task 3), `cleanupLegacyAccounts` and `PluginPaths` (Task 4), `SessionProfileStore` and `ProfileService` (Task 6), `ProfileHealthStore` (Task 8), `parseCompactionOverride` (Task 10), and `detectToolPartAPI` (existing ACP host gateway).
+
+**Remote (owner-approved 2026-12-20, spec 7.4):**
+- Doctor reports the server-host agy state explicitly (resolved path, version, login status, profiles) and labels it as the server host's state, so a remote client can distinguish "agy missing on the server" from client-side issues.
+
 - Produces:
   - `interface DoctorIncident { scope: "profile" | "config" | "runtime"; message: string; appealUrl?: string }`
   - `interface DoctorReport { agy: { path: string; version?: string; reachable: boolean; error?: string }; acp: { available: boolean; capabilities: string[]; error?: string }; activeProfile?: { id: string; home: string; ownership: "builtin" | "plugin" | "user" }; benches: Array<{ profileID: string; record: BenchRecord }>; config: { usable: boolean; diagnostics: ConfigDiagnostic[]; ignoredKeys: LoadedConfig["ignoredKeys"]; provenance: LoadedConfig["provenance"] }; migrationBackups: string[]; legacyArtifacts: string[]; legacyAccountsStatus?: LegacyAccountsResult; compaction: { configured: string; effective?: ParsedOverride; bounds: { percentMin: 50; percentMax: 95; tokenFloor: 131072 }; diagnostic?: string }; toolParts: { mode: "native" | "narration"; narration: "summary" | "full" | "off" }; staleSessionMappings: Array<{ sessionID: string; profileID: string }>; renameWarnings: string[]; incidents: DoctorIncident[] }`
@@ -449,6 +453,11 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 **Adopts (owner-approved 2026-12-20, spec 7.1.1):**
 - `tool-display.ts` includes a pure mapping table from agy tool names and kinds to native display names and input fields; it affects display only and never forwards OpenCode tool definitions.
 
+**Remote (owner-approved 2026-12-20, spec 7.4):**
+- `docs/COMPATIBILITY.md` gains a remote/server deployment row: what runs on the server host (provider registration, ACP children, profiles, dashboard RPC) versus the client (TUI panel), the agy-on-server-host requirement, and the S9 evidence or supported-but-unverified status.
+- The E2E harness gains a remote-serve acceptance check: `opencode serve` headless plus a second client via `--server` asserting model visibility and dashboard RPC reachability; report `NOT PERFORMED` with the blocker when the environment cannot run two processes.
+
+
 - Produces:
   - `export type ToolDisplayMode = { kind: "native"; gateway: AcpToolPartGateway } | { kind: "narration"; narration: "summary" | "full" | "off" }`
   - `export function selectToolDisplay(input: { capability: ToolPartCapability | undefined; gateway: AcpToolPartGateway; narration: "summary" | "full" | "off" }): ToolDisplayMode` returning native mode with narration forced off when the capability exists, otherwise narration mode; callers guard against `__proto__`/non-function capability shapes inside the existing detector.
@@ -475,6 +484,7 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 **Adopts (owner-approved 2026-12-20, spec 7.1.1):**
 - Package identity note: the npm name `opencode-antigravity-acp` is taken by an unrelated plugin. Keep the local package/plugin id; decide a scoped publish name (for example `@<owner>/opencode-antigravity-acp`) only if publishing is ever instructed. The two plugins must not be installed together (same provider id and command surface).
 - Parity checks in `release-invariants.test.ts`: a saved selection naming a collapsed exact id still resolves, and duplicate tool terminal updates collapse.
+- Static fallback catalog cleanup (owner decision 2026-12-20): `ACP_STATIC_CATALOG` keeps only ids verified against the agy 1.6.0 wire/binary (adds the `gemini-helium-*` family, drops the unverified `gemini-pro-orchestrator-argon`); `release-invariants.test.ts` asserts the parity. The Orchestrator models stay visible by default: discovery parity with agy's ACP catalog is the design principle, and hiding requires a future explicit opt-in setting.
 
 - Produces:
   - `package.json` `name` is `"opencode-antigravity-acp"` with a new major version and no publish performed in this task; `bin`/`exports`/OpenCode plugin metadata point only at the ACP V2/TUI entrypoints. Remove `src/plugin.ts`/legacy server references from `knip.json` entries.
@@ -501,6 +511,10 @@ Run spikes S1 through S7 from the spec and record exact evidence in `~/.local/st
 
 **Adopts (owner-approved 2026-12-20, spec 7.1.1):**
 - Acceptance adds regression coverage for the spec 7.1.1 invariants (commit-on-success mapping, single-use permission replies, occupancy attribution, bounded handoff) and documents the adopted patterns plus the S8 result; docs state the npm-name caveat.
+
+**Remote (owner-approved 2026-12-20, spec 7.4):**
+- README and MIGRATION document remote deployment: install agy on the server host, headless login through the dashboard, the per-user credential rule (no pooling across users), and the S9-verified topology.
+
 
 - Produces: user-facing docs that state install under the new package name, migration from the old package, credential ownership by agy and `$HOME` scoping, profile creation/home rules, dotfile linking caveat (writes through links reach the real user file), config v2 provenance/user-only keys/backup behavior, privacy notice (no tokens/identifiers logged), legacy account cleanup and untouched OpenCode auth records, dashboard/quota/login/bench workflow, compaction override bounds and S3 effective fallback, tool display compatibility matrix link (`docs/COMPATIBILITY.md`), known upstream `#73708` status, and rollback via the old npm package. `docs/MIGRATION.md` lists manual logout commands when stale native credentials are detected and notes that old native-provider sessions fail as a missing provider and point to `antigravity-acp`.
 

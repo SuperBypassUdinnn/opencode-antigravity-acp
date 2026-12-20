@@ -221,6 +221,13 @@ Owner-approved consolidation on 2026-12-20 from the `acp-full-support` branch an
 - Spike S3 proves whether the override changes the real compaction point. If it does, the spawn environment receives the validated value. If it does not, the env override is not sent, doctor states why, and the derived advertised window and trigger follow the measured effective agy threshold. S3 may tighten the safe floor or prove a narrower percentage range, but cannot lower the `128K` floor or widen `50` through `95` without a new owner decision.
 - Known soft-failure patterns returned as assistant text, such as `maxMessageTokens must be positive, got 0`, are detected through a versioned pattern registry and surfaced as plugin or agy errors instead of normal model output. Doctor records the incident.
 
+### 7.4 Remote and headless server deployment
+
+- The plugin's server part (provider registration, ACP runtimes, profile services, dashboard RPC) runs wherever the OpenCode server runs: a local interactive session, a background `service`, or a remote `opencode serve` host. agy is spawned on the server host; clients connect from anywhere.
+- Requirements on the server host: `agy` installed and signed in (or profile homes present); no desktop session is required. Login is headless by design: the dashboard shows the sign-in URL over RPC, the user completes it on their own device, and the pasted code is verified server-side (S1 manual path, Task 13/14 flow).
+- Doctor reports the agy state of the server host explicitly so "agy not found" is attributable to the server host, not the connecting client.
+- One set of per-user credentials per server instance; sharing, pooling, or reselling entitlements across multiple users remains prohibited (Section 13). Spike S9 verifies the remote topology; until S9 evidence exists, remote deployment is supported-but-unverified and documented as such in `docs/COMPATIBILITY.md`.
+
 ## 8. Dashboard
 
 ### 8.1 Commands and navigation
@@ -296,6 +303,8 @@ Spikes are short, throwaway probes; no spike code merges into the release. Their
 | S6 | Can an existing OpenCode session replay its context into a new agy session on another profile? | Confirmed replay or a documented rejection. If rejected, mid-session switching is disabled and preserved; switching before the first turn remains allowed. |
 | S7 | Can auxiliary sessions be prevented from executing any agy tool with side effects? | Verified enforcement method. Without it, `acp_aux_requests=agy` cannot remain the default and requires owner approval before release. |
 | S8 | Does agy use the OS credential manager when one is available, and does `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` pin token storage under the profile HOME? Does agy's advertised `sessionCapabilities.resume` make `session/resume` preferable to `session/load`? | Probe with a desktop keyring present. The forced-file-storage pin ships only with verified file-path token storage under the profile HOME; otherwise the pin is dropped and the limitation documented. The resume question is recorded only; no routing change in this release. |
+
+| S9 | Does the plugin work when the OpenCode server runs headless (remote topology: `opencode serve` plus a second client connected via `--server`)? | Verified: models visible to the remote client, one real ACP turn completes, permission prompts surface on the remote client, and dashboard RPC is reachable. A localhost two-process simulation is acceptable minimal evidence; without it, remote deployment is documented as supported-but-unverified. |
 
 ## 12. Verification and Acceptance Criteria
 
