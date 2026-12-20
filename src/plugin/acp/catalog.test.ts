@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
 
-import { ACP_STATIC_CATALOG, mergeCatalog } from "./catalog.ts"
+import { ACP_STATIC_CATALOG, mergeCatalog } from "./catalog"
 
 describe("ACP_STATIC_CATALOG", () => {
-  it("has exactly 20 probe-observed models", () => {
-    expect(ACP_STATIC_CATALOG).toHaveLength(20)
+  it("has exactly 23 probe-observed models", () => {
+    expect(ACP_STATIC_CATALOG).toHaveLength(23)
   })
 
   it("lists every model id from the probe", () => {
@@ -20,9 +20,13 @@ describe("ACP_STATIC_CATALOG", () => {
     expect(ids).toContain("gemini-4-hydrogen-xhigh")
     expect(ids).toContain("gemini-4-hydrogen-medium")
     expect(ids).toContain("gemini-4-hydrogen-low")
+    expect(ids).toContain("gemini-helium-low")
+    expect(ids).toContain("gemini-helium-medium")
+    expect(ids).toContain("gemini-helium-high")
+    expect(ids).toContain("gemini-helium-xhigh")
     expect(ids).toContain("gemini-pro-orchestrator-neon")
     expect(ids).toContain("gemini-pro-orchestrator")
-    expect(ids).toContain("gemini-pro-orchestrator-argon")
+    expect(ids).not.toContain("gemini-pro-orchestrator-argon")
     expect(ids).toContain("claude-opus-5-5-low")
     expect(ids).toContain("claude-opus-5-5-medium")
     expect(ids).toContain("claude-opus-5-5-high")

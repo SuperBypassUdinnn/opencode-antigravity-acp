@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { collectDoctorReport, listLegacyArtifacts } from "./doctor"
 import { resolvePluginPaths } from "./paths"
 import type { LegacyAccountsResult } from "./migration/legacy-accounts"
-import type { ProfileHealthStore } from "./profiles/health.ts"
-import type { SessionProfileStore } from "./profiles/store.ts"
+import type { ProfileHealthStore } from "./profiles/health"
+import type { SessionProfileStore } from "./profiles/store"
 
 const roots: string[] = []
 

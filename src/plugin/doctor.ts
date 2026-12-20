@@ -18,14 +18,14 @@
 import { existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 
-import { loadConfigState, type ConfigDiagnostic, type LoadedConfig } from "./config/index.ts"
-import type { PluginPaths } from "./paths.ts"
-import { parseCompactionOverride, type ParsedOverride } from "./compaction/override.ts"
-import { detectToolPartAPI } from "./acp/host/opencode-tool-part-gateway.ts"
-import type { SessionProfileStore } from "./profiles/store.ts"
-import type { ProfileHealthStore, BenchRecord } from "./profiles/health.ts"
-import type { LegacyAccountsResult } from "./migration/legacy-accounts.ts"
-import { inspectProfileOwnership } from "./profiles/home.ts"
+import { loadConfigState, type ConfigDiagnostic, type LoadedConfig } from "./config/index"
+import type { PluginPaths } from "./paths"
+import { parseCompactionOverride, type ParsedOverride } from "./compaction/override"
+import { detectToolPartAPI } from "./acp/host/opencode-tool-part-gateway"
+import type { SessionProfileStore } from "./profiles/store"
+import type { ProfileHealthStore, BenchRecord } from "./profiles/health"
+import type { LegacyAccountsResult } from "./migration/legacy-accounts"
+import { inspectProfileOwnership } from "./profiles/home"
 
 const COMPACTION_PERCENT_MIN = 50
 const COMPACTION_PERCENT_MAX = 95

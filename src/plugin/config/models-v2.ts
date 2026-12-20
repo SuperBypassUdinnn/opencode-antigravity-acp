@@ -9,7 +9,7 @@ import {
   type ModelModalities,
   type ModelThinkingLevel,
   type OpencodeModelDefinition,
-} from "./models.ts"
+} from "./models"
 export interface AvailableModel {
   maxTokens?: number
   maxOutputTokens?: number

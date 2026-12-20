@@ -151,4 +151,13 @@ describe("buildManualLoginInstructions", () => {
     expect(result).toContain('HOME="/tmp/home" agy login --no-browser')
     expect(result).toContain("agy login --no-browser")
   })
+
+  it("escapes shell metacharacters in a hostile home path", () => {
+    const home = '/tmp/my "weird" $HOME `dir` \\end'
+    const result = buildManualLoginInstructions("work", home)
+    expect(result).toContain(
+      `HOME="/tmp/my \\"weird\\" \\$HOME \\\`dir\\\` \\\\end" agy login --no-browser`,
+    )
+    expect(result).toContain("agy login --no-browser")
+  })
 })

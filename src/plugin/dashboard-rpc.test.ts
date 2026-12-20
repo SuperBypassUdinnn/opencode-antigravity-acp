@@ -10,14 +10,14 @@ import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest"
 import { spawn, type SpawnOptions } from "node:child_process"
 
-import { registerDashboardRpc, AntigravityDashboardRpc } from "./dashboard-rpc.ts"
-import type { ProfileInfo } from "./profiles/service.ts"
-import type { BenchRecord } from "./profiles/health.ts"
-import type { ProfileSelectResult } from "./profiles/router.ts"
-import type { DoctorReport } from "./doctor.ts"
-import type { SaveResult, MigrateResult, SettingView } from "./settings-service.ts"
-import type { ConfigDiagnostic } from "./config/loader.ts"
-import { DEFAULT_CONFIG } from "./config/registry.ts"
+import { registerDashboardRpc, AntigravityDashboardRpc } from "./dashboard-rpc"
+import type { ProfileInfo } from "./profiles/service"
+import type { BenchRecord } from "./profiles/health"
+import type { ProfileSelectResult } from "./profiles/router"
+import type { DoctorReport } from "./doctor"
+import type { SaveResult, MigrateResult, SettingView } from "./settings-service"
+import type { ConfigDiagnostic } from "./config/loader"
+import { DEFAULT_CONFIG } from "./config/registry"
 
 vi.mock("node:child_process", () => ({
   spawn: vi.fn(),

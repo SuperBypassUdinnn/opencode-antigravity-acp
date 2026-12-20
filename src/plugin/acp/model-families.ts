@@ -21,9 +21,9 @@
  *     (catalog -> registrations), acpVariantSettings (tier -> variant
  *     settings), acpRepresentativeWireId (family -> wire id for limits).
  */
-import type { AcpModelInfo } from "./types.ts"
-import { CATALOG_TIER_SUFFIX, TIER_ORDER, type CatalogTier, TIER_LABEL } from "../config/models-v2.ts"
-import { XHIGH_TIER_BUDGET } from "../config/models.ts"
+import type { AcpModelInfo } from "./types"
+import { CATALOG_TIER_SUFFIX, TIER_ORDER, type CatalogTier, TIER_LABEL } from "../config/models-v2"
+import { XHIGH_TIER_BUDGET } from "../config/models"
 
 export interface AcpRegistrationModel {
   modelId: string

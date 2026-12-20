@@ -7,10 +7,10 @@
  * are caught and reported through `onDiagnostic`. Doctor stays read-only.
  */
 
-import { loadConfigState, type LoadedConfig } from "./config/index.ts"
-import { cleanupLegacyAccounts, type LegacyAccountsResult } from "./migration/legacy-accounts.ts"
-import { listLegacyArtifacts, type DoctorReport } from "./doctor.ts"
-import type { PluginPaths } from "./paths.ts"
+import { loadConfigState, type LoadedConfig } from "./config/index"
+import { cleanupLegacyAccounts, type LegacyAccountsResult } from "./migration/legacy-accounts"
+import { listLegacyArtifacts, type DoctorReport } from "./doctor"
+import type { PluginPaths } from "./paths"
 
 export interface RunStartupInput {
   directory: string

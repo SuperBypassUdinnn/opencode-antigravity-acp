@@ -13,7 +13,7 @@ import {
   getRandomizedHeaders,
   type HeaderSet,
   type HeaderStyle,
-} from "./constants.ts"
+} from "./constants"
 
 const HUB_USER_AGENT_REGEX = /^antigravity\/hub\/\d+\.\d+\.\d+ \(aidev_client; os_type=darwin; arch=arm64(; cl=\d+)?\)$/
 

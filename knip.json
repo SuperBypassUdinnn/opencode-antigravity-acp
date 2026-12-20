@@ -3,7 +3,6 @@
   "entry": [
     "index.ts",
     "tui.ts",
-    "src/plugin.ts",
     "src/v2.ts",
     "script/**/*.{ts,mjs}",
     "scripts/**/*.{mjs,sh}"

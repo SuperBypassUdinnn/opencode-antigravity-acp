@@ -237,6 +237,13 @@ export interface AcpTransportConfig {
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
+/** Derives the synthesizer display mode from the detected tool-part capability:
+ * "native" when the host exposes display-only tool parts, "narration"
+ * otherwise. The transport passes this to the SseSynthesizer constructor. */
+export function synthesizerDisplayMode(toolParts: ToolPartGateway | undefined): "native" | "narration" {
+  return toolParts ? "native" : "narration"
+}
+
 /**
  * Thin wrapper around the ACP runtime. The transport parses the fetch
  * request, assembles the Gemini SSE response, and owns the
@@ -377,6 +384,7 @@ export class AcpTransport {
     const toolParts = this.config.toolParts
     const synthesizer = new SseSynthesizer({
       modelId,
+      displayMode: synthesizerDisplayMode(toolParts),
       toolNarration: this.config.toolNarration ?? "summary",
       // Tool parts need the OpenCode session the turn belongs to; without the
       // header (callers outside OpenCode) there is nothing to publish onto.

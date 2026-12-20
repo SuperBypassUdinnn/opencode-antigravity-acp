@@ -1,8 +1,8 @@
 # Antigravity OAuth Plugin for Opencode
 
-[![npm version](https://img.shields.io/npm/v/opencode-antigravity-auth.svg)](https://www.npmjs.com/package/opencode-antigravity-auth)
-[![npm beta](https://img.shields.io/npm/v/opencode-antigravity-auth/beta.svg?label=beta)](https://www.npmjs.com/package/opencode-antigravity-auth)
-[![npm downloads](https://img.shields.io/npm/dw/opencode-antigravity-auth.svg)](https://www.npmjs.com/package/opencode-antigravity-auth)
+[![npm version](https://img.shields.io/npm/v/opencode-antigravity-acp.svg)](https://www.npmjs.com/package/opencode-antigravity-acp)
+[![npm beta](https://img.shields.io/npm/v/opencode-antigravity-acp/beta.svg?label=beta)](https://www.npmjs.com/package/opencode-antigravity-acp)
+[![npm downloads](https://img.shields.io/npm/dw/opencode-antigravity-acp.svg)](https://www.npmjs.com/package/opencode-antigravity-acp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![X (Twitter)](https://img.shields.io/badge/X-@dopesalmon-000000?style=flat&logo=x)](https://x.com/dopesalmon)
 
@@ -19,7 +19,7 @@ Add to `~/.config/opencode/opencode.json`:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-antigravity-auth@2.1.1"]
+  "plugins": ["opencode-antigravity-acp@3.0.0"]
 }
 ```
 

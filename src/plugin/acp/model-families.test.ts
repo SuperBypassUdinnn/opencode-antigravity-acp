@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
-import { ACP_STATIC_CATALOG } from "./catalog.ts"
-import { acpRepresentativeWireId, acpVariantSettings, groupAcpModelFamilies } from "./model-families.ts"
-import { XHIGH_TIER_BUDGET } from "../config/models.ts"
+import { ACP_STATIC_CATALOG } from "./catalog"
+import { acpRepresentativeWireId, acpVariantSettings, groupAcpModelFamilies } from "./model-families"
+import { XHIGH_TIER_BUDGET } from "../config/models"
 
 describe("groupAcpModelFamilies", () => {
   it("groups tiered ACP catalog models into variant families", () => {
@@ -10,11 +10,11 @@ describe("groupAcpModelFamilies", () => {
       { modelId: "gemini-4-neon", name: "Gemini 4 Neon", tiers: ["low", "medium", "high", "xhigh"] },
       { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon", tiers: ["low", "medium", "high"] },
       { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", tiers: ["low", "medium", "high", "xhigh"] },
+      { modelId: "gemini-helium", name: "Gemini Helium", tiers: ["low", "medium", "high", "xhigh"] },
       { modelId: "claude-opus-5-5", name: "Claude Opus 5.5", tiers: ["low", "medium", "high"] },
       { modelId: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", tiers: ["low", "medium", "high"] },
       { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", tiers: [] },
       { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", tiers: [] },
-      { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", tiers: [] },
     ])
   })
 

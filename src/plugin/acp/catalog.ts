@@ -1,4 +1,4 @@
-import type { AcpModelInfo } from "./types.ts"
+import type { AcpModelInfo } from "./types"
 
 export const ACP_STATIC_CATALOG: AcpModelInfo[] = [
   { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
@@ -12,9 +12,12 @@ export const ACP_STATIC_CATALOG: AcpModelInfo[] = [
   { modelId: "gemini-4-hydrogen-xhigh", name: "Gemini 4 Hydrogen (XHigh)" },
   { modelId: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)" },
   { modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" },
+  { modelId: "gemini-helium-low", name: "Gemini Helium (Low)" },
+  { modelId: "gemini-helium-medium", name: "Gemini Helium (Medium)" },
+  { modelId: "gemini-helium-high", name: "Gemini Helium (High)" },
+  { modelId: "gemini-helium-xhigh", name: "Gemini Helium (XHigh)" },
   { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
   { modelId: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
-  { modelId: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
   { modelId: "claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)" },
   { modelId: "claude-opus-5-5-medium", name: "Claude Opus 5.5 (Medium)" },
   { modelId: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)" },

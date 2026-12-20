@@ -503,7 +503,15 @@ async function checkRemoteServe(input: CheckInput): Promise<void> {
       try {
         const modelPayload = await api(url, "GET", "/api/model", password)
         modelsVisible = modelPayload.includes("antigravity-acp") || modelPayload.includes("gemini-4-")
-      } catch { /* model endpoint not available in this build */ }
+      } catch {
+        // Alternative model-visibility assertion: inspect the model list
+        // endpoint when the per-model endpoint is unavailable in this
+        // OpenCode build (spec 7.4 / S9 acceptance).
+        try {
+          const modelsPayload = await api(url, "GET", "/api/models", password)
+          modelsVisible = modelsPayload.includes("antigravity-acp") || modelsPayload.includes("gemini-4-")
+        } catch { /* neither model endpoint available */ }
+      }
       // Dashboard RPC reachability: the status/session endpoints are served by
       // the RPC layer. A reachable session endpoint means the RPC surface is up.
       let rpcReachable = false

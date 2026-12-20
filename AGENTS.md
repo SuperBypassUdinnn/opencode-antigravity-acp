@@ -17,8 +17,6 @@ npx vitest run src/plugin/auth.test.ts          # Single test file
 npx vitest run -t "test name here"              # Single test by name
 npx vitest --watch src/plugin/auth.test.ts      # Watch mode, single file
 npm run test:coverage                # Coverage report
-npm run test:e2e:models              # E2E: model availability check
-npm run test:e2e:regression          # E2E: regression suite
 ```
 
 No linter or formatter is configured. Style is enforced by convention (see below).

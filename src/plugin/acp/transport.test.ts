@@ -6,9 +6,9 @@ import { AcpConnection } from "./connection"
 import type { AcpProcess } from "./connection"
 import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
-import type { PermissionGateway } from "./ports"
+import type { PermissionGateway, ToolPartGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport, type AcpTransportConfig, resolveAcpMode, resolveAcpThinkingTier, resolveAcpThoughtLevel, validateSystemPromptAppend } from "./transport"
+import { AcpTransport, type AcpTransportConfig, resolveAcpMode, resolveAcpThinkingTier, resolveAcpThoughtLevel, synthesizerDisplayMode, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import { ChildRegistry } from "./child-registry"
@@ -1511,6 +1511,17 @@ describe("resolveAcpMode", () => {
 
   it("sends undefined for the plan agent on an aux title turn", () => {
     expect(resolveAcpMode("plan", "title")).toBeUndefined()
+  })
+})
+
+describe("synthesizerDisplayMode", () => {
+  it("is narration mode when no tool-part capability is detected", () => {
+    expect(synthesizerDisplayMode(undefined)).toBe("narration")
+  })
+
+  it("is native display mode when the tool-part capability is present", () => {
+    const toolParts = { reflect: async () => true } as unknown as ToolPartGateway
+    expect(synthesizerDisplayMode(toolParts)).toBe("native")
   })
 })
 

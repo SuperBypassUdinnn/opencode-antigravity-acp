@@ -211,6 +211,72 @@ describe("Antigravity TUI dashboard", () => {
   })
 })
 
+describe("panel top-level RPC failures surface alertFailure instead of throwing", () => {
+  it("status", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: { status: vi.fn().mockRejectedValueOnce(new Error("status down")) },
+    })
+    await showStatus(ctx)
+    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Status failed")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("status down")
+  })
+
+  it("profiles", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: { profiles: vi.fn().mockRejectedValueOnce(new Error("profiles down")) },
+    })
+    await showProfiles(ctx)
+    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Profiles failed")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("profiles down")
+  })
+
+  it("quotaGet", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        status: vi.fn().mockResolvedValueOnce({ activeProfile: undefined, defaultProfile: profile("default") }),
+        quotaGet: vi.fn().mockRejectedValueOnce(new Error("quota down")),
+      },
+    })
+    await showQuota(ctx)
+    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Quota failed")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("quota down")
+  })
+
+  it("settingsList", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: { settingsList: vi.fn().mockRejectedValueOnce(new Error("settings down")) },
+    })
+    await showSettings(ctx)
+    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Settings failed")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("settings down")
+  })
+
+  it("doctor", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: { doctor: vi.fn().mockRejectedValueOnce(new Error("doctor down")) },
+    })
+    await showDoctor(ctx)
+    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Doctor failed")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("doctor down")
+  })
+
+  it("migrate", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: { migrate: vi.fn().mockRejectedValueOnce(new Error("migrate down")) },
+    })
+    ui.dialog.confirm.mockResolvedValueOnce(true)
+    await showMigrate(ctx)
+    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Migrate failed")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("migrate down")
+  })
+})
+
 describe("showStatus", () => {
   it("shows session profile, global default, login, and bench state with appeal URL", async () => {
     const { ctx, ui, rpc } = makeContext({

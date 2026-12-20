@@ -7,19 +7,19 @@ import type { DeepMutable } from "@opencode/plugin/promise/types"
 import type { V2Event } from "@opencode/client"
 import { EventEmitter, on } from "node:events"
 
-import { AntigravityV2Plugin, getDoctorReport } from "./v2.ts"
-import { AntigravityDashboardRpc } from "./plugin/dashboard-rpc.ts"
-import { AcpTransport } from "./plugin/acp/transport.ts"
+import { AntigravityV2Plugin, getDoctorReport } from "./v2"
+import { AntigravityDashboardRpc } from "./plugin/dashboard-rpc"
+import { AcpTransport } from "./plugin/acp/transport"
 import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"
-import { groupAcpModelFamilies } from "./plugin/acp/model-families.ts"
+import { groupAcpModelFamilies } from "./plugin/acp/model-families"
 import { type AgentPresence, probeAgentPresence, resetAgentPresenceCache } from "./plugin/acp/agent-presence"
 import { acpModelLimits } from "./plugin/acp/model-limits"
-import { loadConfig } from "./plugin/config/index.ts"
-import type { LoadedConfig } from "./plugin/config/index.ts"
-import { XHIGH_TIER_BUDGET } from "./plugin/config/models.ts"
-import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager.ts"
-import { deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "./plugin/compaction/alignment.ts"
-import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "./plugin/acp/model-windows.ts"
+import { loadConfig } from "./plugin/config/index"
+import type { LoadedConfig } from "./plugin/config/index"
+import { XHIGH_TIER_BUDGET } from "./plugin/config/models"
+import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager"
+import { deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS } from "./plugin/compaction/alignment"
+import { acpBaseModelWindow, ACP_FALLBACK_WINDOW } from "./plugin/acp/model-windows"
 
 const state = vi.hoisted(() => ({
   storage: new Map<string, unknown>(),
@@ -51,8 +51,8 @@ const acpConfigMock = {
   acp_thought_level: undefined,
 }
 
-vi.mock("./plugin/config/index.ts", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./plugin/config/index.ts")>(),
+vi.mock("./plugin/config/index", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./plugin/config/index")>(),
   loadConfig: () => acpConfigMock,
   loadConfigState: () => ({
     config: acpConfigMock,
@@ -66,7 +66,7 @@ vi.mock("./plugin/config/index.ts", async (importOriginal) => ({
     },
   }),
 }))
-vi.mock("./plugin/startup.ts", () => ({
+vi.mock("./plugin/startup", () => ({
   runStartup: vi.fn(async () => ({
     loaded: {
       config: acpConfigMock,
@@ -83,11 +83,11 @@ vi.mock("./plugin/startup.ts", () => ({
   })),
   getDoctorReport: vi.fn(() => undefined),
 }))
-vi.mock("./plugin/acp/agent-presence.ts", () => ({
+vi.mock("./plugin/acp/agent-presence", () => ({
   probeAgentPresence: vi.fn(async () => state.presence),
   resetAgentPresenceCache: vi.fn(),
 }))
-vi.mock("./plugin/profiles/runtime-manager.ts", () => ({
+vi.mock("./plugin/profiles/runtime-manager", () => ({
   ProfileRuntimeManager: vi.fn().mockImplementation(function (this: any) {
     this.getStack = vi.fn(() => ({
       transport: {
@@ -102,13 +102,13 @@ vi.mock("./plugin/profiles/runtime-manager.ts", () => ({
     this.dispose = vi.fn(async () => undefined)
   }),
 }))
-vi.mock("./plugin/profiles/service.ts", () => ({
+vi.mock("./plugin/profiles/service", () => ({
   ProfileService: vi.fn().mockImplementation(function (this: any) {
     this.list = vi.fn(async () => [])
     this.bindSession = vi.fn(async () => ({}))
   }),
 }))
-vi.mock("./plugin/profiles/router.ts", () => ({
+vi.mock("./plugin/profiles/router", () => ({
   ProfileRequestRouter: vi.fn().mockImplementation(function (this: any) {
     this.fetch = vi.fn(async () => new Response("data: {}\n\n", { headers: { "content-type": "text/event-stream" } }))
     this.ensureDefaultConnection = vi.fn(async () => undefined)
@@ -299,7 +299,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     const adapter = await host()
     // Native transforms would target provider "google"; verify only antigravity-acp models are present
     for (const id of adapter.models.keys()) {
-      expect(id.startsWith("antigravity-") || id.startsWith("gemini-4-") || id.startsWith("claude-") || id.startsWith("gemini-pro-")).toBe(true)
+      expect(id.startsWith("antigravity-") || id.startsWith("gemini-4-") || id.startsWith("gemini-helium") || id.startsWith("claude-") || id.startsWith("gemini-pro-")).toBe(true)
     }
   })
 
@@ -328,7 +328,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
   })
 
   it("does not spawn agy during setup", async () => {
-    const { ProfileRequestRouter } = await import("./plugin/profiles/router.ts")
+    const { ProfileRequestRouter } = await import("./plugin/profiles/router")
     const adapter = await host()
     const routerInstance = vi.mocked(ProfileRequestRouter).mock.results.at(-1)?.value
     expect(routerInstance).toBeDefined()
@@ -337,7 +337,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
   })
 
   it("returns a cleanup function that disposes the router", async () => {
-    const { ProfileRequestRouter } = await import("./plugin/profiles/router.ts")
+    const { ProfileRequestRouter } = await import("./plugin/profiles/router")
     const adapter = await host()
     const routerInstance = vi.mocked(ProfileRequestRouter).mock.results.at(-1)?.value
     expect(routerInstance).toBeDefined()
@@ -346,7 +346,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
   })
 
   it("wires runStartup into setup exactly once", async () => {
-    const { runStartup } = await import("./plugin/startup.ts")
+    const { runStartup } = await import("./plugin/startup")
     await host()
     expect(vi.mocked(runStartup)).toHaveBeenCalledTimes(1)
     const input = vi.mocked(runStartup).mock.calls[0]![0]
@@ -405,7 +405,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
   it("keeps model catalog loading lazy and registers no native hooks", async () => {
     state.sessionToolPart = { start: vi.fn(async () => true), complete: vi.fn(async () => true), fail: vi.fn(async () => true) }
     const adapter = await host()
-    const { ProfileRequestRouter } = await import("./plugin/profiles/router.ts")
+    const { ProfileRequestRouter } = await import("./plugin/profiles/router")
     const routerInstance = vi.mocked(ProfileRequestRouter).mock.results.at(-1)?.value
     expect(routerInstance).toBeDefined()
     expect(vi.mocked(routerInstance.fetch)).not.toHaveBeenCalled()

@@ -79,9 +79,16 @@ export function formatSettingProvenance(view: SettingView): string {
 export function buildManualLoginInstructions(profileID: string, home: string): string {
   return [
     `Profile ${profileID} is not signed in.`,
-    `  HOME="${home}" agy login --no-browser`,
+    `  HOME="${shellDoubleQuote(home)}" agy login --no-browser`,
     "After signing in, open Status and choose Retry after review, or poll profile login status, to recheck whether the profile is signed in.",
   ].join("\n")
+}
+
+/** Escape a value for safe interpolation inside a double-quoted shell word.
+ * Double quote, backslash, dollar, and backtick are backslash-escaped so a
+ * hostile profile home cannot break out of the `HOME="..."` command. */
+function shellDoubleQuote(value: string): string {
+  return value.replace(/[\\"$`]/g, (ch) => `\\${ch}`)
 }
 
 function formatSettingValue(value: unknown): string {
@@ -98,6 +105,12 @@ function coerceSettingInput(view: SettingView, input: string): unknown {
 
 async function alertFailure(ui: DashboardContext["ui"], title: string, error: unknown): Promise<void> {
   await ui.dialog.alert({ title, message: String(error ?? "an unexpected error occurred") })
+}
+
+/** Shared confirmation helper: returns true only when the user confirms. */
+async function confirmAction(ui: DashboardContext["ui"], title: string, message: string, labels: { confirm: string; cancel: string }): Promise<boolean> {
+  const confirmed = await ui.dialog.confirm({ title, message, label: labels })
+  return confirmed === true
 }
 
 /** Opens the six-area dashboard menu and dispatches to the chosen area. */
@@ -135,7 +148,13 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
  * explicit retry action. */
 export async function showStatus(ctx: DashboardContext): Promise<void> {
   const { rpc, ui, currentSessionID } = ctx
-  const result = await rpc.status({ sessionID: currentSessionID })
+  let result
+  try {
+    result = await rpc.status({ sessionID: currentSessionID })
+  } catch (error) {
+    await alertFailure(ui, "Status failed", error)
+    return
+  }
   const lines: string[] = []
   lines.push(`Global default: ${result.defaultProfile.id} (${result.defaultProfile.home}, ${result.defaultProfile.ownership})`)
   if (result.activeProfile !== undefined) {
@@ -168,10 +187,48 @@ export async function showStatus(ctx: DashboardContext): Promise<void> {
   }
 }
 
+/** Deletes a profile: confirmation, optional home deletion, then the RPC call. */
+async function deleteProfileAction(ctx: DashboardContext, profile: { id: string; home: string; ownership: string }): Promise<void> {
+  const { rpc, ui } = ctx
+  const confirmed = await confirmAction(
+    ui,
+    `Delete profile ${profile.id}`,
+    `Remove profile ${profile.id} from the configuration?`,
+    { confirm: "Delete", cancel: "Cancel" },
+  )
+  if (!confirmed) return
+
+  let deleteHome = false
+  if (profile.ownership === "plugin") {
+    deleteHome = await confirmAction(
+      ui,
+      `Delete profile home`,
+      `Profile ${profile.id} is plugin-owned at ${profile.home}. Delete the home directory too? This cannot be undone.`,
+      { confirm: "Delete home", cancel: "Keep home" },
+    )
+  }
+
+  try {
+    const result = await rpc.profileDelete({ profileID: profile.id, deleteHome })
+    await ui.toast.show({
+      title: "Profile deleted",
+      message: `Profile ${profile.id} deleted (home: ${result.homeStatus}, cleared sessions: ${result.clearedSessions.length}).`,
+    })
+  } catch (error) {
+    await alertFailure(ui, "Delete failed", error)
+  }
+}
+
 /** Profiles: list, select, set default, login, retry after review, delete. */
 export async function showProfiles(ctx: DashboardContext): Promise<void> {
   const { rpc, ui, currentSessionID } = ctx
-  const { profiles } = await rpc.profiles({})
+  let profiles
+  try {
+    profiles = (await rpc.profiles({})).profiles
+  } catch (error) {
+    await alertFailure(ui, "Profiles failed", error)
+    return
+  }
 
   const choice = await ui.dialog.select({
     title: "Profiles",
@@ -253,32 +310,7 @@ export async function showProfiles(ctx: DashboardContext): Promise<void> {
       break
     }
     case "delete": {
-      const first = await ui.dialog.confirm({
-        title: `Delete profile ${profile.id}`,
-        message: `Remove profile ${profile.id} from the configuration?`,
-        label: { confirm: "Delete", cancel: "Cancel" },
-      })
-      if (first !== true) return
-
-      let deleteHome = false
-      if (profile.ownership === "plugin") {
-        const second = await ui.dialog.confirm({
-          title: `Delete profile home`,
-          message: `Profile ${profile.id} is plugin-owned at ${profile.home}. Delete the home directory too? This cannot be undone.`,
-          label: { confirm: "Delete home", cancel: "Keep home" },
-        })
-        deleteHome = second === true
-      }
-
-      try {
-        const result = await rpc.profileDelete({ profileID: profile.id, deleteHome })
-        await ui.toast.show({
-          title: "Profile deleted",
-          message: `Profile ${profile.id} deleted (home: ${result.homeStatus}, cleared sessions: ${result.clearedSessions.length}).`,
-        })
-      } catch (error) {
-        await alertFailure(ui, "Delete failed", error)
-      }
+      await deleteProfileAction(ctx, profile)
       break
     }
   }
@@ -336,7 +368,13 @@ export async function showQuota(ctx: DashboardContext): Promise<void> {
 
   const render = async (force: boolean): Promise<void> => {
     await ui.toast.show({ title: "Quota", message: force ? "Fetching fresh quota..." : "Reading cached quota..." })
-    const result = await rpc.quotaGet({ profileID, force })
+    let result
+    try {
+      result = await rpc.quotaGet({ profileID, force })
+    } catch (error) {
+      await alertFailure(ui, "Quota failed", error)
+      return
+    }
     const state = formatQuotaCacheState(result.fetchedAt, now ? now() : Date.now())
     const lines: string[] = [`Quota for profile ${profileID}: ${state.label}`]
     if (!result.ok) {
@@ -378,10 +416,21 @@ export async function showQuota(ctx: DashboardContext): Promise<void> {
  * pending display, cancel writes nothing. */
 export async function showSettings(ctx: DashboardContext): Promise<void> {
   const { rpc, ui } = ctx
-  const { settings, diagnostics, ignoredKeys } = (await rpc.settingsList({})) as {
-    settings: SettingView[]
-    diagnostics: ConfigDiagnostic[]
-    ignoredKeys: LoadedConfig["ignoredKeys"]
+  let settings: SettingView[] = []
+  let diagnostics: ConfigDiagnostic[] = []
+  let ignoredKeys: LoadedConfig["ignoredKeys"] = []
+  try {
+    const result = await rpc.settingsList({}) as {
+      settings: SettingView[]
+      diagnostics: ConfigDiagnostic[]
+      ignoredKeys: LoadedConfig["ignoredKeys"]
+    }
+    settings = result.settings
+    diagnostics = result.diagnostics
+    ignoredKeys = result.ignoredKeys
+  } catch (error) {
+    await alertFailure(ui, "Settings failed", error)
+    return
   }
 
   const editable = settings.filter((view) => view.editable)
@@ -456,7 +505,13 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
 /** Doctor: diagnostics with copy-only commands and links to Settings/Migrate. */
 export async function showDoctor(ctx: DashboardContext): Promise<void> {
   const { rpc, ui } = ctx
-  const report = (await rpc.doctor({})) as DoctorReport
+  let report: DoctorReport
+  try {
+    report = (await rpc.doctor({})) as DoctorReport
+  } catch (error) {
+    await alertFailure(ui, "Doctor failed", error)
+    return
+  }
   const lines: string[] = []
   lines.push(`agy: ${report.agy.path} — ${report.agy.reachable ? "reachable" : "not reachable"}${report.agy.error ? ` (${report.agy.error})` : ""}`)
   lines.push(`ACP: ${report.acp.available ? "available" : "not available"}${report.acp.capabilities.length > 0 ? ` (${report.acp.capabilities.join(", ")})` : ""}${report.acp.error ? ` (${report.acp.error})` : ""}`)
@@ -500,7 +555,13 @@ export async function showMigrate(ctx: DashboardContext): Promise<void> {
     return
   }
 
-  const result = await rpc.migrate({})
+  let result
+  try {
+    result = await rpc.migrate({})
+  } catch (error) {
+    await alertFailure(ui, "Migrate failed", error)
+    return
+  }
   if (!result.ok) {
     await ui.dialog.alert({ title: "Migration failed", message: `${result.code ?? "error"}: ${result.message ?? "migration failed"}` })
     return

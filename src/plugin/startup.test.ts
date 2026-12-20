@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { runStartup } from "./startup"
 import { resolvePluginPaths } from "./paths"
 
-vi.mock("./migration/legacy-accounts.ts", () => ({
+vi.mock("./migration/legacy-accounts", () => ({
   cleanupLegacyAccounts: vi.fn(),
 }))
 

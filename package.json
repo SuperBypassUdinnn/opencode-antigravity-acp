@@ -1,7 +1,7 @@
 {
-    "name": "opencode-antigravity-auth",
-    "version": "2.5.0",
-    "description": "Google Antigravity OAuth for OpenCode, with account rotation, live models, and quota management",
+    "name": "opencode-antigravity-acp",
+    "version": "3.0.0",
+    "description": "ACP-only Google Antigravity provider for OpenCode: profile-isolated agy inference, quota, and profile dashboard",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
@@ -57,14 +57,11 @@
         "test:ui": "vitest --ui",
         "test:coverage": "vitest run --coverage",
         "prepublishOnly": "npm run build",
-        "test:e2e:models": "npx tsx script/test-models.ts",
-        "test:e2e:regression": "npx tsx script/test-regression.ts",
         "test:e2e:v2": "node script/test-opencode-v2.mjs",
         "test:e2e:acp": "node script/test-acp-integration.mjs",
         "test:e2e:agy-only": "npx tsx script/test-agy-only-e2e.ts"
     },
     "devDependencies": {
-        "@ai-sdk/provider": "^3.0.19",
         "@types/node": "^24.10.1",
         "@types/proper-lockfile": "^4.1.4",
         "@vitest/coverage-v8": "^4.1.12",
