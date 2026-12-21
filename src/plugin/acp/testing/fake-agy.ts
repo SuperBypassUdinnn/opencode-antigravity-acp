@@ -6,7 +6,7 @@ export type FakeAgyScenario =
   | "catalog" | "pong" | "tool-allow" | "tool-deny" | "fork"
   | "load-replay" | "tos-notice" | "tos-notice-mid-stream"
   | "verification-notice" | "license-notice" | "quota-notice" | "auth-failure"
-  | "security-warning" | "crash-mid-turn" | "elicit-accept" | "soft-compaction-error"
+  | "security-warning" | "crash-mid-turn" | "elicit-accept" | "elicit-headless" | "soft-compaction-error"
 
 /** The in-process agy test double returned by `createFakeAgy`, including the
  *  test-only helpers that real agy processes do not expose. */
@@ -16,6 +16,7 @@ export type FakeAgy = AcpProcess & {
   readonly setConfigOptionCalls: Array<{ sessionId: string; configId: string; value: string }>
   readonly permissionResults: unknown[]
   readonly elicitationResults: unknown[]
+  readonly clientToolResults: unknown[]
 }
 
 interface FakeOpts {
@@ -81,6 +82,9 @@ export function createFakeAgy(
   const sendFsRequest = opts.sendFsRequest ?? false
   const permissionResults: unknown[] = []
   const elicitationResults: unknown[] = []
+  // Client-to-server `session/update` notifications answering headless
+  // `ask_question` tool calls, in arrival order.
+  const clientToolResults: unknown[] = []
 
   const incoming = new PassThrough()
   const outgoing = new PassThrough()
@@ -92,6 +96,29 @@ export function createFakeAgy(
   let sessionsAccepted = 0
   let promptCalls = 0
   let nextSessionIndex = 1
+  // Elicit-headless scenario coordination: agy 1.6.0 carries ask_question as a
+  // tool_call plus an elicitation/create. The turn only ends once the plugin
+  // has both answered the elicitation AND responded to the tool call; leaving
+  // the tool call pending is what hangs agy 1.6.0.
+  let headlessElicitationAnswered = false
+  let headlessToolResultReceived = false
+  let headlessPromptId: number | string | undefined = undefined
+  let headlessSessionId: string | null = null
+  const tryHeadlessEnd = (): void => {
+    const promptId = headlessPromptId
+    const sessionId = headlessSessionId
+    if (
+      headlessElicitationAnswered &&
+      headlessToolResultReceived &&
+      promptId !== undefined &&
+      sessionId !== null
+    ) {
+      notify(sessionId, "agent_message_chunk", {
+        content: { type: "text", text: "Should I pick X or Y? [1] X, [2] Y" },
+      })
+      endTurn(promptId, sessionId, { stopReason: "end_turn", usage: defaultUsage })
+    }
+  }
   // The held end_turn reply when holdPrompt is set: the first session/prompt is
   // notified but not answered until releasePrompt() is called. Only the first
   // prompt is held; subsequent prompts reply normally.
@@ -193,7 +220,9 @@ export function createFakeAgy(
     const params = m["params"]
 
     // Response to a server-to-client request we sent. The answer payload is in
-    // the JSON-RPC `result` field, not `params`.
+    // the JSON-RPC `result` field; elicitation rejections (headless turns,
+    // denied questions, unsupported schemas) arrive as a JSON-RPC `error`
+    // field instead, so normalize those into an `{ action: "error" }` record.
     if (
       id !== undefined &&
       method === undefined &&
@@ -201,7 +230,12 @@ export function createFakeAgy(
     ) {
       const cont = pendingServer.get(id)!
       pendingServer.delete(id)
-      cont(m["result"])
+      let recorded: unknown = m["result"]
+      if (recorded === undefined && m["error"] !== null && m["error"] !== undefined) {
+        const err = m["error"] as { message?: unknown } | undefined
+        recorded = { action: "error", message: err?.message ?? String(err) }
+      }
+      cont(recorded)
       return
     }
 
@@ -456,6 +490,42 @@ export function createFakeAgy(
           })
           break
         }
+        if (scenario === "elicit-headless") {
+          const reqId = "elicit-1"
+          headlessPromptId = id
+          headlessSessionId = sessionId
+          // agy 1.6.0 carries ask_question as a tool_call plus an
+          // elicitation/create. After the client rejects the elicitation
+          // (headless) AND responds to the tool call, agy falls back to the
+          // numbered text question as an agent_message_chunk and ends the turn.
+          notify(sessionId, "tool_call", {
+            toolCallId: "call_1",
+            status: "execute",
+            title: "ask_question",
+            name: "ask_question",
+            rawInput: {},
+          })
+          serverRequest(reqId, "elicitation/create", {
+            sessionId,
+            message: "The agent has a question.",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: {
+                  type: "string",
+                  title: "Should I pick X or Y?",
+                  oneOf: [{ const: "1", title: "X" }, { const: "2", title: "Y" }],
+                },
+              },
+            },
+          })
+          pendingServer.set(reqId, (result) => {
+            elicitationResults.push(result)
+            headlessElicitationAnswered = true
+            tryHeadlessEnd()
+          })
+          break
+        }
         if (scenario === "tos-notice-mid-stream") {
           notify(sessionId, "agent_message_chunk", {
             content: { type: "text", text: "hello" },
@@ -548,6 +618,24 @@ export function createFakeAgy(
         }
         break
       }
+
+      case "session/update": {
+        // Client-to-server tool result answering a headless ask_question tool
+        // call. Record it so tests can assert the plugin responded to the tool
+        // call instead of leaving it pending (which hangs agy 1.6.0).
+        clientToolResults.push(params)
+        const upd = (params as { update?: { sessionUpdate?: string; toolCallId?: string; sessionId?: string } } | undefined)
+          ?.update
+        if (
+          upd?.sessionUpdate === "tool_call_update" &&
+          upd?.toolCallId === "call_1" &&
+          (params as { sessionId?: string })?.sessionId === headlessSessionId
+        ) {
+          headlessToolResultReceived = true
+          tryHeadlessEnd()
+        }
+        break
+      }
     }
   }
 
@@ -596,6 +684,9 @@ export function createFakeAgy(
     },
     get elicitationResults() {
       return elicitationResults
+    },
+    get clientToolResults() {
+      return clientToolResults
     },
   } as FakeAgy
 }

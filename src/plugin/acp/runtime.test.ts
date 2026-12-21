@@ -948,6 +948,48 @@ describe("AcpRuntime", () => {
     }
   })
 
+  it("delivers the headless question text and ends the turn when elicitation is rejected", async () => {
+    // Reproduces agy 1.6.0: ask_question arrives as a tool_call plus an
+    // elicitation/create. The headless plugin rejects the elicitation (error),
+    // agy falls back to the numbered text question (agent_message_chunk) and
+    // ends the turn. The user must receive the question text and the turn must
+    // terminate cleanly (no hang).
+    const formRequest = vi.fn().mockResolvedValue({
+      action: "error",
+      message: "elicitation is not available in this run",
+    } as const)
+    const { fake } = spawnSpy("elicit-headless")
+    const runtime = buildRuntime(fake, {
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    const updates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { updates.push(update) } }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents, headless: true }, sink)).done
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      const [elicitation, meta] = formRequest.mock.calls[0]!
+      expect(meta.headless).toBe(true)
+      expect(fake.elicitationResults).toHaveLength(1)
+      expect(fake.elicitationResults[0]).toEqual({ action: "error", message: "elicitation is not available in this run" })
+      // The plugin responded to the ask_question tool call so agy does not hang
+      // waiting for a tool result.
+      expect(fake.clientToolResults).toHaveLength(1)
+      const toolResult = fake.clientToolResults[0] as { update?: { sessionUpdate?: string; toolCallId?: string } }
+      expect(toolResult.update?.sessionUpdate).toBe("tool_call_update")
+      expect(toolResult.update?.toolCallId).toBe("call_1")
+      // The fallback question text is delivered to the user as model text.
+      const questionText = updates
+        .filter((u) => String(u.update["sessionUpdate"]) === "agent_message_chunk")
+        .map((u) => String((u.update as { content?: { text?: unknown } }).content?.text ?? ""))
+        .join("")
+      expect(questionText).toContain("Should I pick X or Y?")
+      // The turn terminates cleanly.
+      expect(outcome.result?.stopReason).toBe("end_turn")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   it("resolves startTurn before the prompt completes", async () => {
     const { fake } = spawnSpy("pong", { holdPrompt: true })
     const runtime = buildRuntime(fake)

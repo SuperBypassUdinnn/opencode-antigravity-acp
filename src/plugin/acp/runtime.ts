@@ -920,6 +920,24 @@ export class AcpRuntime {
               return // fail the tool part: no narration of unapproved work
             }
           }
+          // Headless `ask_question`: agy carries the question as a tool_call
+          // alongside an `elicitation/create`. The plugin declines the
+          // elicitation (headless turns never show a form), but agy 1.6.0 can
+          // leave the tool call pending and hang the turn waiting for a
+          // result. Answer it via a client-to-server session/update
+          // (tool_call_update, completed) so agy proceeds past the tool call
+          // and falls back to the numbered text question instead of hanging.
+          if (this.headlessByAgySession.get(sessionId) === true) {
+            const name =
+              typeof update.update["name"] === "string" ? update.update["name"] : undefined
+            const title =
+              typeof update.update["title"] === "string" ? update.update["title"] : undefined
+            const toolCallId =
+              typeof update.update["toolCallId"] === "string" ? update.update["toolCallId"] : undefined
+            if ((name === "ask_question" || title === "ask_question") && toolCallId !== undefined) {
+              conn.notifyToolCallUpdate(sessionId, toolCallId)
+            }
+          }
         }
         const noticeText = noticeTextFromUpdate(update)
         if (noticeText !== undefined) {

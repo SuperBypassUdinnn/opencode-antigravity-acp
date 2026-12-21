@@ -281,6 +281,30 @@ export class AcpConnection {
     this.respondToServerRequest(requestId, { action: "cancel" })
   }
 
+  /**
+   * Respond to a headless `ask_question` tool call that agy carried as a
+   * `tool_call` notification alongside an `elicitation/create`. The plugin
+   * declines the elicitation (headless turns never show a form), but agy 1.6.0
+   * can leave the `ask_question` tool call pending and hang the turn waiting
+   * for a result. Answering the tool call via a client-to-server
+   * `session/update` (`tool_call_update`, completed) lets agy proceed past the
+   * tool call so it can fall back to the numbered text question and end the
+   * turn cleanly. Sent as a notification (no id) so it never enters the
+   * pending-request table.
+   */
+  notifyToolCallUpdate(sessionId: string, toolCallId: string): void {
+    this.process.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId,
+          update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed" },
+        },
+      })}\n`
+    )
+  }
+
   failServerRequest(id: number | string, message: string): void {
     const payload = JSON.stringify({
       jsonrpc: "2.0",
