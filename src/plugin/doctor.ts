@@ -252,14 +252,14 @@ export async function collectDoctorReport(input: CollectDoctorReportInput): Prom
       path: probeResult.path,
       version: probeResult.version,
       reachable: probeResult.reachable,
-      error: probeResult.error,
+      ...(probeResult.error !== undefined ? { error: probeResult.error } : {}),
     },
     acp: {
       available: probeResult.acpAvailable,
       capabilities: probeResult.capabilities,
-      error: probeResult.error,
+      ...(probeResult.error !== undefined ? { error: probeResult.error } : {}),
     },
-    activeProfile: active,
+    ...(active !== undefined ? { activeProfile: active } : {}),
     benches,
     config: {
       usable: loaded.usable,
@@ -269,10 +269,10 @@ export async function collectDoctorReport(input: CollectDoctorReportInput): Prom
     },
     migrationBackups: migrationBackups(paths.backupsDir),
     legacyArtifacts: listLegacyArtifacts(paths.configDir),
-    legacyAccountsStatus,
+    ...(legacyAccountsStatus !== undefined ? { legacyAccountsStatus } : {}),
     compaction: {
       configured: loaded.config.acp_auto_compact_override,
-      effective: compactionParsed.ok ? compactionParsed.value : undefined,
+      ...(compactionParsed.ok ? { effective: compactionParsed.value } : {}),
       bounds: {
         percentMin: COMPACTION_PERCENT_MIN,
         percentMax: COMPACTION_PERCENT_MAX,
