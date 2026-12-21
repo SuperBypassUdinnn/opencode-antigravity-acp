@@ -22,6 +22,17 @@ npx vitest --watch src/plugin/auth.test.ts      # Watch mode, single file
 npm run test:coverage                # Coverage report
 ```
 
+## Live Acceptance (owner-driven)
+
+`script/test-acp-integration.mjs` verifies the Agy ACP integration against the real `agy` binary. Live, signed-in runs are owner-driven; the harness never copies credentials.
+
+1. Create a persistent harness HOME (mode 0700), for example `~/.local/state/opencode-work/antigravity-auth/live-acceptance-home`, and run `agy login` inside it yourself (file-based token storage; no credential copying).
+2. Run the harness with that HOME wired in: `ACP_INTEGRATION_PROFILE_HOME=<home> node script/test-acp-integration.mjs`. Setting it makes the harness create the `live` profile, align `acp_gemini_dir = <home>/.gemini`, and force `acp_mcp_scope: "inherit"` (under `managed` scope `acp_gemini_dir` is ignored).
+3. Sign in twice (named-profile two-stage login): the primary login inside the profile HOME, plus the aux login under `<home>/aux-home/.gemini`; each stage skips when already signed in. Without the aux login, aux connections fail auth (`--gemini-dir` redirects credential lookup too).
+4. Useful env vars: `ACP_INTEGRATION_PROFILE_HOME` (above), `KEEP_ACP_INTEGRATION_FIXTURE=1` (keep the fixture config dir), `ACP_INTEGRATION_AGY` (agy binary, default `/usr/bin/agy`), `OPENCODE_BIN`, `OPENCODE_SERVER_PASSWORD`.
+
+Known live limitation: the headless question scenario is NOT VERIFIED LIVE (agy turn duration/variability exceeds practical verification windows); treat its NOT PERFORMED as a known limitation, not a regression.
+
 No linter or formatter is configured. Style is enforced by convention (see below).
 
 ## TypeScript Configuration

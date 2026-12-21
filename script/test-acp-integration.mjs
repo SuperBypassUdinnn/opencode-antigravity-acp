@@ -9,6 +9,17 @@
  * Usage:
  *   node script/test-acp-integration.mjs
  *
+ * Live acceptance (owner-driven): set ACP_INTEGRATION_PROFILE_HOME to a
+ * persistent, owner-authenticated HOME (you run `agy login` inside it; the
+ * harness never copies credentials). The harness then creates the `live`
+ * profile, aligns acp_gemini_dir to <home>/.gemini, and forces
+ * acp_mcp_scope=inherit (managed scope ignores acp_gemini_dir). Named
+ * profiles sign in twice: primary in the profile HOME plus aux under
+ * <home>/aux-home/.gemini (each stage skips when already signed in).
+ * KEEP_ACP_INTEGRATION_FIXTURE=1 keeps the fixture config dir;
+ * ACP_INTEGRATION_AGY overrides the agy binary (default /usr/bin/agy);
+ * OPENCODE_BIN overrides the opencode binary.
+ *
  * Prints one line per scenario ([PASS] / [FAIL] / [NOT PERFORMED]) and exits
  * 0 when every scenario passed or was explicitly not performed, 1 on failure.
  *
@@ -921,6 +932,12 @@ async function scenarioMcp(include) {
 }
 
 async function main() {
+  if (process.argv.slice(2).some((arg) => arg === "-h" || arg === "--help")) {
+    // Print the module doc block as usage; side-effect free (works without a build).
+    const header = readFileSync(fileURLToPath(import.meta.url), "utf8").split("*/")[0] ?? ""
+    console.log(header.replace(/^\/\*\*/, "").replace(/^\s*\* ?/gm, "").trimStart())
+    return
+  }
   const requested = process.argv.slice(2).filter((arg) => !arg.startsWith("-"))
   keepFixture = process.env.KEEP_ACP_INTEGRATION_FIXTURE === "1"
 
