@@ -76,9 +76,10 @@ describe("AuxiliaryToolGuard (S7 tool-free enforcement)", () => {
     const dir = tempDir()
     dirs.push(dir)
     const guard = createAuxiliaryToolGuard({ onDiagnostic: () => undefined })
-    // No auxGeminiDir: the dir is derived from profile.home.
+    // No auxGeminiDir: the dir is derived from profile.home as
+    // <profile.home>/aux-home/.gemini.
     await guard.prepare({ conn, sessionId: "agy-1", profile: { ...profile, home: dir } })
-    const settings = join(dir, "antigravity-acp-aux-gemini", "antigravity-cli", "settings.json")
+    const settings = join(dir, "aux-home", ".gemini", "antigravity-cli", "settings.json")
     expect(existsSync(settings)).toBe(true)
     const parsed = JSON.parse(readFileSync(settings, "utf8"))
     expect(parsed.permissions.deny).toContain("command(*)")

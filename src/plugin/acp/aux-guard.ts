@@ -42,7 +42,6 @@ export const AUX_PERMISSIONS_DENY: readonly string[] = [
 ]
 
 const AUX_SETTINGS_FILENAME = "settings.json"
-const AUX_GEMINI_DIR_NAME = "antigravity-acp-aux-gemini"
 
 export interface AuxiliaryToolGuard {
   prepare(input: {
@@ -60,7 +59,7 @@ export interface CreateAuxiliaryToolGuardOptions {
   ) => void
   // Override for the auxiliary gemini dir, primarily for tests. When absent
   // the dir is derived from the profile home as
-  // `<profile.home>/antigravity-acp-aux-gemini`.
+  // `<profile.home>/aux-home/.gemini`.
   auxGeminiDir?: string
 }
 
@@ -75,9 +74,13 @@ export function createAuxiliaryToolGuard(options: CreateAuxiliaryToolGuardOption
 
   // Derive the plugin-managed auxiliary gemini dir for a profile. Shared by
   // the guard and the runtime so both the settings file and the aux child's
-  // `--gemini-dir` point at the same directory (S7).
+  // `--gemini-dir` point at the same directory (S7). The dir is
+  // `<profile.home>/aux-home/.gemini` so that an aux login run with
+  // `HOME=<profile.home>/aux-home` writes its token into
+  // `<auxGeminiDir>/antigravity-cli/`, exactly what `--gemini-dir
+  // <auxGeminiDir>` reads.
   const auxGeminiDir = (profile: ProfileInfo): string =>
-    options.auxGeminiDir ?? join(profile.home, AUX_GEMINI_DIR_NAME)
+    options.auxGeminiDir ?? join(profile.home, "aux-home", ".gemini")
 
   // Precompute paths under a gemini dir (no fs access).
   const settingsPath = (geminiDir: string): string => join(geminiDir, "antigravity-cli", AUX_SETTINGS_FILENAME)

@@ -54,7 +54,10 @@ conversation mapping, health state, or auxiliary sessions. `--gemini-dir`,
 `XDG_CONFIG_HOME`, `GEMINI_HOME`, and `acp_gemini_dir` do **not** isolate
 credentials; never describe `--gemini-dir` as credential isolation. There is no
 credential pooling across users or profiles: one set of per-user credentials per
-server instance.
+server instance. Unless `acp_gemini_dir` is explicitly set, a named profile runs
+`agy` with `mcpScope` inherit (no `--gemini-dir`), so agy resolves state and
+credentials under the named profile's own `$HOME`; the built-in `default` profile
+keeps its configured scope (managed default).
 
 The plugin never copies, exports, imports, or pools credentials, never logs tokens
 or account identifiers, and never writes backup contents to logs. Backups are mode

@@ -251,7 +251,22 @@ export class ProfileRuntimeManager {
     // Verified per-model windows are stored under per-model keys so concurrent
     // sessions for different models never clobber each other (spec 7.1.1).
     const verifiedWindowStore = createVerifiedWindowStore(this.storage, profile.id)
-    const config: AcpTransportConfig = { ...this.transportConfig, spawnEnv }
+    // With agy 1.6.0, --gemini-dir redirects credential lookup too, so a named
+    // profile whose owner logs into its own HOME can never authenticate under
+    // the managed scope (the managed data-dir gemini has no credentials).
+    // Unless acp_gemini_dir is explicitly set (non-empty, explicit config beats
+    // the default derivation), force mcpScope to "inherit" for non-builtin
+    // profiles so the runtime's geminiDir switch yields undefined and agy
+    // resolves state AND credentials under the profile HOME. The builtin
+    // default keeps its configured scope (managed default).
+    const explicitGeminiDir = this.transportConfig.geminiDir.length > 0
+    let mcpScope = this.transportConfig.mcpScope
+    let geminiDir = this.transportConfig.geminiDir
+    if (!explicitGeminiDir && !profile.builtin) {
+      mcpScope = "inherit"
+      geminiDir = ""
+    }
+    const config: AcpTransportConfig = { ...this.transportConfig, spawnEnv, mcpScope, geminiDir }
     // AcpRuntime requires non-optional gateways; fall back to safe defaults
     // (deny-all permission, empty catalog) when the manager was built without
     // them. AcpTransport applies its own defaults for undefined gateways.
@@ -261,8 +276,13 @@ export class ProfileRuntimeManager {
     }
     // The dedicated auxiliary connection (S7) runs with the profile's spawn
     // env (shared HOME credentials) but its own plugin-managed gemini dir,
-    // seeded with deny-all settings by the per-stack guard below.
-    const auxGeminiDir = join(profile.home, "antigravity-acp-aux-gemini")
+    // seeded with deny-all settings by the per-stack guard below. The aux dir
+    // is <profile.home>/aux-home/.gemini so that an aux login run with
+    // HOME=<profile.home>/aux-home writes its token into
+    // <auxGeminiDir>/antigravity-cli/, exactly what --gemini-dir <auxGeminiDir>
+    // reads (verified against agy 1.6.1: agy login uses $HOME/.gemini and
+    // agy acp --gemini-dir X redirects its state dir to X/antigravity-cli).
+    const auxGeminiDir = join(profile.home, "aux-home", ".gemini")
     const auxiliaryTools = createAuxiliaryToolGuard({ onDiagnostic: this.onDiagnostic, auxGeminiDir })
     const runtime = new AcpRuntime({
       config,

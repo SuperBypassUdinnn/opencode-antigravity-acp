@@ -15,6 +15,7 @@
  * the exact manual command is the degraded fallback.
  */
 
+import { join } from "node:path"
 import { spawn } from "node:child_process"
 import { z } from "zod"
 import { Rpc } from "@opencode/schema/rpc"
@@ -28,11 +29,13 @@ import type { QuotaService } from "./profiles/quota"
 import type { AgyAuthService } from "./profiles/auth"
 import type { SettingsService, SaveResult, MigrateResult } from "./settings-service"
 import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./profiles/dotfiles"
+import { runCommand, type CommandResult } from "./profiles/command-runner"
 import { inspectProfileOwnership, removeProfileHome } from "./profiles/home"
 
 const LOGIN_OUTPUT_CAP = 64 * 1024
 const LOGIN_START_TIMEOUT_MS = 30_000
 const LOGIN_COMPLETION_TIMEOUT_MS = 120_000
+const LOGIN_STATUS_TIMEOUT_MS = 60_000
 
 // Matches a sign-in URL emitted by `agy login --no-browser` on stdout or stderr.
 const SIGN_IN_URL = /https?:\/\/[^\s]+/
@@ -101,6 +104,10 @@ export const AntigravityDashboardRpc = Rpc.define({
         ok: z.boolean(),
         message: z.string(),
         signedIn: z.boolean().optional(),
+        // The login stage that was in flight / last completed: "primary" for
+        // the profile's own sign-in, "auxiliary" when the auxiliary sign-in
+        // under the aux home was also performed.
+        stage: z.enum(["primary", "auxiliary"]).optional(),
         manualCommand: z.string().optional(),
         url: z.string().optional(),
       }),
@@ -251,6 +258,7 @@ export function registerDashboardRpc(
         return { ok: true, message: `profile ${input.profileID} is already signed in`, signedIn: true }
       }
 
+      // Stage 1: primary sign-in under the profile's own HOME.
       let capture: { code: number; stdout: string; stderr: string; url?: string }
       try {
         capture = await spawnAgyLogin(profile.home, buildProfileEnvironment({
@@ -263,12 +271,40 @@ export function registerDashboardRpc(
         return loginFailure(profile, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
       }
 
-      const verified = await auth.status(input.profileID)
-      if (!verified.signedIn) {
-        return await loginFailure(profile, capture.stderr || `login did not complete for profile ${input.profileID}`, capture.url)
+      const primaryVerified = await auth.status(input.profileID)
+      if (!primaryVerified.signedIn) {
+        return await loginFailure(profile, capture.stderr || `primary login did not complete for profile ${input.profileID}`, capture.url)
       }
 
-      return { ok: true, message: `signed in to profile ${input.profileID}`, signedIn: true, url: capture.url }
+      // Stage 2: auxiliary sign-in under the aux home so agy writes its token
+      // into the auxiliary gemini dir (<profile.home>/aux-home/.gemini),
+      // which the auxiliary agy connection reads with --gemini-dir. Skip when
+      // the aux dir is already signed in.
+      let stage: "primary" | "auxiliary" | undefined = "primary"
+      const auxHomeDir = join(profile.home, "aux-home")
+      const auxEnv = buildProfileEnvironment({
+        baseEnv: process.env,
+        profileHome: auxHomeDir,
+        blockedVariables: S1_BLOCKED_ENV_VARIABLES,
+        isDefaultHome: false,
+      })
+      auxEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+      const auxSignedIn = await auxLoginStatus(auxEnv, auxHomeDir)
+      if (!auxSignedIn) {
+        let auxCapture: { code: number; stdout: string; stderr: string; url?: string }
+        try {
+          auxCapture = await spawnAgyLogin(auxHomeDir, auxEnv, input.code)
+        } catch (error) {
+          return loginFailure(profile, `auxiliary login process failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        const auxVerified = await auxLoginStatus(auxEnv, auxHomeDir)
+        if (!auxVerified) {
+          return await loginFailure(profile, auxCapture.stderr || `auxiliary login did not complete for profile ${input.profileID}`, auxCapture.url)
+        }
+        stage = "auxiliary"
+      }
+
+      return { ok: true, message: `signed in to profile ${input.profileID}`, signedIn: true, url: capture.url, stage }
     },
 
     profileLoginStatus: async (input) => {
@@ -337,6 +373,27 @@ async function loginFailure(
     void removeProfileHome(profile.home, profile.id)
   }
   return { ok: false, message, manualCommand: `HOME="${profile.home}" agy login --no-browser`, ...(url === undefined ? {} : { url }) }
+}
+
+/** Checks whether the auxiliary gemini dir is already signed in by running
+ * `agy login --status` under the aux home environment. `agy login` does not
+ * accept --gemini-dir, so HOME must be `<profile.home>/aux-home` so agy reads
+ * and writes credentials at `<profile.home>/aux-home/.gemini/antigravity-cli/`
+ * — the same dir the auxiliary connection reads with --gemini-dir. */
+async function auxLoginStatus(env: NodeJS.ProcessEnv, cwd: string): Promise<boolean> {
+  let result: CommandResult
+  try {
+    result = await runCommand({
+      command: "agy",
+      args: ["login", "--status"],
+      cwd,
+      env,
+      timeoutMs: LOGIN_STATUS_TIMEOUT_MS,
+    })
+  } catch {
+    return false
+  }
+  return result.code === 0
 }
 
 function shapeSaveResult(result: SaveResult) {

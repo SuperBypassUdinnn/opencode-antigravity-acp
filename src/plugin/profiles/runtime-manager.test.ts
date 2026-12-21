@@ -59,6 +59,7 @@ function makeManager(overrides: {
   registry: ChildRegistry
   getSpawnCount: () => number
   getSpawnedEnvs: () => NodeJS.ProcessEnv[]
+  getSpawnedArgs: () => string[][]
   spawnedFakes: ReturnType<typeof createFakeAgy>[]
 } {
   const storage = new Map<string, unknown>()
@@ -76,9 +77,11 @@ function makeManager(overrides: {
   let spawnCount = 0
   const spawnedFakes: ReturnType<typeof createFakeAgy>[] = []
   const spawnedEnvs: NodeJS.ProcessEnv[] = []
+  const spawnedArgs: string[][] = []
   const spawnProcess: SpawnAcpProcess = (opts) => {
     spawnCount += 1
     spawnedEnvs.push(opts.env ?? {})
+    spawnedArgs.push(opts.args ?? [])
     const fake = createFakeAgy("catalog")
     spawnedFakes.push(fake)
     return fake
@@ -95,7 +98,16 @@ function makeManager(overrides: {
     buildProfileEnvironment,
     autoCompactOverride: overrides.autoCompactOverride,
   })
-  return { manager, storage: opencodeStorage, sessionBindings, registry, getSpawnCount: () => spawnCount, getSpawnedEnvs: () => spawnedEnvs, spawnedFakes }
+  return {
+    manager,
+    storage: opencodeStorage,
+    sessionBindings,
+    registry,
+    getSpawnCount: () => spawnCount,
+    getSpawnedEnvs: () => spawnedEnvs,
+    getSpawnedArgs: () => spawnedArgs,
+    spawnedFakes,
+  }
 }
 
 function stackInfo(id: string, home: string): ProfileInfo {
@@ -250,6 +262,82 @@ describe("ProfileRuntimeManager spawn environment", () => {
     expect(env.HOME).toBe("/state/profiles/alpha/home")
     expect(env.AGY_ADC_AUTH).toBeUndefined()
     expect(env.PATH).toBe("/bin")
+    await manager.dispose()
+  })
+})
+
+describe("ProfileRuntimeManager mcp scope for named profiles (Decision 1)", () => {
+  // With agy 1.6.0, --gemini-dir redirects credential lookup too, so a named
+  // profile must run with mcpScope "inherit" (no --gemini-dir) so agy resolves
+  // state AND credentials under the profile HOME, unless acp_gemini_dir is
+  // explicitly set, in which case explicit config wins for both builtin and
+  // named profiles.
+  function makeScopeManager(transportConfig: Partial<AcpTransportConfig>) {
+    return makeManager({ transportConfig })
+  }
+
+  it("forces mcpScope inherit and passes no --gemini-dir for a named profile when acp_gemini_dir is unset", async () => {
+    const { manager, getSpawnedArgs, getSpawnedEnvs } = makeScopeManager({
+      mcpScope: "managed",
+      geminiDir: "",
+    } as Partial<AcpTransportConfig>)
+    const stack = manager.getStack(stackInfo("alpha", "/state/profiles/alpha/home"))
+    await stack.transport.ensureConnection()
+    expect(getSpawnedArgs()[0]!.some((a: string) => a === "--gemini-dir")).toBe(false)
+    expect(getSpawnedEnvs()[0]!.HOME).toBe("/state/profiles/alpha/home")
+    await manager.dispose()
+  })
+
+  it("keeps the configured managed scope and passes --gemini-dir for the builtin default", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ag-scope-managed-"))
+    roots.push(root)
+    const previous = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = root
+    let manager: ProfileRuntimeManager | undefined
+    try {
+      const { manager: mgr, getSpawnedArgs } = makeScopeManager({
+        mcpScope: "managed",
+        geminiDir: "",
+      } as Partial<AcpTransportConfig>)
+      manager = mgr
+      const stack = manager.getStack(stackInfo("default", "/real/home"))
+      await stack.transport.ensureConnection()
+      const args = getSpawnedArgs()[0]!
+      expect(args.some((a: string) => a === "--gemini-dir")).toBe(true)
+      expect(args[args.indexOf("--gemini-dir") + 1]).toBe(join(root, "opencode", "antigravity-acp", "gemini"))
+    } finally {
+      process.env.XDG_DATA_HOME = previous
+      await manager?.dispose()
+    }
+  })
+
+  it("respects an explicitly set acp_gemini_dir for a named profile (explicit config beats inherit)", async () => {
+    const explicitDir = mkdtempSync(join(tmpdir(), "ag-explicit-gemini-"))
+    roots.push(explicitDir)
+    const { manager, getSpawnedArgs } = makeScopeManager({
+      mcpScope: "custom",
+      geminiDir: explicitDir,
+    } as Partial<AcpTransportConfig>)
+    const stack = manager.getStack(stackInfo("alpha", "/state/profiles/alpha/home"))
+    await stack.transport.ensureConnection()
+    const args = getSpawnedArgs()[0]!
+    expect(args).toContain("--gemini-dir")
+    expect(args).toContain(explicitDir)
+    await manager.dispose()
+  })
+
+  it("respects an explicitly set acp_gemini_dir for the builtin default", async () => {
+    const explicitDir = mkdtempSync(join(tmpdir(), "ag-explicit-gemini-"))
+    roots.push(explicitDir)
+    const { manager, getSpawnedArgs } = makeScopeManager({
+      mcpScope: "custom",
+      geminiDir: explicitDir,
+    } as Partial<AcpTransportConfig>)
+    const stack = manager.getStack(stackInfo("default", "/real/home"))
+    await stack.transport.ensureConnection()
+    const args = getSpawnedArgs()[0]!
+    expect(args).toContain("--gemini-dir")
+    expect(args).toContain(explicitDir)
     await manager.dispose()
   })
 })
