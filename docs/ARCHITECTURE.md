@@ -190,6 +190,17 @@ reports diagnostics (`invalid-json`, `invalid-value`, `legacy-key`,
 `requestCapped`, which applies the 60-second timeout and kills the agy child on
 timeout so a stalled setup cannot leave an orphaned process.
 
+### 12. Headless question delivery
+
+agy 1.6.0 emits `ask_question` as a tool call plus an `elicitation/create`. In
+headless turns the plugin rejects the elicitation (no client to answer it), and
+agy 1.6.0 can then leave the tool call pending instead of falling back on its
+own. The runtime detects the pending headless `ask_question` tool call and
+completes it through a client-to-server `session/update`
+(`AcpConnection.notifyToolCallUpdate`), so agy proceeds, delivers the question
+text to the user, and ends the turn cleanly. Interactive elicitation flows are
+unchanged.
+
 ## Request Flow
 
 ### 1. Interception and registration
