@@ -92,6 +92,26 @@ credential files. `opencode auth login google` remains owned by OpenCode core; a
 owns its own sign-in through `agy login`. No token, account identifier, or
 credential backup content is logged by the plugin.
 
+## Named profiles: sign in twice (primary and auxiliary)
+
+agy resolves its state and OAuth credentials under the directory given by
+`--gemini-dir` (which also redirects credential lookup; agy offers no separate
+credential-path setting). Named profiles therefore run with `mcp_scope`
+`inherit`: agy state and credentials live inside the profile HOME, so a named
+profile works out of the box with its own sign-in.
+
+Consequences when upgrading an existing named profile:
+
+- Sign in again through the dashboard (`/antigravity` -> Profiles -> Login).
+  The login runs twice: once for the profile's primary HOME and once for its
+  auxiliary home (`<profile.home>/aux-home`), which backs the auxiliary
+  title/compaction/generate connection. Both sign-ins use the same Google
+  account; the auxiliary one can be skipped later via the same Login action if
+  it is ever missing.
+- agy conversation state from the previous layout does not migrate; the first
+  turn after the sign-in starts a fresh agy session. OpenCode-side transcripts
+  are unaffected.
+
 ## Rollback
 
 Rollback is via the old npm package (`opencode-antigravity-auth`), which remains
