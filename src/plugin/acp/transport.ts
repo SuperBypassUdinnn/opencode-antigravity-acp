@@ -217,6 +217,11 @@ export interface AcpTransportConfig {
   permissionWaitMs?: number
   mcp?: McpCatalog
   forms?: FormGateway
+  // Whether the host exposes a form-capable client surface (`ctx.session.form`).
+  // When false, turns are headless for elicitation purposes: no client is able
+  // to answer an elicitation form, so agy falls back to the numbered text
+  // question instead of waiting on a form nobody can fill.
+  formsAvailable?: boolean
   // Whether auxiliary (title/compaction/generate) requests proceed through agy
   // ("agy") or are rejected locally before spawning ("skip").
   auxRequests?: "agy" | "skip"
@@ -376,10 +381,15 @@ export class AcpTransport {
     }
     const agentHeader = headers.get("x-opencode-agent") ?? undefined
     const mode = resolveAcpMode(agentHeader, requestKind)
-    // A turn is headless when OpenCode does not identify its client (the
-    // `x-opencode-client` header sent by `opencode run` is absent). Headless
-    // turns never elicit a form: agy falls back to the numbered text question.
-    const headless = headers.get("x-opencode-client") === null
+    // A turn is headless when there is no interactive client able to answer an
+    // elicitation form: `x-opencode-client` is absent (headless/direct callers),
+    // or the host exposes no form-capable client surface (`formsAvailable`).
+    // `opencode run` sends `x-opencode-client` but runs without an interactive
+    // form client, so it is headless for elicitation purposes and agy falls
+    // back to the numbered text question instead of waiting on an unanswered
+    // form (which previously left the ask_question tool call pending and hung
+    // the turn).
+    const headless = headers.get("x-opencode-client") === null || this.config.formsAvailable === false
 
     const toolParts = this.config.toolParts
     const synthesizer = new SseSynthesizer({

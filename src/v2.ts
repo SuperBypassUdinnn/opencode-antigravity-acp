@@ -217,6 +217,12 @@ export const AntigravityV2Plugin = Plugin.define({
       sessionForm !== null && typeof sessionForm === "object"
         ? (sessionForm as AcpFormAPI)
         : undefined
+    // The host exposes a form-capable client surface (`ctx.session.form`) only
+    // for interactive clients (the TUI). Headless clients such as `opencode run`
+    // have no form client to answer an elicitation, so the transport treats the
+    // turn as headless for elicitation purposes and agy falls back to the
+    // numbered text question. This keeps interactive elicitation untouched.
+    const formsAvailable = formAPI !== undefined
     const acpFormGateway = createOpencodeFormGateway({
       form:
         formAPI ?? {
@@ -257,6 +263,7 @@ export const AntigravityV2Plugin = Plugin.define({
       toolNarration: narrationMode,
       auxRequests: acpConfig.acp_aux_requests,
       ...(toolParts ? { toolParts } : {}),
+      formsAvailable,
       onDiagnostic,
     }
     const manager = new ProfileRuntimeManager({

@@ -195,11 +195,14 @@ timeout so a stalled setup cannot leave an orphaned process.
 agy 1.6.0 emits `ask_question` as a tool call plus an `elicitation/create`. In
 headless turns the plugin rejects the elicitation (no client to answer it), and
 agy 1.6.0 can then leave the tool call pending instead of falling back on its
-own. The runtime detects the pending headless `ask_question` tool call and
-completes it through a client-to-server `session/update`
-(`AcpConnection.notifyToolCallUpdate`), so agy proceeds, delivers the question
-text to the user, and ends the turn cleanly. Interactive elicitation flows are
-unchanged.
+own. A turn is headless when the `x-opencode-client` header is absent or the
+host exposes no form-capable client surface (`ctx.session.form`); `opencode run`
+sends the client header but runs without an interactive form client, so it is
+headless for elicitation purposes. The runtime detects the pending headless
+`ask_question` tool call and completes it through a client-to-server
+`session/update` (`AcpConnection.notifyToolCallUpdate`), so agy proceeds,
+delivers the question text to the user, and ends the turn cleanly. Interactive
+elicitation flows are unchanged.
 
 ## Request Flow
 

@@ -11,6 +11,7 @@ import type { SpawnAcpProcess } from "./connection"
 import { AcpTransport, type AcpTransportConfig, resolveAcpMode, resolveAcpThinkingTier, resolveAcpThoughtLevel, synthesizerDisplayMode, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
+import type { AcpElicitationRequest, AcpElicitationResult } from "./ports"
 import { ChildRegistry } from "./child-registry"
 import { managedGeminiDir } from "../config/schema"
 
@@ -1511,6 +1512,123 @@ describe("resolveAcpMode", () => {
 
   it("sends undefined for the plan agent on an aux title turn", () => {
     expect(resolveAcpMode("plan", "title")).toBeUndefined()
+  })
+})
+
+describe("AcpTransport headless determination (opencode run)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("treats an opencode run turn as headless and delivers the question text", async () => {
+    // opencode run sends x-opencode-client (it is an OpenCode client) but runs
+    // without an interactive form client, so it must be headless for
+    // elicitation purposes. `formsAvailable: false` models the missing form-
+    // capable client surface; with it the turn is headless even though the
+    // client header is present.
+    const formRequest = vi.fn(
+      async (
+        _elicitation: unknown,
+        meta: { openCodeSessionID: string; headless: boolean },
+      ): Promise<AcpElicitationResult> => ({
+        action: "error",
+        message: "elicitation is not available in this run",
+      }),
+    )
+    const fake = createFakeAgy("elicit-headless")
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), formsAvailable: false },
+      cwd: "/tmp/agy-acp-transport-headless-test",
+      spawnProcess: () => fake,
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    try {
+      const res = await post(
+        transport,
+        "gemini-4-neon-high",
+        { contents: contents("ping") },
+        true,
+        {
+          "x-opencode-session-id": "ses_run",
+          "x-opencode-acp-kind": "primary",
+          "x-opencode-client": "opencode",
+        },
+      )
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      // agy falls back to the numbered text question and ends the turn.
+      expect(text).toContain("Should I pick X or Y? [1] X, [2] Y")
+      expect(text).toContain('"finishReason":"STOP"')
+      // The headless flag was forwarded to the form gateway (elicitation declined).
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      const [, meta] = formRequest.mock.calls[0]!
+      expect(meta).toEqual({ openCodeSessionID: "ses_run", headless: true })
+      expect(fake.elicitationResults).toHaveLength(1)
+      expect(fake.elicitationResults[0]).toEqual({
+        action: "error",
+        message: "elicitation is not available in this run",
+      })
+      // The pending ask_question tool call was answered so agy does not hang.
+      expect(fake.clientToolResults).toHaveLength(1)
+      const toolResult = fake.clientToolResults[0] as {
+        update?: { sessionUpdate?: string; toolCallId?: string }
+        sessionId?: string
+      }
+      expect(toolResult.update?.sessionUpdate).toBe("tool_call_update")
+      expect(toolResult.update?.toolCallId).toBe("call_1")
+      expect(toolResult.sessionId).toBe("fake-session-1")
+    } finally {
+      await transport.dispose()
+    }
+  })
+
+  it("keeps the interactive (TUI) turn non-headless so a form is created", async () => {
+    const calls: Array<{ openCodeSessionID: string; headless: boolean }> = []
+    const formRequest = vi.fn(
+      async (
+        _elicitation: unknown,
+        meta: { openCodeSessionID: string; headless: boolean },
+      ): Promise<AcpElicitationResult> => {
+        calls.push(meta)
+        // Non-headless: the gateway proceeds to create a form instead of declining.
+        return { action: "accept", content: { q1: "a" } }
+      },
+    )
+    const fake = createFakeAgy("elicit-accept")
+    const transport = new AcpTransport({
+      config: { ...spawnOpts(), formsAvailable: true },
+      cwd: "/tmp/agy-acp-transport-interactive-test",
+      spawnProcess: () => fake,
+      forms: { request: formRequest, cancelAll: async (): Promise<void> => undefined },
+    })
+    try {
+      const res = await post(
+        transport,
+        "gemini-4-neon-high",
+        { contents: contents("ping") },
+        true,
+        {
+          "x-opencode-session-id": "ses_ui",
+          "x-opencode-acp-kind": "primary",
+          "x-opencode-client": "opencode-tui",
+        },
+      )
+      expect(res.status).toBe(200)
+      await res.text()
+      // Interactive elicitation is untouched: the form gateway is invoked with
+      // headless: false, so it proceeds to create a form rather than declining.
+      expect(formRequest).toHaveBeenCalledTimes(1)
+      expect(calls).toEqual([{ openCodeSessionID: "ses_ui", headless: false }])
+      // The accept answer completes the elicitation and ends the turn.
+      expect(fake.elicitationResults).toHaveLength(1)
+      expect(fake.elicitationResults[0]).toEqual({ action: "accept", content: { q1: "a" } })
+    } finally {
+      await transport.dispose()
+    }
   })
 })
 
