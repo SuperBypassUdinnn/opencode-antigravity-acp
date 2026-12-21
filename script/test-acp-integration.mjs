@@ -249,6 +249,13 @@ async function startServer(extraConfig, reuseDir = false) {
   if (profileHome) {
     antigravityConfig.profiles = { live: { home: profileHome } }
     antigravityConfig.default_profile = "live"
+    // --gemini-dir also redirects credential lookup (live-run finding): align the
+    // managed state dir with the profile HOME so the owner's login is visible.
+    antigravityConfig.acp_gemini_dir = profileHome + "/.gemini"
+    // Managed scope would override acp_gemini_dir with the XDG data dir,
+    // and gemini-dir also redirects credential lookup (live-run finding):
+    // inherit makes agy resolve state AND credentials under the profile HOME.
+    antigravityConfig.acp_mcp_scope = "inherit"
   }
   writeFileSync(join(config, "antigravity.json"), JSON.stringify(antigravityConfig))
   const mcpServers = {}
@@ -631,6 +638,11 @@ async function scenarioQuestionHeadless() {
 }
 
 const ACP_NATIVE_CONTEXT_LIMIT = 1048576 // antigravity-gemini-4-neon / -hydrogen: context 1048576, output 262144
+// Task 10 (spec 7.3, S3): the advertised window is the S3-aligned value, not the raw
+// native window: deriveCompactionPlan publishes floor(native * 0.85) = 891289 for 1M
+// models, with the compaction trigger below it. The old OpenCode-default 200000 would
+// collapse the trigger to 180000.
+const ACP_ADVERTISED_CONTEXT_LIMIT = 891_289
 const OLD_COMPACTION_TRIGGER = 180000 // trigger under the old OpenCode-default limit of 200000
 const STREAMING_GAP_MS = 100 // minimum firstToken-to-streamed gap that counts as visible progressive delivery
 
@@ -655,26 +667,28 @@ async function scenarioCompactionTrigger() {
     const limit = window && window.limit
     const trigger = window && window.compactionTrigger
     const reserve = window && window.reserve
-    if (limit !== ACP_NATIVE_CONTEXT_LIMIT) {
+    if (limit !== ACP_ADVERTISED_CONTEXT_LIMIT) {
       return recordFinding(
         name,
         "FAIL",
-        `advertised context limit is ${JSON.stringify(limit)}, expected the native ${ACP_NATIVE_CONTEXT_LIMIT} ` +
-          `(the OpenCode default 200000 would collapse the compaction trigger to ${OLD_COMPACTION_TRIGGER}); raw context response: ${raw.slice(0, 600)}`,
+        `advertised context limit is ${JSON.stringify(limit)}, expected the S3-aligned advertised window ` +
+          `${ACP_ADVERTISED_CONTEXT_LIMIT} (floor of 85% of the native ${ACP_NATIVE_CONTEXT_LIMIT}, per Task 10 ` +
+          `alignment; the OpenCode default 200000 would collapse the compaction trigger to ${OLD_COMPACTION_TRIGGER}); ` +
+          `raw context response: ${raw.slice(0, 600)}`,
       )
     }
     if (typeof trigger !== "number" || !Number.isFinite(trigger) || trigger <= OLD_COMPACTION_TRIGGER || trigger > limit) {
       return recordFinding(
         name,
         "FAIL",
-        `compaction trigger ${JSON.stringify(trigger)} is not derived from the native limit ${limit} ` +
+        `compaction trigger ${JSON.stringify(trigger)} is not derived from the advertised limit ${limit} ` +
           `(expected a finite number well above the old ${OLD_COMPACTION_TRIGGER}, at most ${limit})`,
       )
     }
     return recordFinding(
       name,
       "PASS",
-      `context limit ${limit} (native Gemini 4 limit) with compaction trigger ${trigger}` +
+      `context limit ${limit} (S3-aligned advertised window) with compaction trigger ${trigger}` +
         (reserve != null ? ` (reserve ${reserve})` : "") +
         `, well above the old ${OLD_COMPACTION_TRIGGER} trigger`,
     )

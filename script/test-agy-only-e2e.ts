@@ -139,6 +139,13 @@ function buildConfigTree(base: string, extraConfig: Record<string, unknown> = {}
   if (profileHome) {
     antigravityConfig.profiles = { live: { home: profileHome } }
     antigravityConfig.default_profile = "live"
+    // --gemini-dir also redirects credential lookup (live-run finding): align the
+    // managed state dir with the profile HOME so the owner's login is visible.
+    antigravityConfig.acp_gemini_dir = profileHome + "/.gemini"
+    // Managed scope would override acp_gemini_dir with the XDG data dir,
+    // and gemini-dir also redirects credential lookup (live-run finding):
+    // inherit makes agy resolve state AND credentials under the profile HOME.
+    antigravityConfig.acp_mcp_scope = "inherit"
   }
   writeFileSync(join(config, "antigravity.json"), JSON.stringify(antigravityConfig))
   writeFileSync(join(config, "opencode.json"), JSON.stringify({
