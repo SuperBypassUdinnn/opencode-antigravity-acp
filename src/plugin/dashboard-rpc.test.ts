@@ -166,6 +166,13 @@ async function call<T>(handlers: Record<string, (input: unknown, context?: unkno
   return (await handlers[name]!(input, context)) as T
 }
 
+function expectNoUndefined(value: unknown, path: string): void {
+  if (value === undefined) throw new Error(`explicit undefined at ${path}`)
+  if (Array.isArray(value)) for (const [i, item] of value.entries()) expectNoUndefined(item, `${path}[${i}]`)
+  else if (value !== null && typeof value === "object")
+    for (const [k, v] of Object.entries(value)) expectNoUndefined(v, `${path}.${k}`)
+}
+
 describe("AntigravityDashboardRpc surface", () => {
   it("is a definition with the dashboard id and all fourteen methods", () => {
     expect(AntigravityDashboardRpc.id).toBe("antigravity.dashboard")
@@ -462,6 +469,40 @@ describe("registerDashboardRpc routing", () => {
     expect(result.ok).toBe(true)
   })
 
+  it("rpc outputs are json-strict with no explicitly-undefined keys", async () => {
+    const services = makeServices()
+    services.profiles.list.mockResolvedValueOnce([
+      { id: "default", home: "/home/default", builtin: true, ownership: "builtin", currentDefault: true },
+    ])
+    services.doctor.mockResolvedValueOnce({
+      agy: { path: "agy", version: "1.6.1", reachable: true },
+      acp: { available: true, capabilities: ["tools", "mcp"] },
+      benches: [],
+      config: { usable: true, diagnostics: [], ignoredKeys: [], provenance: {} },
+      migrationBackups: [],
+      legacyArtifacts: [],
+      compaction: { configured: "85%", bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },
+      toolParts: { mode: "narration", narration: "summary" },
+      staleSessionMappings: [],
+      renameWarnings: [],
+      incidents: [],
+    })
+    const ctx = registerRpc(services)
+    const handlers = await handlersOf(ctx)
+    // The live RPC encoder rejects explicitly-undefined keys (Expected JSON
+    // value): the status output carries activeProfile: undefined when the
+    // session runs on the default profile, and login.message is undefined
+    // while signed in.
+    for (const [method, input] of [
+      ["status", { sessionID: "ses_json_strict" }],
+      ["profiles", {}],
+      ["doctor", {}],
+    ] as const) {
+      const result = await call<unknown>(handlers, method, input)
+      expectNoUndefined(result, method)
+    }
+  })
+
   it("doctor returns the report without secret fields", async () => {
     const services = makeServices()
     const report: DoctorReport = {
@@ -484,7 +525,9 @@ describe("registerDashboardRpc routing", () => {
     const handlers = await handlersOf(ctx)
     const result = await call<DoctorReport>(handlers, "doctor", {})
     expect(services.doctor).toHaveBeenCalled()
-    expect(result).toBe(report)
+    // The JSON-ready wrapper round-trips the report, dropping undefined-valued
+    // keys; deep equality still holds against the source report.
+    expect(result).toEqual(report)
     expect("token" in result).toBe(false)
   })
 })

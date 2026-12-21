@@ -350,7 +350,35 @@ export function registerDashboardRpc(
     },
   }
 
-  return ctx.rpc.register(AntigravityDashboardRpc, handlers)
+  // The RPC JSON encoder rejects values containing explicitly-undefined keys
+  // ("Expected JSON value"), so every handler output passes through a JSON
+  // round-trip that drops them before registration.
+  const jsonReady = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+  type DashboardHandlerMap = RpcHandlers<typeof AntigravityDashboardRpc>
+  const wrap = <K extends keyof DashboardHandlerMap>(key: K): DashboardHandlerMap[K] => {
+    const handler = handlers[key]
+    return (async (
+      input: Parameters<DashboardHandlerMap[K]>[0],
+      context: Parameters<DashboardHandlerMap[K]>[1],
+    ) => jsonReady(await handler(input, context))) as DashboardHandlerMap[K]
+  }
+
+  return ctx.rpc.register(AntigravityDashboardRpc, {
+    status: wrap("status"),
+    profiles: wrap("profiles"),
+    profileCreate: wrap("profileCreate"),
+    profileSelect: wrap("profileSelect"),
+    profileSetDefault: wrap("profileSetDefault"),
+    profileDelete: wrap("profileDelete"),
+    profileRetryAfterReview: wrap("profileRetryAfterReview"),
+    profileLogin: wrap("profileLogin"),
+    profileLoginStatus: wrap("profileLoginStatus"),
+    quotaGet: wrap("quotaGet"),
+    settingsList: wrap("settingsList"),
+    settingsSave: wrap("settingsSave"),
+    migrate: wrap("migrate"),
+    doctor: wrap("doctor"),
+  })
 }
 
 function pickProfile(profile: ProfileInfo) {

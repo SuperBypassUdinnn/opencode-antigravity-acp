@@ -365,6 +365,8 @@ relative imports, and `import type` for type-only imports.
 - Doctor report (`/antigravity` -> Doctor) surfaces config diagnostics, stale
   mappings, benches, legacy artifacts, and tool-part mode without secrets. The
   on-demand collection omits optional fields whose value is undefined, since
-  the RPC JSON encoder rejects explicitly-undefined keys.
+  the RPC JSON encoder rejects explicitly-undefined keys. Every dashboard RPC
+  handler output passes through the same JSON round-trip at registration, so
+  no handler can emit an explicitly-undefined key.
   mappings, benches, legacy artifacts, and tool-part mode without secrets.
 - `settings doctor` and `settings migrate` are available through the dashboard.
