@@ -5,6 +5,13 @@ import type {
 } from "../ports"
 import { mapElicitationSchema, mapFormAnswer, type AcpFormField } from "../elicitation"
 
+// OpenCode's non-interactive `opencode run` client auto-cancels a pending form
+// with this message when the form is tagged `metadata.kind = "question"`. It
+// answers no form itself, so agy must receive an elicitation error and fall
+// back to its numbered text question instead of treating the question as
+// skipped by the user.
+const HEADLESS_RUN_CANCEL_MARKER = "non-interactive run cannot ask the user questions"
+
 /**
  * OpenCode adapter of the `FormGateway` port. It evaluates the question
  * permission, maps the agy elicitation schema to an OpenCode form, creates the
@@ -30,7 +37,7 @@ export function createOpencodeFormGateway(options: {
     get: (input: {
       sessionID: string
       formID: string
-    }) => Promise<{ state: { status: string; answer?: Record<string, unknown> } }>
+    }) => Promise<{ state: { status: string; answer?: Record<string, unknown>; message?: string } }>
     cancel: (input: {
       sessionID: string
       formID: string
@@ -39,7 +46,9 @@ export function createOpencodeFormGateway(options: {
   }
   events: AsyncIterable<{
     type: string
-    data?: { formID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
+    // OpenCode's `form.replied` and `form.cancelled` events carry the form id
+    // in `data.id` (verified against the v2.6.7 OpenAPI event schemas).
+    data?: { id?: string; sessionID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
   }>
   assert: (input: {
     sessionID: string
@@ -102,7 +111,10 @@ export function createOpencodeFormGateway(options: {
       const created = await form.create({
         sessionID: meta.openCodeSessionID,
         title: request.message,
-        metadata: { agySessionId: request.agySessionID },
+        // The built-in question tool tags its form with `metadata.kind =
+        // "question"`. `opencode run` uses that marker to send its headless
+        // cancellation message without failing the run.
+        metadata: { kind: "question", agySessionId: request.agySessionID },
         fields,
       })
       formID = created.id
@@ -134,7 +146,9 @@ export function createOpencodeFormGateway(options: {
       await cancelForm(meta.openCodeSessionID, formID)
       result = { action: "error", message: "the form request was abandoned" }
     } else if (settled.type === "cancelled") {
-      result = { action: "cancel" }
+      result = (await isHeadlessRunCancellation(meta.openCodeSessionID, formID))
+        ? { action: "error", message: "elicitation is not available in this run" }
+        : { action: "cancel" }
     } else {
       result = { action: "accept", content: mapFormAnswer(fields, settled.answer ?? {}) }
     }
@@ -147,6 +161,19 @@ export function createOpencodeFormGateway(options: {
       if (entry.sessionID !== openCodeSessionID) continue
       await cancelForm(openCodeSessionID, formID)
       pending.delete(formID)
+    }
+  }
+
+  async function isHeadlessRunCancellation(sessionID: string, formID: string): Promise<boolean> {
+    try {
+      const detail = await form.get({ sessionID, formID })
+      return (
+        detail.state.status === "cancelled" &&
+        typeof detail.state.message === "string" &&
+        detail.state.message.includes(HEADLESS_RUN_CANCEL_MARKER)
+      )
+    } catch {
+      return false
     }
   }
 
@@ -168,12 +195,12 @@ type SettledForm =
 async function waitForFormEvent(
   events: AsyncIterable<{
     type: string
-    data?: { formID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
+    data?: { id?: string; sessionID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
   }>,
   formID: string,
 ): Promise<SettledForm> {
   for await (const event of events) {
-    if (event.data?.formID !== formID) continue
+    if (event.data?.id !== formID) continue
     if (event.type === "form.replied") {
       return { type: "replied", answer: event.data.answer }
     }

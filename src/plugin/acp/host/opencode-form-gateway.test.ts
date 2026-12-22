@@ -7,7 +7,7 @@ import { createOpencodeFormGateway } from "./opencode-form-gateway"
 
 type FormEvent = {
   type: string
-  data?: { formID?: string; answer?: Record<string, unknown> }
+  data?: { id?: string; sessionID?: string; answer?: Record<string, unknown> }
 }
 
 function eventStream(): {
@@ -117,14 +117,14 @@ describe("createOpencodeFormGateway", () => {
     const { request, meta } = elicitationRequest()
 
     const promise = gateway.request(request, meta)
-    emit({ type: "form.replied", data: { formID: "frm_1", answer: { q1: "a" } } })
+    emit({ type: "form.replied", data: { id: "frm_1", answer: { q1: "a" } } })
     const result = await promise
     expect(result).toEqual({ action: "accept", content: { q1: "a" } })
     expect(createSpy).toHaveBeenCalledTimes(1)
     expect(createSpy.mock.calls[0]![0]!).toMatchObject({
       sessionID: "ses_1",
       title: "Pick one",
-      metadata: { agySessionId: "agy_1" },
+      metadata: { kind: "question", agySessionId: "agy_1" },
     })
     const fields = createSpy.mock.calls[0]![0]!.fields
     expect(fields).toHaveLength(1)
@@ -158,7 +158,7 @@ describe("createOpencodeFormGateway", () => {
       await vi.advanceTimersByTimeAsync(0)
       await vi.advanceTimersByTimeAsync(90_000)
       expect(settled).toBe(false)
-      emit({ type: "form.replied", data: { formID: "frm_1", answer: { q1: "a" } } })
+      emit({ type: "form.replied", data: { id: "frm_1", answer: { q1: "a" } } })
       const result = await promise
       expect(result).toEqual({ action: "accept", content: { q1: "a" } })
     } finally {
@@ -172,9 +172,33 @@ describe("createOpencodeFormGateway", () => {
     const { request, meta } = elicitationRequest()
 
     const promise = gateway.request(request, meta)
-    emit({ type: "form.cancelled", data: { formID: "frm_1" } })
+    emit({ type: "form.cancelled", data: { id: "frm_1" } })
     const result = await promise
     expect(result).toEqual({ action: "cancel" })
+  })
+
+  it("returns an error when the non-interactive run client auto-cancels the form", async () => {
+    const { stream, emit } = eventStream()
+    const { gateway } = buildGateway({
+      stream,
+      form: {
+        create: async () => ({ id: "frm_1" }),
+        get: async () => ({
+          state: {
+            status: "cancelled",
+            message:
+              "This non-interactive run cannot ask the user questions, so the question was cancelled. Continue without an answer; make reasonable assumptions and state them.",
+          },
+        }),
+        cancel: async () => undefined,
+      },
+    })
+    const { request, meta } = elicitationRequest()
+
+    const promise = gateway.request(request, meta)
+    emit({ type: "form.cancelled", data: { id: "frm_1" } })
+    const result = await promise
+    expect(result).toEqual({ action: "error", message: "elicitation is not available in this run" })
   })
 
   it("cancels and clears the pending form when the stream ends before settlement", async () => {
