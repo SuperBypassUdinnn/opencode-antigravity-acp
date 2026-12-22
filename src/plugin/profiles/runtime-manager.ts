@@ -239,6 +239,7 @@ export class ProfileRuntimeManager {
       baseEnv: this.baseEnv,
       profileHome: profile.home,
       blockedVariables: this.blockedVariables,
+      isDefaultHome: profile.builtin,
     })
     // The compaction override is applied only through this profile's spawn
     // environment; real HOME is never merged back in and the value never leaks

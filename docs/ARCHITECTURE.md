@@ -262,7 +262,11 @@ directories. Writes through a link reach the real user file.
 `S1_BLOCKED_ENV_VARIABLES` (always including `HOME` redirects and the credential
 state variables), retains unrelated host variables, and never falls back to real
 HOME. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` is pinned in non-default-HOME
-profile environments only (S8 result).
+profile environments only (S8 result). `ProfileRuntimeManager.createStack`
+passes `isDefaultHome: profile.builtin`, so the builtin `default` profile keeps
+its OS keyring login under the real HOME, including under the `managed` scope
+where `--gemini-dir` points at the plugin-managed Gemini root; named profiles
+stay pinned to file-based token storage under the profile HOME.
 
 ## Settings Service and Dashboard RPC
 

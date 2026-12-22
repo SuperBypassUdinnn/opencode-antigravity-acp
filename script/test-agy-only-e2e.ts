@@ -17,7 +17,7 @@
  */
 
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { createServer } from "node:net"
 import { dirname, join, resolve } from "node:path"
@@ -214,34 +214,154 @@ async function api(url: string, method: string, path: string, password: string |
   return result.output
 }
 
-async function runTurn(url: string, sessionID: string, prompt: string, password: string | null): Promise<{ code: number; output: string; errors: string }> {
-  return runCmd(
-    ["run", "--server", url, "--session", sessionID, "--model", "antigravity-acp/gemini-4-neon", "--format", "json", prompt],
-    RUN_TIMEOUT_MS,
-    { OPENCODE_PASSWORD: password ?? "" },
-  )
-}
-
 /** ------------------------------------------------------------------ */
 /* Criterion 1: default uses real HOME; named profile uses isolated HOME */
 /** ------------------------------------------------------------------ */
+
+interface SpawnRecord {
+  args: string[]
+  home: string | null
+  pin: string | null
+}
+
+/**
+ * Live plugin spawn probe: start an isolated OpenCode server with the built
+ * plugin, point agy_path at a recording wrapper that delegates non-ACP probes
+ * to the real agy, trigger one turn, and return the ACP child's recorded argv
+ * and spawn environment. No credentials are copied and no live turn needs to
+ * succeed: the wrapper records the spawn and exits after the ACP invocation.
+ */
+async function probeProfileSpawn(
+  label: string,
+  config: (base: string) => Record<string, unknown>,
+  agyPath: string,
+  matches: (record: SpawnRecord, base: string) => boolean,
+): Promise<{ records: SpawnRecord[]; matching?: SpawnRecord; base: string }> {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), `agy-e2e-c1-${label}-`)))
+  try {
+    buildConfigTree(base)
+    const recordPath = join(base, "invocations.jsonl")
+    const wrapperPath = join(base, "agy-wrapper.cjs")
+    writeFileSync(
+      wrapperPath,
+      `#!${process.execPath}
+const fs = require("node:fs")
+const { spawnSync } = require("node:child_process")
+const args = process.argv.slice(2)
+if (args[0] !== "acp") {
+  const result = spawnSync(${JSON.stringify(agyPath)}, args, { stdio: "inherit" })
+  process.exit(result.status ?? 1)
+}
+fs.appendFileSync(${JSON.stringify(recordPath)}, JSON.stringify({
+  args,
+  home: process.env.HOME ?? null,
+  pin: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? null,
+}) + "\\n")
+process.exit(1)
+`,
+    )
+    chmodSync(wrapperPath, 0o755)
+    writeFileSync(
+      join(base, "config", "opencode", "antigravity.json"),
+      JSON.stringify({
+        agy_path: wrapperPath,
+        acp_min_version: "1.5.22",
+        acp_mcp_scope: "managed",
+        acp_permission_fallback: "deny",
+        ...config(base),
+      }),
+    )
+    const { url, kill } = await startServer(base)
+    const turnChild = { proc: undefined as ReturnType<typeof spawn> | undefined }
+    try {
+      const password = await readPassword(join(base, "serve.log"))
+      const sessionID = `ses_c1_${label}`
+      await api(url, "POST", "/api/session", password, { id: sessionID })
+      // Start the turn without awaiting it: the recording wrapper exits right
+      // after logging the ACP spawn, so waiting for the failed turn only adds
+      // retry latency. The spawn record is the assertion target.
+      turnChild.proc = spawn(
+        binary,
+        ["run", "--server", url, "--session", sessionID, "--model", "antigravity-acp/gemini-4-neon", "--format", "json", "Reply with exactly: C1_ENV"],
+        { env: { ...process.env, OPENCODE_PASSWORD: password ?? "" }, stdio: "ignore" },
+      )
+      const deadline = Date.now() + 20_000
+      let records: SpawnRecord[] = []
+      let matching: SpawnRecord | undefined
+      while (Date.now() < deadline) {
+        if (existsSync(recordPath)) {
+          records = readFileSync(recordPath, "utf8")
+            .split("\n")
+            .filter((line) => line.trim().length > 0)
+            .map((line) => JSON.parse(line) as SpawnRecord)
+          matching = records.find((record) => matches(record, base))
+          if (matching !== undefined) break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+      return { records, matching, base }
+    } finally {
+      try { turnChild.proc?.kill("SIGTERM") } catch { /* already exited */ }
+      kill()
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+}
 
 async function criterion1(input: CheckInput): Promise<{ status: Status; detail: string }> {
   const name = "criterion 1: default uses real HOME; named profile uses isolated HOME"
   if (!existsSync(input.agyPath)) {
     return record("1", name, "NOT PERFORMED", `agy binary not found at ${input.agyPath}; cannot run a live profile session`)
   }
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-e2e-c1-")))
   try {
-    buildConfigTree(base, input.env)
-    // This check needs a live OpenCode server plus a signed-in agy account at
-    // real HOME; without both it cannot establish the profile-vs-default HOME
-    // contract live. Report NOT PERFORMED rather than assume.
-    return record("1", name, "NOT PERFORMED", "live profile-vs-default HOME check requires a running OpenCode server with the plugin and a signed-in agy account at real HOME; unit tests cover the config loader and profile-home validation")
+    const defaultProbe = await probeProfileSpawn(
+      "default",
+      () => ({}),
+      input.agyPath,
+      (record, base) => record.args.includes(join(base, "data", "opencode", "antigravity-acp", "gemini")),
+    )
+    const def = defaultProbe.matching
+    const expectedHome = process.env.HOME ?? null
+    const defaultOk =
+      def !== undefined &&
+      def.home === expectedHome &&
+      def.pin === null
+
+    const namedProbe = await probeProfileSpawn(
+      "named",
+      (base) => {
+        const home = join(base, "profile-home-alpha")
+        mkdirSync(home, { recursive: true })
+        return { default_profile: "alpha", profiles: { alpha: { home } } }
+      },
+      input.agyPath,
+      (record, base) =>
+        record.home === join(base, "profile-home-alpha") && !record.args.some((arg) => arg.includes("aux-home")),
+    )
+    const named = namedProbe.matching
+    const namedOk =
+      named !== undefined &&
+      named.home === join(namedProbe.base, "profile-home-alpha") &&
+      named.pin === "true" &&
+      !named.args.includes("--gemini-dir")
+
+    if (!defaultOk || !namedOk) {
+      return record(
+        "1",
+        name,
+        "FAIL",
+        `default: ${def ? `home=${String(def.home)} pin=${String(def.pin)} args=${def.args.join(" ")}` : "no primary spawn record"}; named: ${named ? `home=${String(named.home)} pin=${String(named.pin)} args=${named.args.join(" ")}` : `no primary spawn record (${namedProbe.records.map((r) => r.args.join(" ")).join(" | ")})`}`,
+      )
+    }
+    return record(
+      "1",
+      name,
+      "PASS",
+      `default HOME=${String(def.home)} without AGY_CLI_FORCE_FILE_TOKEN_STORAGE and with managed --gemini-dir; named HOME=${String(named.home)} pinned to file token storage and inherited scope`,
+    )
   } catch (error) {
     return record("1", name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
-  } finally {
-    rmSync(base, { recursive: true, force: true })
   }
 }
 

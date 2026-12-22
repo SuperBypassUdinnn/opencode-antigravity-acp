@@ -285,6 +285,7 @@ describe("ProfileRuntimeManager mcp scope for named profiles (Decision 1)", () =
     await stack.transport.ensureConnection()
     expect(getSpawnedArgs()[0]!.some((a: string) => a === "--gemini-dir")).toBe(false)
     expect(getSpawnedEnvs()[0]!.HOME).toBe("/state/profiles/alpha/home")
+    expect(getSpawnedEnvs()[0]!.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("true")
     await manager.dispose()
   })
 
@@ -295,7 +296,7 @@ describe("ProfileRuntimeManager mcp scope for named profiles (Decision 1)", () =
     process.env.XDG_DATA_HOME = root
     let manager: ProfileRuntimeManager | undefined
     try {
-      const { manager: mgr, getSpawnedArgs } = makeScopeManager({
+      const { manager: mgr, getSpawnedArgs, getSpawnedEnvs } = makeScopeManager({
         mcpScope: "managed",
         geminiDir: "",
       } as Partial<AcpTransportConfig>)
@@ -305,10 +306,26 @@ describe("ProfileRuntimeManager mcp scope for named profiles (Decision 1)", () =
       const args = getSpawnedArgs()[0]!
       expect(args.some((a: string) => a === "--gemini-dir")).toBe(true)
       expect(args[args.indexOf("--gemini-dir") + 1]).toBe(join(root, "opencode", "antigravity-acp", "gemini"))
+      // The builtin default HOME keeps the OS keyring login: pinning file
+      // token storage would send agy to an empty file store and fail -32000.
+      expect(getSpawnedEnvs()[0]!.HOME).toBe("/real/home")
+      expect(getSpawnedEnvs()[0]!.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
     } finally {
       process.env.XDG_DATA_HOME = previous
       await manager?.dispose()
     }
+  })
+
+  it("pins file token storage for named profile spawns but not the builtin default", async () => {
+    const { manager, getSpawnedEnvs } = makeManager()
+    const named = manager.getStack(stackInfo("alpha", "/state/profiles/alpha/home"))
+    const builtin = manager.getStack(stackInfo("default", "/real/home"))
+    await named.transport.ensureConnection()
+    await builtin.transport.ensureConnection()
+    const envs = getSpawnedEnvs()
+    expect(envs[0]!.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("true")
+    expect(envs[1]!.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
+    await manager.dispose()
   })
 
   it("respects an explicitly set acp_gemini_dir for a named profile (explicit config beats inherit)", async () => {
