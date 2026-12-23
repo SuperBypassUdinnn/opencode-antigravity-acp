@@ -1,0 +1,247 @@
+import { spawn } from "node:child_process"
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+
+// Runtime packaging check for OpenCode 2.1.2 with the ACP-only plugin. It uses
+// a synthetic ACP agent and isolated config/data/state/home directories; no
+// real credentials are read or copied.
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+const binary = process.env.OPENCODE_BIN ?? "opencode"
+const packagePath = resolve(process.argv[2] ?? root)
+const distEntry = join(packagePath, "dist", "index.js")
+if (!existsSync(distEntry)) {
+  throw new Error(`Built package entrypoint missing at ${distEntry}; run npm run build first`)
+}
+
+const temporary = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-acp-package-")))
+const config = join(temporary, "config", "opencode")
+const workspace = join(temporary, "workspace")
+const home = join(temporary, "home")
+const logPath = join(temporary, "fake-agy.jsonl")
+const loaderPackage = join(temporary, "loader")
+const fakeAgy = join(temporary, "fake-agy.mjs")
+mkdirSync(config, { recursive: true })
+mkdirSync(workspace)
+mkdirSync(home)
+mkdirSync(loaderPackage)
+copyFileSync(join(root, "script", "fixtures", "fake-agy.mjs"), fakeAgy)
+chmodSync(fakeAgy, 0o755)
+// OpenCode's loader resolves a directory plugin path to its root entrypoint,
+// while the installed package keeps its implementation under dist/.
+writeFileSync(
+  join(loaderPackage, "index.js"),
+  `export * from ${JSON.stringify(distEntry)}\nexport { default } from ${JSON.stringify(distEntry)}\n`,
+)
+writeFileSync(
+  join(loaderPackage, "package.json"),
+  JSON.stringify({ name: "antigravity-package-runtime-loader", type: "module", main: "index.js" }),
+)
+writeFileSync(logPath, "")
+writeFileSync(
+  join(config, "antigravity.json"),
+  JSON.stringify({
+    agy_path: fakeAgy,
+    acp_min_version: "1.5.22",
+    acp_mcp_scope: "managed",
+    acp_permission_fallback: "deny",
+  }),
+)
+writeFileSync(
+  join(config, "opencode.json"),
+  JSON.stringify({
+    plugins: [loaderPackage],
+    update: "disable",
+    snapshots: false,
+  }),
+)
+
+const env = {
+  ...process.env,
+  HOME: home,
+  XDG_CONFIG_HOME: join(temporary, "config"),
+  XDG_DATA_HOME: join(temporary, "data"),
+  XDG_CACHE_HOME: join(temporary, "cache"),
+  XDG_STATE_HOME: join(temporary, "state"),
+  OPENCODE_CONFIG_DIR: config,
+  ANTIGRAVITY_FAKE_AGY_LOG: logPath,
+  // Ambient Google keys must never influence the packaged ACP check.
+  GOOGLE_API_KEY: "",
+  GOOGLE_GENERATIVE_AI_API_KEY: "",
+  GEMINI_API_KEY: "",
+}
+
+function run(args, timeoutMs = 60_000) {
+  return new Promise((accept, reject) => {
+    const child = spawn(binary, args, {
+      cwd: workspace,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    })
+    let output = ""
+    let errors = ""
+    const timer = setTimeout(() => {
+      try {
+        process.kill(-child.pid, "SIGTERM")
+      } catch {
+        // Already exited.
+      }
+      reject(new Error(`OpenCode timed out. ${errors.slice(-3000)}`))
+    }, timeoutMs)
+    child.stdout.on("data", (chunk) => {
+      output += chunk
+    })
+    child.stderr.on("data", (chunk) => {
+      errors += chunk
+    })
+    child.on("error", (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      if (code !== 0) {
+        reject(new Error(`OpenCode exited ${code}. ${errors.slice(-4000)} ${output.slice(-2000)}`))
+      } else {
+        accept({ output, errors })
+      }
+    })
+  })
+}
+
+function parseJsonLines(text) {
+  const trimmed = text.trim()
+  return trimmed.length === 0 ? [] : trimmed.split("\n").map((line) => JSON.parse(line))
+}
+
+function readJsonLines(path) {
+  return parseJsonLines(readFileSync(path, "utf8"))
+}
+
+try {
+  const version = await run(["--version"])
+  if (!/\bv?2\./.test(version.output)) {
+    throw new Error(`Expected OpenCode V2, got ${version.output.trim()}`)
+  }
+  console.log(`Runtime: ${version.output.trim()}`)
+
+  const catalog = await run(["models", "--standalone"])
+  const modelIDs = catalog.output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+  for (const expected of ["antigravity-acp/gemini-4-neon", "antigravity-acp/claude-sonnet-5-5"]) {
+    if (!modelIDs.includes(expected)) {
+      throw new Error(`ACP model ${expected} is missing from the model picker`)
+    }
+  }
+  if (modelIDs.some((id) => id.startsWith("google/antigravity-"))) {
+    throw new Error("Legacy native google Antigravity models must not be registered")
+  }
+  console.log("PASS ACP model catalog visible through the packaged plugin")
+
+  writeFileSync(logPath, "")
+  const prompt = "Run the packaged ACP round-trip check."
+  const result = await run([
+    "run",
+    "--standalone",
+    "--auto",
+    "--format",
+    "json",
+    "--model",
+    "antigravity-acp/gemini-4-neon#high",
+    prompt,
+  ])
+  const events = parseJsonLines(result.output)
+  if (events.some((event) => event.type === "error")) {
+    throw new Error("OpenCode emitted an error event")
+  }
+  const assistantText = events
+    .filter((event) => event.type === "text")
+    .map((event) => event.part?.text ?? "")
+    .join("")
+  if (!assistantText.includes("FAKE_AGY_REPLY: PACKAGED_PLUGIN_OK")) {
+    throw new Error(`Missing packaged ACP assistant text: ${result.output.slice(-2000)} ${result.errors.slice(-2000)}`)
+  }
+
+  const records = readJsonLines(logPath)
+  const spawns = records.filter((record) => record.kind === "spawn")
+  if (spawns.length === 0) {
+    throw new Error("Packaged plugin did not spawn the synthetic ACP agent")
+  }
+  for (const spawnRecord of spawns) {
+    if (spawnRecord.args?.[0] !== "acp") {
+      throw new Error(`Unexpected ACP agent arguments: ${JSON.stringify(spawnRecord.args)}`)
+    }
+    if (spawnRecord.home !== home) {
+      throw new Error(`ACP child did not receive the isolated HOME: ${String(spawnRecord.home)}`)
+    }
+    if (spawnRecord.pin !== null) {
+      throw new Error("Builtin default profile must not force file token storage")
+    }
+    if (spawnRecord.xdgConfigHome !== null || spawnRecord.xdgDataHome !== null) {
+      throw new Error("ACP child inherited blocked XDG credential/state environment variables")
+    }
+  }
+  const managedGeminiDir = join(temporary, "data", "opencode", "antigravity-acp", "gemini")
+  if (!spawns.some((record) => record.args.includes(managedGeminiDir))) {
+    throw new Error("Primary ACP child did not use the managed gemini directory")
+  }
+
+  const rpcs = records.filter((record) => record.kind === "rpc")
+  for (const method of [
+    "initialize",
+    "authenticate",
+    "session/new",
+    "session/set_model",
+    "session/set_config_option",
+    "session/prompt",
+  ]) {
+    if (!rpcs.some((record) => record.method === method)) {
+      throw new Error(`Packaged plugin did not send ACP ${method}`)
+    }
+  }
+  const authenticate = rpcs.find((record) => record.method === "authenticate")
+  if (authenticate?.params?.methodId !== "oauth-personal") {
+    throw new Error("ACP authenticate did not select the oauth-personal method")
+  }
+  const setModel = rpcs.find((record) => record.method === "session/set_model")
+  if (setModel?.params?.modelId !== "gemini-4-neon") {
+    throw new Error(`Unexpected ACP model selection: ${JSON.stringify(setModel?.params)}`)
+  }
+  const setConfig = rpcs.find(
+    (record) => record.method === "session/set_config_option"
+      && record.params?.configId === "thought_level"
+      && record.params?.value === "high",
+  )
+  if (setConfig === undefined) {
+    throw new Error("ACP variant was not forwarded as thought_level=high")
+  }
+  const prompts = records.filter((record) => record.kind === "prompt")
+  if (!prompts.some((record) => String(record.text).includes("packaged ACP round-trip check"))) {
+    throw new Error("Prompt text did not reach the synthetic ACP agent")
+  }
+  console.log("PASS packaged plugin loaded by OpenCode 2.1.2 and completed the ACP turn")
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exitCode = 1
+} finally {
+  if (process.env.KEEP_OPENCODE_PACKAGE_FIXTURE) {
+    console.log(`Runtime evidence: ${temporary}`)
+  } else {
+    rmSync(temporary, { recursive: true, force: true })
+  }
+}

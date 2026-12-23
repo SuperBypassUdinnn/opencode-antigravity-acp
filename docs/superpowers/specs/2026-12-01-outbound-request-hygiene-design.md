@@ -121,6 +121,6 @@ Currently, `sanitizeCompetingClientFingerprints()` only matches `/tools\.opencod
    - Update/add tests in `src/plugin/quota.test.ts` verifying `"X-Opencode-Client"` is absent from `retrieveUserQuotaSummary` and `fetchGeminiCliQuota` is skipped when `includeGeminiCliQuota` is `false`.
    - Update/add tests in `src/antigravity/oauth.test.ts`, `src/plugin/token.test.ts`, `src/plugin/search.test.ts`, and `src/constants.test.ts` for aligned `User-Agent` headers, unified `search.ts` envelope, and `2.36.0` fallback constants.
 2. **E2E / Live Verification (post-build)**:
-   - Run `npm run test:e2e:v2` and verify in `antigravity-debug-*.log` (with `OPENCODE_ANTIGRAVITY_DEBUG=1`) that outgoing `Headers` contain only allowlisted headers and `Body Preview` carries no `"You are an AI agent running in OpenCode"`, no `"custom environment"`, and an opaque `sessionId`.
+   - Run `npm run test:e2e:package` against the packaged plugin and OpenCode 2.1.2. The original native-request header/body assertions from this spec targeted the removed native inference path; after the ACP-only migration, outbound model traffic is owned by the `agy` child process and covered by the ACP runtime checks.
 
 

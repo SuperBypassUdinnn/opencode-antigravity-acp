@@ -1,1 +1,1 @@
-export { AntigravityTuiPlugin, default } from "./src/tui.ts"
+export { AntigravityTuiPlugin, default } from "./src/tui"

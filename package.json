@@ -57,7 +57,7 @@
         "test:ui": "vitest --ui",
         "test:coverage": "vitest run --coverage",
         "prepublishOnly": "npm run build",
-        "test:e2e:v2": "node script/test-opencode-v2.mjs",
+        "test:e2e:package": "node script/test-opencode-package.mjs",
         "test:e2e:acp": "node script/test-acp-integration.mjs",
         "test:e2e:agy-only": "npx tsx script/test-agy-only-e2e.ts"
     },
