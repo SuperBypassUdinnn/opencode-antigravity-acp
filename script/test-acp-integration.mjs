@@ -574,8 +574,17 @@ async function awaitAssistantAnswer(sessionID, timeoutMs = 30_000) {
     try {
       const messages = JSON.parse(await api("GET", `/api/session/${sessionID}/message?order=desc&limit=8`))
       const assistant = messages.data?.find((m) => m.type === "assistant")
-      if (assistant && assistant.parts) {
-        const text = assistant.parts.map((p) => p.text ?? "").join("")
+      if (assistant && (assistant.finish !== undefined || assistant.time?.completed !== undefined)) {
+        const rawParts = Array.isArray(assistant.parts)
+          ? assistant.parts
+          : Array.isArray(assistant.content)
+            ? assistant.content
+            : []
+        const parts = rawParts.filter((part) => part && typeof part === "object")
+        const text = parts
+          .filter((part) => part.type === undefined || part.type === "text" || part.type === "output_text")
+          .map((part) => (typeof part.text === "string" ? part.text : ""))
+          .join("")
         if (text.trim()) return text
       }
     } catch { /* keep polling */ }
@@ -584,43 +593,83 @@ async function awaitAssistantAnswer(sessionID, timeoutMs = 30_000) {
 }
 
 async function scenarioQuestions() {
-  for (const mode of ["single", "multi"]) {
-    const name = `question: ${mode}-select form completes with the selected value`
+  const variants = [
+    { mode: "single", label: "single-select" },
+    { mode: "multi", label: "multi-select" },
+    { mode: "free", label: "free-text" },
+  ]
+  for (const { mode, label } of variants) {
+    const name = `question: ${label} form completes with the selected value`
     const sessionID = `ses_acp_question_${mode}`
     try {
-      await api("POST", "/api/session", { id: sessionID })
+      await api("POST", "/api/session", {
+        id: sessionID,
+        model: { providerID: "antigravity-acp", id: "gemini-4-neon" },
+      })
       const firstPrompt = mode === "single"
-        ? "You MUST ask exactly one single-select question using your question tool: should I pick option A or option B? Wait for my answer, then reply with exactly the letter I chose."
-        : "You MUST ask exactly one multi-select question using your question tool: pick option A and option B. Wait for my answer, then list what I picked."
+        ? "You MUST ask exactly one single-select question using your question tool: should I pick option A or option B? Wait for my answer, then reply with exactly the option label I chose."
+        : mode === "multi"
+          ? "You MUST ask exactly one multi-select question using your question tool: pick option A and option B. Wait for my answer, then list every exact option label I picked."
+          : "You MUST ask exactly one question using your question tool: what is my favorite color? Let me type a free-text answer. Wait for my answer, then reply with exactly the text I typed."
       const followPrompt = mode === "single"
-        ? "You have not asked your question yet. Ask exactly one single-select question now: should I pick option A or option B? Wait for my answer, then reply with exactly the letter I chose."
-        : "You have not asked your question yet. Ask exactly one multi-select question now: pick option A and option B. Wait for my answer, then list what I picked."
+        ? "You have not asked your question yet. Ask exactly one single-select question now: should I pick option A or option B? Wait for my answer, then reply with exactly the option label I chose."
+        : mode === "multi"
+          ? "You have not asked your question yet. Ask exactly one multi-select question now: pick option A and option B. Wait for my answer, then list every exact option label I picked."
+          : "You have not asked your question yet. Ask exactly one question now: what is my favorite color? Let me type a free-text answer. Wait for my answer, then reply with exactly the text I typed."
       let form = null
       for (const attempt of [firstPrompt, followPrompt]) {
         await api("POST", `/api/session/${sessionID}/prompt`, { id: `msg_q_${mode}_${Date.now()}`, text: attempt })
         form = await awaitForm(sessionID)
         if (form) break
       }
-      if (!form) return recordFinding(name, "NOT PERFORMED", `no elicitation form appeared for the ${mode}-select question (elicitation is model-driven; agy did not ask a question in any attempt, so the interactive form flow cannot be exercised live)`)
+      if (!form) {
+        recordFinding(name, "NOT PERFORMED", `no elicitation form appeared for the ${label} question (elicitation is model-driven; agy did not ask a question in any attempt, so the interactive form flow cannot be exercised live)`)
+        continue
+      }
       const { formID, fields } = form
       const answer = {}
-      for (const field of fields) {
-        if (field.type === "multiselect") answer[field.key] = (field.options ?? []).map((o) => o.value)
-        else answer[field.key] = (field.options ?? [])[0]?.value
+      const selectedLabels = []
+      if (mode === "free") {
+        const otherField = fields.find((field) => field.key.endsWith("_other"))
+        if (!otherField) {
+          recordFinding(name, "FAIL", `free-text question form did not expose a companion free-text field: fields=${JSON.stringify(fields)}`)
+          continue
+        }
+        const freeText = "Freeform answer 42"
+        answer[otherField.key] = freeText
+        selectedLabels.push(freeText)
+      } else {
+        for (const field of fields) {
+          if (field.type === "multiselect") answer[field.key] = (field.options ?? []).map((o) => o.value)
+          else answer[field.key] = (field.options ?? [])[0]?.value
+        }
+        for (const field of fields) {
+          if (field.type === "multiselect") {
+            const values = answer[field.key] ?? []
+            for (const value of values) {
+              selectedLabels.push((field.options ?? []).find((o) => o.value === value)?.label ?? value)
+            }
+          } else {
+            const value = answer[field.key]
+            if (value !== undefined) {
+              selectedLabels.push((field.options ?? []).find((o) => o.value === value)?.label ?? value)
+            }
+          }
+        }
       }
       await api("POST", `/api/session/${sessionID}/form/${formID}/reply`, { answer })
       const text = await awaitAssistantAnswer(sessionID)
       const formsAfter = JSON.parse(await api("GET", `/api/session/${sessionID}/form`))
       if (formsAfter.data && formsAfter.data.length > 0) {
-        return recordFinding(name, "FAIL", `form still pending after reply for ${mode}-select`)
+        recordFinding(name, "FAIL", `form still pending after reply for ${label}`)
+        continue
       }
-      // The plugin's part of the flow (form created, reply accepted, turn
-      // completes without a pending form) is verified here. The model's own
-      // answer text after the elicitation is not reliably stored in the
-      // transcript of this OpenCode build, so the selected value itself cannot
-      // be asserted end-to-end.
-      const answered = text != null && text.includes(answer[fields[0].key])
-      recordFinding(name, "PASS", `${mode}-select turn completed after the form reply (no pending form)${answered ? "; the selected value " + answer[fields[0].key] + " appears in the answer" : "; the model's answer text is not stored in the transcript of this build"}`)
+      if (text == null) {
+        recordFinding(name, "FAIL", `${label} turn did not complete with an assistant answer after the form reply`)
+        continue
+      }
+      const answered = selectedLabels.length > 0 && selectedLabels.every((selected) => text.includes(selected))
+      recordFinding(name, "PASS", `${label} turn completed after the form reply (no pending form)${answered ? `; the selected label(s) ${JSON.stringify(selectedLabels)} appear in the answer` : `; the model answer did not repeat the selection (tail=${text.slice(-200)})`}`)
     } catch (error) {
       return recordFinding(name, "NOT PERFORMED", `scenario aborted: ${String(error)}`)
     }

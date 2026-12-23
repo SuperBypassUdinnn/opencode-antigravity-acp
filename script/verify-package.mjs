@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -73,31 +73,40 @@ try {
 
   writeFileSync(join(consumer, "runtime.mjs"), `
 import assert from "node:assert/strict"
-import plugin, { AntigravityCLIOAuthPlugin, GoogleOAuthPlugin } from ${JSON.stringify(packed.name)}
+import plugin, { AntigravityV2Plugin } from ${JSON.stringify(packed.name)}
 import directoryPlugin from "./node_modules/${packed.name}/index.js"
-import tui from "${packed.name}/tui"
-assert.equal(typeof tui.setup, "function")
+import tui, { AntigravityTuiPlugin } from "${packed.name}/tui"
+assert.equal(plugin.id, "opencode-antigravity-acp")
+assert.equal(plugin, AntigravityV2Plugin)
 assert.equal(typeof plugin.setup, "function")
-assert.equal(typeof plugin.server, "function")
-assert.equal(plugin.server, AntigravityCLIOAuthPlugin)
-assert.equal(typeof GoogleOAuthPlugin, "function")
+assert.equal("server" in plugin, false)
+assert.equal(tui.id, "opencode-antigravity-acp")
+assert.equal(tui, AntigravityTuiPlugin)
+assert.equal(typeof tui.setup, "function")
 assert.equal(directoryPlugin, plugin)
-console.log("PASS Node ESM import: default.setup, default.server, legacy exports, and root loader shim")
+console.log("PASS Node ESM import: ACP default/named plugin, TUI subpath, and root loader shim")
 `)
   console.log(run(process.execPath, ["runtime.mjs"], consumer).trim())
 
   writeFileSync(join(consumer, "consumer.mts"), `
-import plugin, { AntigravityCLIOAuthPlugin } from ${JSON.stringify(packed.name)}
-import type { Plugin } from "@opencode/plugin"
+import plugin, { AntigravityV2Plugin } from ${JSON.stringify(packed.name)}
+import tui, { AntigravityTuiPlugin } from "${packed.name}/tui"
+import type { Plugin as OpenCodePlugin } from "@opencode/plugin"
+import type { Plugin as TuiPlugin } from "@opencode/plugin/tui"
 type Assert<T extends true> = T
 type IsAny<T> = 0 extends (1 & T) ? true : false
+type PluginIdIsString = Assert<typeof plugin.id extends string ? true : false>
 type SetupContextIsTyped = Assert<IsAny<Parameters<typeof plugin.setup>[0]> extends false ? true : false>
-type ServerContextIsTyped = Assert<IsAny<Parameters<typeof plugin.server>[0]> extends false ? true : false>
-type ServerResultIsTyped = Assert<IsAny<Awaited<ReturnType<typeof plugin.server>>> extends false ? true : false>
-const setup: Plugin.Plugin["setup"] = plugin.setup
-const server: typeof AntigravityCLIOAuthPlugin = plugin.server
-void setup
-void server
+type SetupResultIsTyped = Assert<IsAny<Awaited<ReturnType<typeof plugin.setup>>> extends false ? true : false>
+type TuiSetupContextIsTyped = Assert<IsAny<Parameters<typeof tui.setup>[0]> extends false ? true : false>
+const pluginDefinition: OpenCodePlugin.Plugin = plugin
+const namedPlugin: typeof AntigravityV2Plugin = AntigravityV2Plugin
+const tuiDefinition: TuiPlugin.Definition = tui
+const namedTui: typeof AntigravityTuiPlugin = AntigravityTuiPlugin
+void pluginDefinition
+void namedPlugin
+void tuiDefinition
+void namedTui
 `)
   writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify({
     compilerOptions: {
@@ -125,12 +134,18 @@ const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, consumer)
 const program = ts.createProgram([...parsed.fileNames, ...declarations], parsed.options)
 const diagnostics = [...parsed.errors, ...ts.getPreEmitDiagnostics(program)]
 // Only these known upstream issues are exempt: extensionless imports in the
-// legacy SDK entrypoint and V2's AI provider missing json-schema declarations.
+// legacy SDK entrypoint, V2's AI provider missing json-schema declarations, and
+// optional TUI peer packages absent from a runtime-only consumer install.
+const optionalTuiPeers = ["@opencode/theme/tui", "@opentui/core", "@opentui/solid", "solid-js", "solid-js/store"]
+const tuiContext = join(consumer, "node_modules", "@opencode", "plugin", "dist", "tui")
 const knownUpstreamIssue = (diagnostic) => {
   const file = diagnostic.file?.fileName
+  const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\\n")
   return (diagnostic.code === 2835 && file === join(consumer, "node_modules", "@opencode-ai", "plugin", "dist", "index.d.ts"))
     || (diagnostic.code === 7016 && file === join(consumer, "node_modules", "@opencode", "plugin", "node_modules", "@ai-sdk", "provider", "dist", "index.d.ts")
-      && ts.flattenDiagnosticMessageText(diagnostic.messageText, "\\n").includes("module 'json-schema'"))
+      && message.includes("module 'json-schema'"))
+    || (diagnostic.code === 2307 && file !== undefined && file.startsWith(tuiContext)
+      && optionalTuiPeers.some((moduleName) => message.includes("Cannot find module '" + moduleName + "'")))
 }
 const failures = diagnostics.filter((diagnostic) => !knownUpstreamIssue(diagnostic))
 if (failures.length) throw new Error(ts.formatDiagnosticsWithColorAndContext(failures, {
@@ -138,7 +153,7 @@ if (failures.length) throw new Error(ts.formatDiagnosticsWithColorAndContext(fai
   getCurrentDirectory: () => consumer,
   getNewLine: () => "\\n",
 }))
-console.log("PASS NodeNext package declarations and consumer: " + declarations.length + " declarations; typed default.setup and default.server (" + diagnostics.length + " known upstream diagnostics excluded)")
+console.log("PASS NodeNext package declarations and consumer: " + declarations.length + " declarations; typed ACP plugin and TUI (" + diagnostics.length + " known upstream diagnostics excluded)")
 `)
   console.log(run(process.execPath, [declarationCheck], consumer).trim())
 
@@ -159,75 +174,13 @@ console.log("PASS NodeNext package declarations and consumer: " + declarations.l
     binary = resolve(binary)
   }
   assert.match(run(binary, ["--version"]).trim(), /^(?:opencode\s+)?v?2\.1\.2$/, "Packaging coverage requires the actual OpenCode 2.1.2 runtime")
-  // Capture each CLI invocation so prompt echoes cannot satisfy the existing
-  // harness's marker check: require actual assistant text and no error events.
-  const eventsPath = join(temporary, "cli-events.jsonl")
-  const capture = join(temporary, "capture-opencode.mjs")
-  writeFileSync(capture, `#!/usr/bin/env node
-import { spawnSync } from "node:child_process"
-import { appendFileSync } from "node:fs"
-const args = process.argv.slice(2)
-const result = spawnSync(${JSON.stringify(binary)}, args, { encoding: "utf8", timeout: 55_000, maxBuffer: 10 * 1024 * 1024 })
-if (args[0] === "run") appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify({ args, output: result.stdout, status: result.status }) + "\\n")
-process.stdout.write(result.stdout ?? "")
-process.stderr.write(result.stderr ?? result.error?.message ?? "")
-process.exit(result.status ?? 1)
-`)
-  chmodSync(capture, 0o755)
-  for (const authMode of ["legacy", "pool", "v2"]) {
-    writeFileSync(eventsPath, "")
-    const runtime = run(process.execPath, [join(root, "script", "test-opencode-v2.mjs"), installed], consumer, {
-      OPENCODE_BIN: capture,
-      KEEP_OPENCODE_V2_FIXTURE: "1",
-      OPENCODE_V2_TEST_AUTH: authMode,
-    })
-    console.log(runtime.trim())
-    const evidence = runtime.match(/^Runtime evidence: (.+)$/m)?.[1]
-    assert(evidence, "Runtime fixture did not provide its transport evidence")
-    const records = readFileSync(join(evidence, "requests.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line))
-    const cases = []
-    for (const record of records) {
-      if (record.kind === "fixture-setup") cases.push([])
-      else {
-        assert(cases.length, "Transport records arrived before fixture setup")
-        cases.at(-1).push(record)
-      }
-    }
-    const invocations = readFileSync(eventsPath, "utf8").trim().split("\n").map((line) => JSON.parse(line))
-    assert.equal(invocations.length, 4, "Expected streaming and tool cases for both model families")
-    assert.equal(cases.length, invocations.length, "Each CLI invocation must load the packaged plugin")
-    for (const [index, invocation] of invocations.entries()) {
-      assert.equal(invocation.status, 0)
-      const events = invocation.output.trim().split("\n").map((line) => JSON.parse(line))
-      assert(!events.some((event) => event.type === "error"), "OpenCode emitted an error event")
-      const tool = invocation.args.at(-1).includes("fixture-tool")
-      const marker = tool ? "TOOL_ROUND_TRIP_OK" : "PLUGIN_V2_OK"
-      assert(events.some((event) => event.type === "text" && event.part?.text?.includes(marker)), `No assistant text containing ${marker}`)
-      const gemini = invocation.args[invocation.args.indexOf("--model") + 1].includes("gemini")
-      const requests = cases[index].filter((record) => record.kind === "request")
-      assert(requests.length > 0, "Case did not reach the fixture transport")
-      for (const request of requests) {
-        assert.equal(request.model, gemini ? "gemini-3-flash" : "claude-opus-4-6-thinking")
-        const thinking = request.generationConfig?.thinkingConfig
-        if (gemini) assert.equal(thinking?.thinkingLevel?.toLowerCase(), "high")
-        else assert.equal(thinking?.thinking_budget, 32768)
-      }
-      if (tool) {
-        assert(events.some((event) => event.type === "tool_use" && event.part?.tool === "fixture_echo"
-          && event.part.state?.status === "completed" && event.part.state.input?.value === "tool-round-trip"
-          && event.part.state.output === "fixture-tool-result:tool-round-trip"), "Fixture tool did not return the expected result")
-        assert(cases[index].some((record) => record.kind === "tool" && record.value === "tool-round-trip"))
-        assert(requests.some((request) => request.toolRequested && !request.toolReturned))
-        assert(requests.some((request) => request.toolRequested && request.toolReturned))
-      }
-    }
-    console.log("PASS per-case model, variant, assistant text, and exact tool result; no CLI error events")
-  }
-  console.log("PASS packaged plugin on OpenCode 2.1.2")
+  console.log(run(process.execPath, [join(root, "script", "test-opencode-package.mjs"), installed], consumer, {
+    OPENCODE_BIN: binary,
+  }).trim())
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1
 } finally {
-  if (process.env.KEEP_OPENCODE_V2_FIXTURE) console.log(`Packaging evidence: ${temporary}`)
+  if (process.env.KEEP_OPENCODE_PACKAGE_FIXTURE) console.log(`Packaging evidence: ${temporary}`)
   else rmSync(temporary, { recursive: true, force: true })
 }

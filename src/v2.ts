@@ -217,11 +217,12 @@ export const AntigravityV2Plugin = Plugin.define({
       sessionForm !== null && typeof sessionForm === "object"
         ? (sessionForm as AcpFormAPI)
         : undefined
-    // The host exposes a form-capable client surface (`ctx.session.form`) only
-    // for interactive clients (the TUI). Headless clients such as `opencode run`
-    // have no form client to answer an elicitation, so the transport treats the
-    // turn as headless for elicitation purposes and agy falls back to the
-    // numbered text question. This keeps interactive elicitation untouched.
+    // The host exposes the server-side form bridge (`ctx.session.form`). This
+    // capability flag only says the form API exists; it does not identify the
+    // client. A headless `opencode run` client receives `form.created` and
+    // auto-cancels the form with a non-interactive cancellation message, which
+    // the form gateway translates into an elicitation error so agy falls back
+    // to its numbered text question.
     const formsAvailable = formAPI !== undefined
     const acpFormGateway = createOpencodeFormGateway({
       form:
@@ -236,7 +237,7 @@ export const AntigravityV2Plugin = Plugin.define({
         },
       events: ctx.event.subscribe({ signal: lifetime.signal }) as unknown as AsyncIterable<{
         type: string
-        data?: { formID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
+        data?: { id?: string; sessionID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
       }>,
       assert: async (input) => {
         await ctx.permission.assert({

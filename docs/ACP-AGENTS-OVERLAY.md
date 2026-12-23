@@ -40,12 +40,12 @@ Only `question` is bridged to OpenCode; no other OpenCode tools are exposed to a
 The initialize handshake advertises `clientCapabilities.elicitation = { form: {} }`, so agy asks questions through an `elicitation/create` server request instead of falling back to a numbered text question. The runtime routes `elicitation/create` to the `FormGateway` port:
 
 - `mapElicitationSchema` maps single-select (`oneOf` of `{ const, title }`) to a `string` field with options, multi-select (`type: "array"` with `items.anyOf`) to a `multiselect` field, and other string properties to plain `string` fields; required properties are marked required.
-- The gateway asserts the `question` permission (`ctx.permission.assert({ action: "question", resources: ["*"] })`, parity with the built-in question tool), creates the form through `ctx.session.form.create` with metadata carrying the agy session id, and waits for `form.replied` / `form.cancelled` on the form event stream, with `form.get` polling as fallback and a 30 s bound.
+- The gateway asserts the `question` permission (`ctx.permission.assert({ action: "question", resources: ["*"] })`, parity with the built-in question tool), creates the form through `ctx.session.form.create` tagged with `metadata.kind = "question"` and the agy session id, and waits without a timeout for `form.replied` / `form.cancelled` on the form event stream. An `opencode run` client auto-cancels the form with its non-interactive message; the gateway recognizes that cancellation and answers an elicitation error so agy falls back to its numbered text question.
 - A reply maps back to elicitation content: single-select as the `const` string, multi-select as an array of `const` values, free text as-is. The runtime answers agy with `{ action: "accept", content }`, `{ action: "cancel" }`, or a JSON-RPC error, which makes agy fall back to the numbered text question and end the turn.
 
 ## Headless behaviour
 
-A turn is headless when the `x-opencode-client` request header is absent (for example `opencode run`). Headless turns never show a form: the gateway answers an error so agy falls back to the numbered text question and ends the turn, and no form is left pending. Pending forms are cancelled on timeout, on OpenCode session deletion or archival, and on runtime dispose; the pending-form entry is cleared on every exit path of the form request, so an abandoned form is cancelled rather than left behind.
+A non-interactive `opencode run` client cancels a pending question form instead of answering it. The plugin recognizes that cancellation, answers the elicitation with an error so agy falls back to the numbered text question and ends the turn, and leaves no form pending. Ordinary interactive turns still show the form, and pending forms are cancelled on OpenCode session deletion, archival, or runtime dispose.
 
 ## SDD routing rule
 

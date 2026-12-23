@@ -381,14 +381,13 @@ export class AcpTransport {
     }
     const agentHeader = headers.get("x-opencode-agent") ?? undefined
     const mode = resolveAcpMode(agentHeader, requestKind)
-    // A turn is headless when there is no interactive client able to answer an
-    // elicitation form: `x-opencode-client` is absent (headless/direct callers),
-    // or the host exposes no form-capable client surface (`formsAvailable`).
-    // `opencode run` sends `x-opencode-client` but runs without an interactive
-    // form client, so it is headless for elicitation purposes and agy falls
-    // back to the numbered text question instead of waiting on an unanswered
-    // form (which previously left the ask_question tool call pending and hung
-    // the turn).
+    // A turn is pre-classified as headless when no OpenCode client header is
+    // present (direct callers) or the host exposes no form bridge at all
+    // (`formsAvailable`). `opencode run` sends the client header and the server
+    // form bridge exists, so its non-interactive status is detected by the form
+    // gateway when the run client auto-cancels the created form; the gateway
+    // answers the elicitation with an error so agy falls back to the numbered
+    // text question instead of waiting on an unanswered form.
     const headless = headers.get("x-opencode-client") === null || this.config.formsAvailable === false
 
     const toolParts = this.config.toolParts

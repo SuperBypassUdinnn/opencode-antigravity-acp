@@ -1,4 +1,4 @@
-import { AntigravityV2Plugin } from "./src/v2.ts";
+import { AntigravityV2Plugin } from "./src/v2"
 
 export { AntigravityV2Plugin };
 

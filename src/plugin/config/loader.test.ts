@@ -480,7 +480,7 @@ describe("loadConfig convenience wrapper", () => {
     const env = injectedEnv(root);
     writeConfig(getUserConfigPath(env), { acp_sandbox: true });
 
-    const config = loadConfig(root);
+    const config = loadConfig(root, env);
 
     expect(config.acp_sandbox).toBe(true);
     expect(config.agy_path).toBe("agy");

@@ -9,7 +9,7 @@ APIs; upgrading that SDK alone does not make a V1 plugin run in V2.
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-antigravity-auth@latest"]
+  "plugins": ["opencode-antigravity-acp@latest"]
 }
 ```
 
@@ -128,27 +128,27 @@ is no longer usable and a fresh login is needed.
 npm run typecheck
 npm test
 npm run build
-OPENCODE_BIN=/absolute/path/to/opencode npm run test:e2e:v2
+OPENCODE_BIN=/absolute/path/to/opencode npm run test:e2e:package
 ```
 
-The V2 runtime test runs the actual CLI in temporary config, data, state, and
-cache directories with synthetic accounts and controlled Google responses. It
-checks both model families, streaming, thinking variants, tool execution and
-tool-result round trips, the daily endpoint, Hub identity, and API key stripping.
-It also checks that Antigravity OAuth hides native Google API-key models.
-It never reads the user's account files. Pass a built package directory as the
-script's argument to verify an unpacked npm archive. The default test includes
-the migrated V1 credential shape. Set `OPENCODE_V2_TEST_AUTH=pool` for pool-only
-auth or `OPENCODE_V2_TEST_AUTH=v2` for an expired native V2 OAuth connection. CI
-checks all three modes against a freshly installed npm archive. Set
-`KEEP_OPENCODE_V2_FIXTURE=1` to retain temporary evidence after a failure.
+The package runtime test runs the actual OpenCode CLI in temporary config,
+data, state, cache, and home directories with a synthetic ACP agent. It checks
+that the installed archive exposes the `antigravity-acp` model catalog, loads
+the packaged plugin, forwards the `#high` variant as `thought_level=high`, and
+completes an ACP turn round trip without reading real credentials. Pass a built
+package directory as the script's argument to verify an unpacked npm archive.
+Set `KEEP_OPENCODE_PACKAGE_FIXTURE=1` to retain temporary evidence after a
+failure. CI runs this against a freshly installed npm archive and OpenCode
+2.1.2.
 
-Authenticated checks are separate:
+Authenticated ACP acceptance checks are separate and owner-driven:
 
 ```bash
-opencode run --model=google/antigravity-gemini-3.8-flash#high "Reply exactly WORKING"
-opencode run --model=google/antigravity-claude-opus-4-6-thinking#max "Reply exactly WORKING"
+npm run test:e2e:acp
 ```
+
+See `docs/ARCHITECTURE.md` and `script/test-acp-integration.mjs` for the live
+harness and its isolated profile-home requirements.
 
 ## Sources and compatibility mention
 

@@ -195,14 +195,18 @@ timeout so a stalled setup cannot leave an orphaned process.
 agy 1.6.0 emits `ask_question` as a tool call plus an `elicitation/create`. In
 headless turns the plugin rejects the elicitation (no client to answer it), and
 agy 1.6.0 can then leave the tool call pending instead of falling back on its
-own. A turn is headless when the `x-opencode-client` header is absent or the
-host exposes no form-capable client surface (`ctx.session.form`); `opencode run`
-sends the client header but runs without an interactive form client, so it is
-headless for elicitation purposes. The runtime detects the pending headless
-`ask_question` tool call and completes it through a client-to-server
+own. A turn is pre-classified as headless when the `x-opencode-client` header
+is absent or the host exposes no form bridge (`ctx.session.form`). `opencode
+run` is not identified by the request header and the server's form bridge
+always exists, so the gateway tags forms with `metadata.kind = "question"`; the
+non-interactive run client auto-cancels the form with its fixed cancellation
+message, and the gateway maps that cancellation to an elicitation error so agy
+falls back to its numbered text question. The runtime detects the pending
+headless `ask_question` tool call and completes it through a client-to-server
 `session/update` (`AcpConnection.notifyToolCallUpdate`), so agy proceeds,
 delivers the question text to the user, and ends the turn cleanly. Interactive
-elicitation flows are unchanged.
+elicitation flows are unchanged; an ordinary user cancellation still answers
+`cancel` so agy skips the question tool.
 
 ## Request Flow
 
@@ -262,7 +266,11 @@ directories. Writes through a link reach the real user file.
 `S1_BLOCKED_ENV_VARIABLES` (always including `HOME` redirects and the credential
 state variables), retains unrelated host variables, and never falls back to real
 HOME. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` is pinned in non-default-HOME
-profile environments only (S8 result).
+profile environments only (S8 result). `ProfileRuntimeManager.createStack`
+passes `isDefaultHome: profile.builtin`, so the builtin `default` profile keeps
+its OS keyring login under the real HOME, including under the `managed` scope
+where `--gemini-dir` points at the plugin-managed Gemini root; named profiles
+stay pinned to file-based token storage under the profile HOME.
 
 ## Settings Service and Dashboard RPC
 
@@ -339,6 +347,7 @@ definitions.
 
 - `AntigravityV2Plugin.setup(ctx)` — provider registration and lifecycle.
 - `loadConfigState(directory, env?)` — provenance-aware v2 config load.
+- `loadConfig(directory, env?)` — convenience wrapper returning `loadConfigState(directory, env).config`.
 - `writeUserConfig(input)` — atomic user-config write with backup.
 - `ProfileRequestRouter.fetch(input, init?)` — per-profile request dispatch.
 - `ProfileRuntimeManager.getStack(profile)` — lazy per-profile ACP stack.

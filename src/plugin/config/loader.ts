@@ -384,8 +384,8 @@ export function loadConfigState(directory: string, env?: NodeJS.ProcessEnv): Loa
   }
 }
 
-export function loadConfig(directory: string): AntigravityConfig {
-  return loadConfigState(directory).config
+export function loadConfig(directory: string, env?: NodeJS.ProcessEnv): AntigravityConfig {
+  return loadConfigState(directory, env).config
 }
 
 
