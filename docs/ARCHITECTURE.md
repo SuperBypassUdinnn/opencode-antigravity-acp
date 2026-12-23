@@ -347,6 +347,7 @@ definitions.
 
 - `AntigravityV2Plugin.setup(ctx)` — provider registration and lifecycle.
 - `loadConfigState(directory, env?)` — provenance-aware v2 config load.
+- `loadConfig(directory, env?)` — convenience wrapper returning `loadConfigState(directory, env).config`.
 - `writeUserConfig(input)` — atomic user-config write with backup.
 - `ProfileRequestRouter.fetch(input, init?)` — per-profile request dispatch.
 - `ProfileRuntimeManager.getStack(profile)` — lazy per-profile ACP stack.
