@@ -181,10 +181,13 @@ function handle(message) {
               reply(id, {
                 stopReason: "end_turn",
                 usage: {
+                  // Non-zero prompt-cache hit: @ai-sdk/google maps
+                  // cachedContentTokenCount to cacheRead, so the packaged
+                  // harness can assert the sidebar cache percentage input.
                   inputTokens: 3,
                   outputTokens: 4,
                   thoughtTokens: 0,
-                  cachedReadTokens: 0,
+                  cachedReadTokens: 2,
                   cachedWriteTokens: 0,
                   totalTokens: 7,
                 },

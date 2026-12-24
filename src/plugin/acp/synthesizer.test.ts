@@ -102,7 +102,7 @@ describe("SseSynthesizer", () => {
     s.onTurnDone(result)
     expect(s.chunks()).toEqual([
       `data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"PONG"}]}}]}\n\n`,
-      `data: {"candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":17,"thoughtsTokenCount":2}}\n\n`,
+      `data: {"candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":17,"thoughtsTokenCount":2,"cachedContentTokenCount":1}}\n\n`,
     ])
   })
 
@@ -133,6 +133,19 @@ describe("SseSynthesizer", () => {
     s.onTurnDone({ stopReason: "end_turn", usage: { ...usage, thoughtTokens: 12 } })
     const frame = JSON.parse(s.chunks()[0]!.slice(5).slice(0, -2))
     expect(frame.usageMetadata.thoughtsTokenCount).toBe(12)
+  })
+
+  it("reports prompt-cache read tokens as cachedContentTokenCount in the usage frame", () => {
+    const s = synth()
+    s.onTurnDone({
+      stopReason: "end_turn",
+      // Live spike 2026-12-25: agy 1.6.3 carries cachedReadTokens on a real
+      // turn (16169 of 20774 inputTokens; cached is a subset of prompt).
+      usage: { ...usage, inputTokens: 20774, cachedReadTokens: 16169, totalTokens: 21018 },
+    })
+    const frame = JSON.parse(s.chunks()[0]!.slice(5).slice(0, -2))
+    expect(frame.usageMetadata.cachedContentTokenCount).toBe(16169)
+    expect(frame.usageMetadata.promptTokenCount).toBe(20774)
   })
 
   it("tool call with two status updates emits exactly ONE narration line", () => {
