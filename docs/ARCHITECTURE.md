@@ -230,10 +230,12 @@ family id composes with the selected variant tier into agy's tiered wire id
 (`gemini-4-neon` + `high` becomes `gemini-4-neon-high`), falling back to the
 base id when agy rejects the tiered one; `x-opencode-model-variant` carries the
 selected variant (authoritative) with the request body thinking config as
-fallback. When a turn carrying both `systemPrompt.append` and mirrored MCP
-servers fails with `RESOURCE_EXHAUSTED`/429 before any update reaches the sink,
-the runtime degrades once to an append-free session for that key and retries the
-turn transparently.
+fallback. The final SSE usage frame mirrors agy's `cachedReadTokens` as Gemini
+`cachedContentTokenCount`, so `@ai-sdk/google` reports cache reads and the
+OpenCode sidebar shows the prompt-cache hit rate. When a turn carrying both
+`systemPrompt.append` and mirrored MCP servers fails with
+`RESOURCE_EXHAUSTED`/429 before any update reaches the sink, the runtime degrades
+once to an append-free session for that key and retries the turn transparently.
 
 ### 3. Tool execution
 

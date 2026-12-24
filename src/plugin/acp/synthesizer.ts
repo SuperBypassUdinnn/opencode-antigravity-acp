@@ -38,7 +38,7 @@ import type { VerifiedWindow } from "./verified-window"
 // path unwraps that envelope in the streaming transformer; the ACP path feeds
 // the SDK directly, so any wrapper makes the SDK see zero candidates and end
 // with an unknown finish reason):
-//   data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"..."}],"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":N,"candidatesTokenCount":N,"totalTokenCount":N}}\n\n
+//   data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"..."}],"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":N,"candidatesTokenCount":N,"totalTokenCount":N,"cachedContentTokenCount":N}}\n\n
 // Mid-stream text/thought/narration deltas omit finishReason and carry only
 // the new text, because agy agent_message_chunk notifications are deltas and
 // the SDK concatenates parts. Only the final onTurnDone frame carries
@@ -386,6 +386,11 @@ export class SseSynthesizer {
         candidatesTokenCount: resolved.outputTokens,
         totalTokenCount: resolved.totalTokens,
         thoughtsTokenCount: resolved.thoughtTokens,
+        // agy reports prompt-cache hits in the ACP turn result; surfacing them
+        // as Gemini's cachedContentTokenCount lets the host show the cache
+        // hit rate (cached tokens are a subset of promptTokenCount, the
+        // Gemini convention @ai-sdk/google maps to cacheRead).
+        cachedContentTokenCount: resolved.cachedReadTokens,
       },
     }
     this.enqueue(`data: ${JSON.stringify(frame)}\n\n`)

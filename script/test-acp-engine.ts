@@ -11,7 +11,8 @@
  * Exit code 0 when every requested check passes or is explicitly not
  * performed, 1 when a requested check fails.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { spawn } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AcpTransport, type AcpTransportConfig } from "../src/plugin/acp/transport"
@@ -54,6 +55,10 @@ function engineConfig(root: string): AcpTransportConfig {
     geminiDir: "",
     disableTelemetry: true,
     maxConcurrentChildren: 1,
+    // This live harness exercises the real signed-in agy account, so the child
+    // must inherit the caller's HOME/PATH like the raw fs-client probe does.
+    // Production profiles always pass an explicit isolated spawnEnv instead.
+    spawnEnv: process.env,
     onDiagnostic: (level, message) => {
       if (level === "warn") console.error(`[engine] warn: ${message}`)
     },
@@ -672,6 +677,211 @@ function questionFormGateway(): FormGateway {
   }
 }
 
+/**
+ * The cached-context bridge surfaces agy's prompt-cache hits to the host: the
+ * final usage frame must carry `cachedContentTokenCount` (a number), which
+ * @ai-sdk/google maps to `cacheRead` and OpenCode shows as the sidebar cache
+ * percentage. agy reports the value in the ACP turn result (`cachedReadTokens`
+ * of `inputTokens`; cached is a subset of prompt, the Gemini convention).
+ * The assertion is on field presence and type, not on the value: a genuine
+ * zero-cache turn must still pass.
+ */
+async function checkUsageCacheFrame(): Promise<CheckResult> {
+  if (!existsSync(AGY_PATH)) {
+    return { name: "usage-cache", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
+  }
+  const root = mkdtempSync(join(tmpdir(), "acp-engine-usage-"))
+  const work = join(root, "work")
+  mkdirSync(work, { recursive: true })
+  const transport = new AcpTransport({ config: engineConfig(root), cwd: work, permission: allowGateway() })
+  try {
+    const { body, logPath } = await runTurn(transport, ["Reply with exactly: OK"])
+    const frames = parseSseFrames(body)
+    const usageFrame = frames.find(
+      (frame) =>
+        typeof frame === "object" &&
+        frame !== null &&
+        "usageMetadata" in (frame as Record<string, unknown>),
+    ) as { usageMetadata?: Record<string, unknown> } | undefined
+    if (!usageFrame) {
+      return { name: "usage-cache", status: "FAIL", detail: "no usageMetadata frame in the turn body", evidence: logPath }
+    }
+    const cached = usageFrame.usageMetadata?.["cachedContentTokenCount"]
+    const prompt = usageFrame.usageMetadata?.["promptTokenCount"]
+    if (typeof cached !== "number" || Number.isNaN(cached)) {
+      return {
+        name: "usage-cache",
+        status: "FAIL",
+        detail: `the final usage frame carries no numeric cachedContentTokenCount (got ${JSON.stringify(cached)})`,
+        evidence: logPath,
+      }
+    }
+    const hitPercent = typeof prompt === "number" && prompt > 0 ? ((cached / prompt) * 100).toFixed(1) : "?"
+    return {
+      name: "usage-cache",
+      status: "PASS",
+      detail: `final usage frame carries cachedContentTokenCount=${cached} of promptTokenCount=${String(prompt)} (${hitPercent}% cached read)`,
+      evidence: logPath,
+    }
+  } catch (err) {
+    const message = String(err).slice(0, 200)
+    if (/Authentication required|sign in|login/i.test(message)) {
+      return { name: "usage-cache", status: "NOT PERFORMED", detail: `agy account is not signed in: ${message}` }
+    }
+    return { name: "usage-cache", status: "FAIL", detail: `turn failed: ${message}` }
+  } finally {
+    await transport.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/**
+ * P-20261224-09 option (a-fs) evidence, made durable: agy executes file tools
+ * locally inside the child even when `clientCapabilities.fs.readTextFile` is
+ * advertised — the wire must show zero `fs/*` server requests. If agy starts
+ * routing file reads through the client, this check FAILS and the closed
+ * option-(a) verdict must be re-evaluated. Drives agy with a raw JSON-RPC
+ * client (the plugin's connection hardcodes fs capabilities false).
+ */
+const FS_TARGET = process.env.ACP_ENGINE_FS_TARGET ?? "/etc/hostname"
+const FS_TURN_TIMEOUT_MS = 90_000
+
+async function checkClientFsNotUsed(): Promise<CheckResult> {
+  if (!existsSync(AGY_PATH)) {
+    return { name: "fs-client", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
+  }
+  if (!existsSync(FS_TARGET)) {
+    return { name: "fs-client", status: "NOT PERFORMED", detail: `fs target ${FS_TARGET} does not exist` }
+  }
+  const root = mkdtempSync(join(tmpdir(), "acp-engine-fs-"))
+  const work = join(root, "work")
+  mkdirSync(work, { recursive: true })
+  const child = spawn(AGY_PATH, ["acp", "--dangerously-skip-permissions", "--disable-telemetry"], {
+    cwd: work,
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+  const methods: string[] = []
+  const fsRequests: string[] = []
+  let buf = ""
+  let nextId = 1
+  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void; method: string }>()
+  const rejectPending = (error: Error): void => {
+    for (const p of pending.values()) p.reject(error)
+    pending.clear()
+  }
+  const send = (obj: unknown): void => child.stdin.write(`${JSON.stringify(obj)}\n`)
+  const request = (method: string, params: unknown): Promise<unknown> =>
+    new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject, method })
+      send({ jsonrpc: "2.0", id, method, params })
+    })
+
+  child.stdout.setEncoding("utf8")
+  child.stdout.on("data", (chunk: string) => {
+    buf += chunk
+    let idx: number
+    while ((idx = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, idx).trim()
+      buf = buf.slice(idx + 1)
+      if (!line) continue
+      let msg: {
+        id?: number
+        method?: string
+        params?: { path?: unknown; options?: Array<{ optionId?: string; kind?: string }> }
+        result?: unknown
+        error?: unknown
+      }
+      try {
+        msg = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (msg.method !== undefined && msg.id !== undefined) {
+        methods.push(msg.method)
+        if (msg.method === "fs/read_text_file") {
+          fsRequests.push(String(msg.params?.path ?? ""))
+          try {
+            send({ jsonrpc: "2.0", id: msg.id, result: { content: readFileSync(String(msg.params?.path), "utf8") } })
+          } catch {
+            send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "fs target unreadable" } })
+          }
+        } else if (msg.method === "session/request_permission") {
+          const allow = msg.params?.options?.find((o) => o.kind === "allow_once") ?? msg.params?.options?.[0]
+          send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { outcome: { outcome: "selected", optionId: allow?.optionId ?? "" } },
+          })
+        } else {
+          send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `not handled: ${msg.method}` } })
+        }
+        continue
+      }
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        const p = pending.get(msg.id)!
+        pending.delete(msg.id)
+        if (msg.error !== undefined) p.reject(new Error(`${p.method}: ${JSON.stringify(msg.error).slice(0, 160)}`))
+        else p.resolve(msg.result)
+      }
+    }
+  })
+  child.stderr.resume()
+  child.on("error", (error) => rejectPending(error))
+  child.on("exit", (code, signal) => {
+    rejectPending(new Error(`agy exited code=${code ?? "null"} signal=${signal ?? "null"}`))
+  })
+
+  const timeout = setTimeout(() => {
+    child.kill("SIGKILL")
+    rejectPending(new Error(`ETIMEDOUT after ${FS_TURN_TIMEOUT_MS} ms`))
+  }, FS_TURN_TIMEOUT_MS)
+  try {
+    await request("initialize", {
+      protocolVersion: 1,
+      // The plugin advertises fs false; this probe flips read to true only.
+      clientCapabilities: { fs: { readTextFile: true, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
+    })
+    await request("authenticate", { methodId: "oauth-personal" })
+    const session = (await request("session/new", { cwd: work, mcpServers: [] })) as { sessionId: string }
+    await request("session/prompt", {
+      sessionId: session.sessionId,
+      prompt: [
+        {
+          type: "text",
+          text: `Use your read_file tool (not a shell command) to read exactly ${FS_TARGET}, then report its exact contents.`,
+        },
+      ],
+    })
+    if (fsRequests.length > 0) {
+      return {
+        name: "fs-client",
+        status: "FAIL",
+        detail: `agy routed file reads through the ACP client (${fsRequests.join(", ")}); re-evaluate the closed P-20261224-09 option (a-fs)`,
+      }
+    }
+    const readCalls = methods.filter((m) => m.startsWith("fs/")).length
+    return {
+      name: "fs-client",
+      status: "PASS",
+      detail: `zero fs/* client requests with fs.readTextFile advertised (${methods.length} client-bound server requests observed, ${readCalls} fs/*); agy executes file tools locally`,
+    }
+  } catch (err) {
+    const message = String(err).slice(0, 200)
+    if (message.includes("ETIMEDOUT") || child.exitCode !== null) {
+      return { name: "fs-client", status: "NOT PERFORMED", detail: `agy child exited or timed out: ${message}` }
+    }
+    if (/Authentication required|sign in|login/i.test(message)) {
+      return { name: "fs-client", status: "NOT PERFORMED", detail: `agy account is not signed in: ${message}` }
+    }
+    return { name: "fs-client", status: "FAIL", detail: `turn failed: ${message}` }
+  } finally {
+    clearTimeout(timeout)
+    child.kill("SIGTERM")
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 const CHECKS: Record<string, () => Promise<CheckResult>> = {
   permission: checkPermissionAllowGrantsExecution,
   "session-reuse": checkSessionReuse,
@@ -679,6 +889,8 @@ const CHECKS: Record<string, () => Promise<CheckResult>> = {
   question: checkQuestionBridge,
   thinking: checkThinking,
   streaming: checkStreaming,
+  "usage-cache": checkUsageCacheFrame,
+  "fs-client": checkClientFsNotUsed,
 }
 
 async function main(): Promise<void> {

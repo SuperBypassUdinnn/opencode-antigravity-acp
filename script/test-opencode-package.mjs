@@ -162,6 +162,7 @@ try {
   console.log("PASS ACP model catalog visible through the packaged plugin")
 
   writeFileSync(logPath, "")
+  const sessionId = "ses_packaged_cache_check"
   const prompt = "Run the packaged ACP round-trip check."
   const result = await run([
     "run",
@@ -171,6 +172,8 @@ try {
     "json",
     "--model",
     "antigravity-acp/gemini-4-neon#high",
+    "--session",
+    sessionId,
     prompt,
   ])
   const events = parseJsonLines(result.output)
@@ -184,6 +187,23 @@ try {
   if (!assistantText.includes("FAKE_AGY_REPLY: PACKAGED_PLUGIN_OK")) {
     throw new Error(`Missing packaged ACP assistant text: ${result.output.slice(-2000)} ${result.errors.slice(-2000)}`)
   }
+
+  // Cached-context bridge: the synthetic agent reports cachedReadTokens=2 of
+  // inputTokens=3; the plugin's synthesized cachedContentTokenCount must reach
+  // OpenCode's stored assistant tokens as cache.read=2 (the sidebar input).
+  // `run --format json` on OpenCode 2.1.2 has no step_finish event, so read the
+  // persisted message through the CLI's session export.
+  const exported = JSON.parse(
+    (await run(["session", "export", sessionId, "--standalone"])).output,
+  )
+  const assistant = [...exported.messages].reverse().find((message) => message.type === "assistant")
+  const storedTokens = assistant?.tokens
+  if (storedTokens?.cache?.read !== 2) {
+    throw new Error(
+      `Expected packaged assistant tokens.cache.read=2 from cachedReadTokens=2, got ${JSON.stringify(storedTokens ?? null)}`,
+    )
+  }
+  console.log("PASS packaged assistant tokens carry cached context tokens from agy usage")
 
   const records = readJsonLines(logPath)
   const spawns = records.filter((record) => record.kind === "spawn")
