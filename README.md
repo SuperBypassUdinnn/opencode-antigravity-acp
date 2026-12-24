@@ -113,7 +113,9 @@ status, profiles, quota, settings, doctor, migrate.
   deletion succeeds.
 - **Quota**: `agy usage --json` runs on demand per profile, caches for exactly
   60 seconds, never polls in the background, and never switches profiles
-  automatically. Refresh uses `force: true`.
+  automatically. Refresh uses `force: true`. Rows mirror the `agy usage` shape:
+  the `Gemini Models` and `Claude and GPT models` groups, each with their
+  weekly and 5h tiers, remaining percent, and local reset time.
 - **Settings**: list and save registry keys; risky saves require confirmation and
   display the concrete security consequence.
 - **Doctor**: config diagnostics, stale session mappings, benched profiles with

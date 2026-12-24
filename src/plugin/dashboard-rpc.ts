@@ -124,6 +124,7 @@ export const AntigravityDashboardRpc = Rpc.define({
         buckets: z.array(
           z.object({
             label: z.string(),
+            group: z.string().optional(),
             window: z.string().optional(),
             remainingPercent: z.number().optional(),
             resetsAt: z.string().optional(),
@@ -322,6 +323,7 @@ export function registerDashboardRpc(
         profileID: input.profileID,
         buckets: result.quota.buckets.map((b) => ({
           label: b.label,
+          group: b.group,
           window: b.window,
           remainingPercent: b.remainingPercent,
           resetsAt: b.resetsAt,

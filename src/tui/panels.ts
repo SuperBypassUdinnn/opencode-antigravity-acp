@@ -52,6 +52,46 @@ export function formatQuotaCacheState(fetchedAt: number, now: number): { fresh: 
   return { fresh, ageSeconds, label }
 }
 
+/** Local short reset stamp, e.g. `resets 28 Dec 06:29`. Pass `timeZone` for a
+ * deterministic stamp in tests; the default is the system local zone. */
+export function formatResetStamp(iso: string | undefined, opts: { timeZone?: string } = {}): string {
+  if (iso === undefined || iso === "") return "reset time unknown"
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return `resets at ${iso}`
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone: opts.timeZone,
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  })
+  const parts: Record<string, string> = {}
+  for (const part of formatter.formatToParts(date)) parts[part.type] = part.value
+  return `resets ${parts.day} ${parts.month} ${parts.hour}:${parts.minute}`
+}
+
+/** Quota popup rows mirroring the `agy usage` shape: one line per model group
+ * (Gemini Models, Claude and GPT models) and its weekly/5h tiers. Pass
+ * `opts.timeZone` for deterministic stamps in tests. */
+export function quotaRows(buckets: Array<{ label: string; group?: string; window?: string; remainingPercent?: number; resetsAt?: string }> | undefined, opts: { timeZone?: string } = {}): string[] {
+  if (buckets === undefined) return ["Quota has not been loaded yet."]
+  if (buckets.length === 0) return ["No quota buckets reported by agy usage."]
+  const rows: string[] = []
+  let lastGroup: string | undefined
+  for (const bucket of buckets) {
+    if (bucket.group !== lastGroup) {
+      if (bucket.group !== undefined && bucket.group !== "") rows.push(bucket.group)
+      lastGroup = bucket.group
+    }
+    const tier = bucket.window === "weekly" || bucket.window === "5h" ? bucket.window : bucket.label
+    const remaining = bucket.remainingPercent === undefined ? "unknown" : `${bucket.remainingPercent}%`
+    const reset = bucket.resetsAt === undefined ? "reset time unknown" : formatResetStamp(bucket.resetsAt, opts)
+    rows.push(`  ${tier}: ${remaining} remaining, ${reset}`)
+  }
+  return rows
+}
+
 export function formatSettingProvenance(view: SettingView): string {
   const parts: string[] = []
   if (view.provenance === "default") {
@@ -379,12 +419,8 @@ export async function showQuota(ctx: DashboardContext): Promise<void> {
     const lines: string[] = [`Quota for profile ${profileID}: ${state.label}`]
     if (!result.ok) {
       lines.push(`Error: ${result.error}`)
-    } else if (result.buckets.length === 0) {
-      lines.push("No quota buckets reported by agy usage.")
     } else {
-      for (const bucket of result.buckets) {
-        lines.push(`- ${bucket.label}: ${bucket.remainingPercent ?? "unknown"}% remaining${bucket.window ? ` (${bucket.window})` : ""}${bucket.resetsAt ? `, resets ${bucket.resetsAt}` : ""}`)
-      }
+      lines.push(...quotaRows(result.buckets))
     }
     await ui.dialog.alert({ title: "Quota", message: lines.join("\n") })
 

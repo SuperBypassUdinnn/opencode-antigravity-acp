@@ -10,7 +10,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { SettingView } from "../plugin/settings-service"
-import { buildManualLoginInstructions, DASHBOARD_AREAS, formatQuotaCacheState, formatSettingProvenance } from "./panels"
+import { buildManualLoginInstructions, DASHBOARD_AREAS, formatQuotaCacheState, formatResetStamp, formatSettingProvenance, quotaRows } from "./panels"
 
 const now = 1_700_000_000_000
 
@@ -84,6 +84,61 @@ describe("formatQuotaCacheState", () => {
     const state = formatQuotaCacheState(now + 10_000, now)
     expect(state.fresh).toBe(true)
     expect(state.ageSeconds).toBe(0)
+  })
+})
+
+describe("formatResetStamp", () => {
+  it("formats a UTC stamp deterministically", () => {
+    expect(formatResetStamp("2026-12-28T06:29:41Z", { timeZone: "UTC" })).toBe("resets 28 Dec 06:29")
+  })
+
+  it("formats midnight without the hour-24 quirk", () => {
+    expect(formatResetStamp("2026-12-28T00:30:00Z", { timeZone: "UTC" })).toBe("resets 28 Dec 00:30")
+  })
+
+  it("returns reset time unknown for missing stamps", () => {
+    expect(formatResetStamp(undefined)).toBe("reset time unknown")
+    expect(formatResetStamp("")).toBe("reset time unknown")
+  })
+
+  it("passes through unparseable stamps verbatim", () => {
+    expect(formatResetStamp("not-a-date")).toBe("resets at not-a-date")
+  })
+})
+
+describe("quotaRows", () => {
+  const buckets = [
+    { label: "Weekly Limit Remaining", group: "Gemini Models", window: "weekly", remainingPercent: 95, resetsAt: "2026-12-28T06:29:41Z" },
+    { label: "Five Hour Limit Remaining", group: "Gemini Models", window: "5h", remainingPercent: 100, resetsAt: "2026-12-24T09:44:44Z" },
+    { label: "Weekly Limit Remaining", group: "Claude and GPT models", window: "weekly", remainingPercent: 50, resetsAt: "2026-12-27T01:36:41Z" },
+    { label: "Five Hour Limit Remaining", group: "Claude and GPT models", window: "5h", remainingPercent: 100 },
+  ]
+
+  it("mirrors the agy usage shape: one header per model group, weekly and 5h tiers", () => {
+    expect(quotaRows(buckets, { timeZone: "UTC" })).toEqual([
+      "Gemini Models",
+      "  weekly: 95% remaining, resets 28 Dec 06:29",
+      "  5h: 100% remaining, resets 24 Dec 09:44",
+      "Claude and GPT models",
+      "  weekly: 50% remaining, resets 27 Dec 01:36",
+      "  5h: 100% remaining, reset time unknown",
+    ])
+  })
+
+  it("keeps consecutive rows under the same group header", () => {
+    const rows = quotaRows([buckets[0]!, buckets[1]!], { timeZone: "UTC" })
+    expect(rows.filter((row) => !row.startsWith(" "))).toEqual(["Gemini Models"])
+  })
+
+  it("falls back to the bucket label as tier and marks unknown percents", () => {
+    expect(quotaRows([{ label: "6-hour", remainingPercent: undefined, resetsAt: undefined }])).toEqual([
+      "  6-hour: unknown remaining, reset time unknown",
+    ])
+  })
+
+  it("handles empty and unloaded states", () => {
+    expect(quotaRows([])).toEqual(["No quota buckets reported by agy usage."])
+    expect(quotaRows(undefined)).toEqual(["Quota has not been loaded yet."])
   })
 })
 
