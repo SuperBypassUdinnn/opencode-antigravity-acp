@@ -343,6 +343,12 @@ is dropped. `acpModelLimits(modelId, compactionPlan)` advertises the plan's
 `advertisedWindow` from ACP-owned base context windows, without native account
 definitions.
 
+`ACP_BASE_WINDOWS` carries the base context window and output cap per tierless
+model id: hydrogen and neon at 1M/262,144, helium at 1M/65,536 (per Google's
+Helium announcement and models.dev's google entry), and the Claude 5.5 pair at
+200K/64,000. Ids without an entry fall to the 200K/64,000 fallback window, so
+every family meant for real traffic needs a row here.
+
 ## Key Functions Reference
 
 - `AntigravityV2Plugin.setup(ctx)` — provider registration and lifecycle.
