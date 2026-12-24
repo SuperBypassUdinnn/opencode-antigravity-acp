@@ -29,9 +29,16 @@ function visit(directory) {
       }
       const specifier = literal.text
       const target = resolve(dirname(path), specifier)
+      const isDeclaration = entry.name.endsWith(".d.ts")
+      // Runtime files must point at the real emitted file (tsc keeps JSX in
+      // .jsx outputs). Declaration files may name a `.js` specifier whose
+      // types live in a sibling `.d.ts` (the standard d.ts mapping), which is
+      // how JSX page modules resolve for consumers.
       const replacement = existsSync(`${target}.js`) ? `${specifier}.js`
-        : existsSync(join(target, "index.js")) ? `${specifier}/index.js`
-          : undefined
+        : !isDeclaration && existsSync(`${target}.jsx`) ? `${specifier}.jsx`
+          : isDeclaration && existsSync(`${target}.d.ts`) ? `${specifier}.js`
+            : existsSync(join(target, "index.js")) ? `${specifier}/index.js`
+              : undefined
       if (!replacement) throw new Error(`Cannot resolve published ESM import ${specifier} in ${path}`)
       replacements.push({ start: literal.getStart(source) + 1, end: literal.getEnd() - 1, replacement })
       ts.forEachChild(node, inspect)

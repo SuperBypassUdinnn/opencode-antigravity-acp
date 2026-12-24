@@ -92,6 +92,41 @@ describe("parseAgyUsageJson", () => {
     expect(result.value.buckets[0]!.remainingPercent).toBe(30)
   })
 
+  it("carries agy model groups into buckets and reads name when label is null", () => {
+    const agyOutput = JSON.stringify({
+      command: {
+        data: {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                { id: "gemini-weekly", name: "Weekly Limit Remaining", label: null, window: "weekly", remaining_fraction: 0.95, reset_time: "2026-12-28T06:29:41Z" },
+                { id: "gemini-5h", name: "Five Hour Limit Remaining", label: null, window: "5h", remaining_fraction: 1, reset_time: "2026-12-24T09:44:44Z" },
+              ],
+            },
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                { id: "3p-weekly", name: "Weekly Limit Remaining", label: null, window: "weekly", remaining_fraction: 0.5, reset_time: "2026-12-27T01:36:41Z" },
+                { id: "3p-5h", name: "Five Hour Limit Remaining", label: null, window: "5h", remaining_fraction: 1, reset_time: null },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const result = parseAgyUsageJson(agyOutput)
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error("unreachable")
+    expect(result.value.source).toBe("structured")
+    expect(result.value.buckets).toEqual([
+      { label: "Weekly Limit Remaining", group: "Gemini Models", window: "weekly", remainingPercent: 95, resetsAt: "2026-12-28T06:29:41Z" },
+      { label: "Five Hour Limit Remaining", group: "Gemini Models", window: "5h", remainingPercent: 100, resetsAt: "2026-12-24T09:44:44Z" },
+      { label: "Weekly Limit Remaining", group: "Claude and GPT models", window: "weekly", remainingPercent: 50, resetsAt: "2026-12-27T01:36:41Z" },
+      { label: "Five Hour Limit Remaining", group: "Claude and GPT models", window: "5h", remainingPercent: 100 },
+    ])
+  })
+
   it("falls back to text parsing when structured data is absent", () => {
     const result = parseAgyUsageJson(textOutput)
     expect(result.ok).toBe(true)

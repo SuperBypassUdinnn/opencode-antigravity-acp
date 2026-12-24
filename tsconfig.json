@@ -7,7 +7,10 @@
     "target": "ESNext",
     "module": "Preserve",
     "moduleDetection": "force",
-    "jsx": "react-jsx",
+    // TUI pages keep JSX in the emitted .jsx output; the OpenCode TUI host
+    // compiles plugin JSX with the Solid transform at load time.
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
     "allowJs": true,
 
     // Bundler mode

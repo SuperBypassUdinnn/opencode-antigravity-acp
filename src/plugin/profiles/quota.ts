@@ -19,6 +19,9 @@ const QUOTA_COMMAND_TIMEOUT_MS = 30_000
 
 export interface QuotaBucket {
   label: string
+  /** Model group the bucket belongs to (e.g. `Gemini Models`, `Claude and GPT
+   * models`); undefined when the payload does not name a group. */
+  group?: string
   window?: string
   remainingPercent?: number
   resetsAt?: string
@@ -77,16 +80,26 @@ function extractStructuredBuckets(parsed: unknown): QuotaBucket[] {
     if (group === null || typeof group !== "object" || !Array.isArray((group as { buckets?: unknown }).buckets)) {
       continue
     }
-    for (const bucket of (group as { buckets: unknown[] }).buckets) {
+    const groupRecord = group as Record<string, unknown>
+    const groupName =
+      typeof groupRecord.name === "string" && groupRecord.name !== "" ? groupRecord.name : undefined
+    for (const bucket of groupRecord.buckets as unknown[]) {
       if (bucket === null || typeof bucket !== "object") continue
       const b = bucket as Record<string, unknown>
-      const label = typeof b.label === "string" ? b.label : undefined
+      // agy 1.6.x names buckets `name` (with `label: null`); older payloads
+      // used `label`. Prefer an explicit non-empty label, then the name.
+      const label =
+        typeof b.label === "string" && b.label !== ""
+          ? b.label
+          : typeof b.name === "string" && b.name !== ""
+            ? b.name
+            : undefined
       const remaining_fraction = b.remaining_fraction
       const remainingPercent =
         typeof remaining_fraction === "number" ? Math.round(remaining_fraction * 100) : undefined
       const resetsAt = typeof b.reset_time === "string" ? b.reset_time : undefined
       const window = typeof b.window === "string" ? b.window : undefined
-      buckets.push({ label: label ?? "bucket", window, remainingPercent, resetsAt })
+      buckets.push({ label: label ?? "bucket", group: groupName, window, remainingPercent, resetsAt })
     }
   }
   return buckets

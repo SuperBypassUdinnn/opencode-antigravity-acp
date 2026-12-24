@@ -7,7 +7,7 @@
     "script/**/*.{ts,mjs}",
     "scripts/**/*.{mjs,sh}"
   ],
-  "project": ["src/**/*.ts", "script/**/*.{ts,mjs}"],
+  "project": ["src/**/*.ts", "src/**/*.tsx", "script/**/*.{ts,mjs}"],
   "ignoreIssues": {
     "src/plugin/acp/**": ["exports", "types"],
     "src/tui.ts": ["duplicates"]

@@ -28,7 +28,10 @@ src/
 ├── v2.ts                    # OpenCode V2 plugin registration & lifecycle (ACP only)
 ├── index.ts                 # Package entrypoint, exports AntigravityV2Plugin
 ├── tui.ts                   # /antigravity and /ag dashboard plugin
-├── tui/panels.ts            # Dashboard areas and formatting helpers
+├── tui/registry.ts          # Routed page contract, area menu, registration
+├── tui/pages.tsx            # Solid page components (host-compiled JSX)
+├── tui/footer.tsx           # prompt.footer.status slot claim
+├── tui/panels.ts            # Dashboard formatters and dialog flows
 ├── release-invariants.test.ts
 ├── shims.d.ts
 └── plugin/
@@ -289,6 +292,33 @@ writes the project file.
 `profileLogin`, `profileLoginStatus`, `quotaGet`, `settingsList`, `settingsSave`,
 `migrate`, and `doctor`. Outputs never include tokens, raw login identity, or
 backup contents.
+
+## TUI Dashboard (routed pages)
+
+`/antigravity` opens a routed plugin page, not a modal-only flow. `src/tui.ts`
+registers one `Page` per dashboard area plus the `dashboard` menu page via
+`ui.router.register`, and claims `prompt.footer.status` for the compact status
+line. The menu page opens a vertical `ui.dialog.select`; area pages render
+live content from the pure formatters in `src/tui/panels.ts` and drive the
+dialog workflows (profile action menu, login URL/code/status, risky settings
+saves, migrate confirmation). Pages bind page-local keymap layers (`Esc` back,
+one key per action) that dispose with the page.
+
+The JSX pipeline: `tsconfig.json` uses `jsx: "preserve"` with
+`jsxImportSource: "@opentui/solid"`, so tsc emits `dist/src/tui/pages.jsx` and
+`footer.jsx` with JSX intact plus sibling `.d.ts` files. The OpenCode TUI host
+compiles plugin `.jsx`/`.tsx` with the Solid transform at load time and maps
+`solid-js`/`@opentui/*` specifiers to its own runtime copies, so the shipped
+`.js` glue must contain no JSX. `script/fix-esm-imports.mjs` rewrites
+extensionless imports to `.js` for plain modules and to `.jsx` for page
+modules (declaration files keep the `.js` spelling so TS resolves the sibling
+`.d.ts`). The entry imports the page modules dynamically inside `setup`, so a
+plain Node runtime can import the package without ever parsing JSX; the host
+supplies `solid-js`, `@opentui/*`, and `@opencode/theme` at runtime, and the
+package carries them only as devDependencies for type-checking. Vitest never
+imports the `.tsx` modules: unit tests cover `registry.ts` and `panels.ts`
+(pure), and the entry suite mocks the two JSX modules; live rendering is
+verified against the real host.
 
 ## V2 Provider Registration (`src/v2.ts`)
 

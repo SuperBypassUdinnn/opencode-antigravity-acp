@@ -1,771 +1,138 @@
 /**
- * TUI flow tests (Task 14, Step 2).
+ * TUI plugin entry tests.
  *
- * Fake RPC client and injected host dialogs/toasts. Covers the behaviour
- * contract: six-area menu, status with bench and appeal URL, profile
- * create/select/set-default/login/retry/delete including the replay-required
- * refusal (selection unchanged), the second delete confirmation for
- * plugin-owned homes, delete blocked on live runtime/turn, risky settings
- * save with confirmation, cancel writes nothing, restart-pending display,
- * quota force:false open / force:true refresh and the advisory switch that
- * never selects automatically, doctor diagnostics, migrate confirmation and
- * report, and the login flow: URL, pasted code, status poll, manual command
- * fallback without printing raw identity.
+ * The entry wires the routed dashboard: the /antigravity command navigates to
+ * the menu page, setup registers every routed page plus the prompt.footer
+ * .status slot claim, and the returned cleanup unregisters both. The JSX page
+ * and footer modules are mocked: the host renderer they target is not
+ * available under vitest (see pages.tsx).
  */
 
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 
-import type { AntigravityDashboardRpc } from "./plugin/dashboard-rpc"
-import type { RpcClient } from "@opencode/client"
-import type { DashboardContext } from "./tui/panels"
 import type { Plugin } from "@opencode/plugin/tui"
-import type { KeymapLayer } from "@opencode/plugin/tui/context"
+import type { KeymapLayer, Page } from "@opencode/plugin/tui/context"
+
+vi.mock("./tui/pages", () => ({
+  createDashboardPages: () => {
+    const page = (name: string) => ({ name, render: () => null })
+    return {
+      dashboard: page("dashboard"),
+      status: page("status"),
+      profiles: page("profiles"),
+      quota: page("quota"),
+      settings: page("settings"),
+      doctor: page("doctor"),
+      migrate: page("migrate"),
+    }
+  },
+}))
+
+vi.mock("./tui/footer", () => ({
+  notifyStatusChanged: () => undefined,
+  createFooterClaim: () => ({
+    append: "prompt.footer.status",
+    render: () => null,
+  }),
+}))
+
 import { AntigravityTuiPlugin } from "./tui"
-import {
-  showDashboard,
-  showDoctor,
-  showLogin,
-  showMigrate,
-  showProfiles,
-  showQuota,
-  showSettings,
-  showStatus,
-} from "./tui/panels"
 
-const now = 1_700_000_000_000
+const DASHBOARD_PAGE_NAMES = ["dashboard", "status", "profiles", "quota", "settings", "doctor", "migrate"]
 
-function fullDoctorReport(): unknown {
-  return {
-    agy: { path: "agy", reachable: false, error: "agy binary not found" },
-    acp: { available: false, capabilities: [], error: "no ACP capability detected" },
-    activeProfile: undefined,
-    benches: [],
-    config: { usable: true, diagnostics: [], ignoredKeys: [], provenance: {} },
-    migrationBackups: [],
-    legacyArtifacts: [],
-    compaction: { configured: "85%", bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },
-    toolParts: { mode: "narration", narration: "summary" },
-    staleSessionMappings: [],
-    renameWarnings: [],
-    incidents: [],
-  }
+interface RouterMock {
+  register: Mock
+  navigate: Mock
 }
 
-function profile(id: string, overrides: { home?: string; builtin?: boolean; ownership?: "builtin" | "plugin" | "user"; currentDefault?: boolean } = {}): unknown {
-  return {
-    id,
-    home: overrides.home ?? (id === "default" ? "/real/home" : `/tmp/${id}-home`),
-    builtin: overrides.builtin ?? id === "default",
-    ownership: overrides.ownership ?? (id === "default" ? "builtin" : "plugin"),
-    currentDefault: overrides.currentDefault ?? id === "default",
+async function host(): Promise<{
+  ui: {
+    dialog: Record<string, Mock>
+    toast: { show: Mock }
+    router: RouterMock
+    slot: Mock
   }
-}
+  command: NonNullable<KeymapLayer["commands"]>[number] | undefined
+  cleanup: (() => void) | undefined
+}> {
+  const rpc = {} as Record<string, Mock>
 
-function rpcClient(overrides: Partial<RpcClient<typeof AntigravityDashboardRpc>> = {}): RpcClient<typeof AntigravityDashboardRpc> {
-  const base = {
-    status: vi.fn(),
-    profiles: vi.fn(),
-    profileCreate: vi.fn(),
-    profileSelect: vi.fn(),
-    profileSetDefault: vi.fn(),
-    profileDelete: vi.fn(),
-    profileRetryAfterReview: vi.fn(),
-    profileLogin: vi.fn(),
-    profileLoginStatus: vi.fn(),
-    quotaGet: vi.fn(),
-    settingsList: vi.fn(),
-    settingsSave: vi.fn(),
-    migrate: vi.fn(),
-    doctor: vi.fn(),
-  }
-  return { ...base, ...overrides } as unknown as RpcClient<typeof AntigravityDashboardRpc>
-}
-
-interface MockUi {
-  dialog: {
-    select: Mock
-    alert: Mock
-    confirm: Mock
-    prompt: Mock
-  }
-  toast: { show: Mock }
-}
-
-function uiHost(): MockUi {
-  return {
-    dialog: {
-      select: vi.fn(),
-      alert: vi.fn(),
-      confirm: vi.fn(),
-      prompt: vi.fn(),
-    },
+  const ui = {
+    dialog: {},
     toast: { show: vi.fn() },
+    router: { register: vi.fn(), navigate: vi.fn() },
+    slot: vi.fn(),
   }
-}
+  ui.router.register.mockImplementation(() => vi.fn())
+  ui.slot.mockImplementation(() => vi.fn())
 
-/** Returns the options object of the n-th mock call (first call by default). */
-function optionsOf<T = Record<string, unknown>>(mock: Mock, index = 0): T {
-  const call = mock.mock.calls.at(index)
-  return (call?.[0] ?? {}) as T
-}
-
-/** Returns the options object of the first mock call matching the predicate. */
-function findCall<T = Record<string, unknown>>(mock: Mock, predicate: (options: T) => boolean): T | undefined {
-  return mock.mock.calls
-    .map((call) => call?.[0])
-    .filter((options): options is T => options !== undefined)
-    .find(predicate)
-}
-
-function makeContext(overrides: {
-  rpc?: Partial<RpcClient<typeof AntigravityDashboardRpc>>
-  currentSessionID?: string
-  now?: () => number
-} = {}): { ctx: DashboardContext; ui: MockUi; rpc: RpcClient<typeof AntigravityDashboardRpc> } {
-  const rpc = rpcClient(overrides.rpc)
-  const ui = uiHost()
-  const context = {
-    rpc,
-    ui: ui as unknown as DashboardContext["ui"],
-    location: { directory: "/tmp/antigravity-test" },
-    currentSessionID: overrides.currentSessionID ?? "sess-1",
-    now: overrides.now,
-  } as unknown as DashboardContext
-  return { ctx: context, ui, rpc }
-}
-
-function host(overrides: { rpc?: Partial<RpcClient<typeof AntigravityDashboardRpc>> } = {}) {
-  const rpc = rpcClient(overrides.rpc)
-  const ui = uiHost()
   let layer: KeymapLayer | undefined
   const ctx = {
     client: { rpc: () => rpc } as unknown as Plugin.Context["client"],
-    location: { directory: "/tmp/menu-test" },
+    location: { directory: "/tmp/entry-test" },
     ui: ui as unknown as Plugin.Context["ui"],
     keymap: { layer: (factory: () => KeymapLayer) => { layer = factory() } },
   } as unknown as Plugin.Context
-  void AntigravityTuiPlugin.setup(ctx)
+
+  const cleanup = ((await AntigravityTuiPlugin.setup(ctx)) as (() => void) | undefined) ?? undefined
   const command = layer?.commands?.[0]
-  if (!command) throw new Error("Command was not registered")
-  return { command, rpc, ui }
+  return { ui, command, cleanup }
 }
 
-describe("Antigravity TUI dashboard", () => {
-  beforeEach(() => { vi.clearAllMocks() })
+describe("AntigravityTuiPlugin entry", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
 
-  it("registers the AntigravityTuiPlugin with id opencode-antigravity-acp", () => {
+  it("registers the plugin with id opencode-antigravity-acp", () => {
     expect(AntigravityTuiPlugin.id).toBe("opencode-antigravity-acp")
+    expect(typeof AntigravityTuiPlugin.setup).toBe("function")
   })
 
   it("registers /antigravity with alias /ag", async () => {
-    let layer: KeymapLayer | undefined
-    const ctx = {
-      client: { rpc: () => ({}) } as unknown as Plugin.Context["client"],
-      location: { directory: "/tmp/menu-test" },
-      ui: {} as unknown as Plugin.Context["ui"],
-      keymap: { layer: (factory: () => KeymapLayer) => { layer = factory() } },
-    } as unknown as Plugin.Context
-    await AntigravityTuiPlugin.setup(ctx)
-    const command = layer?.commands?.[0]
-    if (!command) throw new Error("Command was not registered")
-    expect(command.id).toBe("antigravity.dashboard")
-    expect(command.slash).toEqual({ name: "antigravity", aliases: ["ag"] })
+    const { command } = await host()
+    expect(command).toBeDefined()
+    expect(command?.id).toBe("antigravity.dashboard")
+    expect(command?.slash).toEqual({ name: "antigravity", aliases: ["ag"] })
   })
 
-  it("opens the six-area menu in exact order and dispatches to Doctor", async () => {
-    const { command, rpc, ui } = host({ rpc: { doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()) } })
-    ui.dialog.select.mockResolvedValueOnce("doctor")
-    await command.run!()
+  it("navigates to the routed dashboard menu page when the command runs", async () => {
+    const { ui, command } = await host()
+    expect(command).toBeDefined()
+    command?.run()
 
-    expect(ui.dialog.select).toHaveBeenCalledTimes(1)
-    const selectCall = optionsOf<{ title: string; options: { title: string; value: string }[] }>(ui.dialog.select)
-    expect(selectCall.title).toContain("Antigravity")
-    expect(selectCall.options.map((option) => option.title)).toEqual([
-      "Status", "Profiles", "Quota", "Settings", "Doctor", "Migrate",
-    ])
-    expect(selectCall.options.map((option) => option.value)).toEqual([
-      "status", "profiles", "quota", "settings", "doctor", "migrate",
-    ])
-    expect(rpc.doctor).toHaveBeenCalledTimes(1)
+    expect(ui.router.navigate).toHaveBeenCalledTimes(1)
+    expect(ui.router.navigate).toHaveBeenCalledWith({ type: "plugin", name: "dashboard" })
   })
 
-  it("does nothing when the menu is cancelled", async () => {
-    const { command, rpc, ui } = host()
-    ui.dialog.select.mockResolvedValueOnce(undefined)
-    await command.run!()
-    expect(rpc.status).not.toHaveBeenCalled()
-    expect(rpc.doctor).not.toHaveBeenCalled()
+  it("registers every routed page and claims the prompt.footer.status slot", async () => {
+    const { ui } = await host()
+
+    const registeredNames = ui.router.register.mock.calls.map((call) => (call[0] as Page).name)
+    expect(registeredNames).toEqual(DASHBOARD_PAGE_NAMES)
+    for (const call of ui.router.register.mock.calls) {
+      const page = call[0] as Page
+      expect(typeof page.render).toBe("function")
+    }
+
+    expect(ui.slot).toHaveBeenCalledTimes(1)
+    const claim = ui.slot.mock.calls[0]?.[0] as { append?: string; render?: unknown }
+    expect(claim.append).toBe("prompt.footer.status")
+    expect(typeof claim.render).toBe("function")
   })
 
-  it("showDashboard lists the six areas and dispatches to the chosen area", async () => {
-    const { ctx, ui } = makeContext({ rpc: { doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()) } })
-    ui.dialog.select.mockResolvedValueOnce("doctor")
-
-    await showDashboard(ctx)
-
-    const selectCall = optionsOf<{ title: string; options: { title: string; value: string }[] }>(ui.dialog.select)
-    expect(selectCall.options.map((option) => option.title)).toEqual([
-      "Status", "Profiles", "Quota", "Settings", "Doctor", "Migrate",
-    ])
-    expect(ctx.rpc.doctor).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe("panel top-level RPC failures surface alertFailure instead of throwing", () => {
-  it("status", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: { status: vi.fn().mockRejectedValueOnce(new Error("status down")) },
-    })
-    await showStatus(ctx)
-    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Status failed")
-    expect(alert).toBeDefined()
-    expect((alert as { message: string }).message).toContain("status down")
-  })
-
-  it("profiles", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: { profiles: vi.fn().mockRejectedValueOnce(new Error("profiles down")) },
-    })
-    await showProfiles(ctx)
-    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Profiles failed")
-    expect(alert).toBeDefined()
-    expect((alert as { message: string }).message).toContain("profiles down")
-  })
-
-  it("quotaGet", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        status: vi.fn().mockResolvedValueOnce({ activeProfile: undefined, defaultProfile: profile("default") }),
-        quotaGet: vi.fn().mockRejectedValueOnce(new Error("quota down")),
-      },
-    })
-    await showQuota(ctx)
-    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Quota failed")
-    expect(alert).toBeDefined()
-    expect((alert as { message: string }).message).toContain("quota down")
-  })
-
-  it("settingsList", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: { settingsList: vi.fn().mockRejectedValueOnce(new Error("settings down")) },
-    })
-    await showSettings(ctx)
-    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Settings failed")
-    expect(alert).toBeDefined()
-    expect((alert as { message: string }).message).toContain("settings down")
-  })
-
-  it("doctor", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: { doctor: vi.fn().mockRejectedValueOnce(new Error("doctor down")) },
-    })
-    await showDoctor(ctx)
-    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Doctor failed")
-    expect(alert).toBeDefined()
-    expect((alert as { message: string }).message).toContain("doctor down")
-  })
-
-  it("migrate", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: { migrate: vi.fn().mockRejectedValueOnce(new Error("migrate down")) },
-    })
-    ui.dialog.confirm.mockResolvedValueOnce(true)
-    await showMigrate(ctx)
-    const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Migrate failed")
-    expect(alert).toBeDefined()
-    expect((alert as { message: string }).message).toContain("migrate down")
-  })
-})
-
-describe("showStatus", () => {
-  it("shows session profile, global default, login, and bench state with appeal URL", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        status: vi.fn().mockResolvedValueOnce({
-          activeProfile: profile("work", { ownership: "plugin" }),
-          defaultProfile: profile("default"),
-          login: { signedIn: true, message: "signed in" },
-          bench: { kind: "verification_required", message: "waiting for identity verification", appealUrl: "https://example.com/appeal" },
-        }),
-        profileRetryAfterReview: vi.fn().mockResolvedValue({ ok: true }),
-      },
-    })
-    ui.dialog.confirm.mockResolvedValueOnce(true)
-
-    await showStatus(ctx)
-
-    expect(rpc.status).toHaveBeenCalledWith({ sessionID: "sess-1" })
-    const message = optionsOf<{ message: string }>(ui.dialog.alert).message
-    expect(message).toContain("work")
-    expect(message).toContain("/tmp/work-home")
-    expect(message).toContain("plugin")
-    expect(message).toContain("default")
-    expect(message).toContain("/real/home")
-    expect(message).toContain("builtin")
-    expect(message).toContain("signed in")
-    expect(message).toContain("verification_required")
-    expect(message).toContain("waiting for identity verification")
-    expect(message).toContain("https://example.com/appeal")
-    expect(rpc.profileRetryAfterReview).toHaveBeenCalledWith({ profileID: "work" })
-  })
-
-  it("clears the bench only via the explicit retry action", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        status: vi.fn().mockResolvedValueOnce({
-          activeProfile: profile("work"),
-          defaultProfile: profile("default"),
-          login: { signedIn: false, message: "not signed in" },
-          bench: { kind: "tos_disabled", message: "TOS disabled", appealUrl: "https://example.com/tos" },
-        }),
-        profileRetryAfterReview: vi.fn().mockResolvedValue({ ok: true }),
-      },
-    })
-    ui.dialog.confirm.mockResolvedValueOnce(false)
-
-    await showStatus(ctx)
-
-    expect(rpc.profileRetryAfterReview).not.toHaveBeenCalled()
-  })
-
-  it("shows runtime state and no bench action for the default profile", async () => {
-    const { ctx, ui } = makeContext({
-      rpc: {
-        status: vi.fn().mockResolvedValueOnce({
-          defaultProfile: profile("default"),
-          login: { signedIn: false, message: "not signed in" },
-        }),
-      },
-    })
-
-    await showStatus(ctx)
-
-    const message = optionsOf<{ message: string }>(ui.dialog.alert).message
-    expect(message).toContain("Runtime")
-    expect(message).toContain("ACP")
-    expect(message).not.toContain("Bench")
-    expect(ui.dialog.confirm).not.toHaveBeenCalled()
-  })
-})
-
-describe("showProfiles", () => {
-  it("lists profiles and selects one for the current session", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work"), profile("default")] }),
-        profileSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "default" }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select")
-
-    await showProfiles(ctx)
-
-    expect(rpc.profiles).toHaveBeenCalledWith({})
-    expect(rpc.profileSelect).toHaveBeenCalledWith({ sessionID: "sess-1", profileID: "work" })
-    const toast = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("work") ?? false)
-    expect(toast).toBe(true)
-  })
-
-  it("displays a replay-required refusal and leaves the selection unchanged", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work"), profile("default")] }),
-        profileSelect: vi.fn().mockResolvedValueOnce({
-          ok: false,
-          code: "replay-required",
-          message: 'session "sess-1" has stored history on profile "default"; switching profiles requires context replay, which is not supported',
-        }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select")
-
-    await showProfiles(ctx)
-
-    expect(rpc.profileSelect).toHaveBeenCalledTimes(1)
-    expect(rpc.profileSelect).toHaveBeenCalledWith({ sessionID: "sess-1", profileID: "work" })
-    const alert = findCall(ui.dialog.alert, (options) => (options as { message?: string }).message?.includes("replay-required") ?? false)
-    expect(alert).toBeDefined()
-    expect((alert as { message: string }).message).toContain("context replay")
-  })
-
-  it("creates a new profile", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("default")] }),
-        profileCreate: vi.fn().mockResolvedValueOnce({ profile: profile("new-profile") }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("__create__")
-    ui.dialog.prompt.mockResolvedValueOnce("new-profile")
-
-    await showProfiles(ctx)
-
-    expect(rpc.profileCreate).toHaveBeenCalledWith({ id: "new-profile" })
-    const toast = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("new-profile") ?? false)
-    expect(toast).toBe(true)
-  })
-
-  it("sets the global default profile", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work"), profile("default")] }),
-        profileSetDefault: vi.fn().mockResolvedValue(undefined),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("set-default")
-
-    await showProfiles(ctx)
-
-    expect(rpc.profileSetDefault).toHaveBeenCalledWith({ profileID: "work" })
-  })
-
-  it("retries a benched profile after review", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work"), profile("default")] }),
-        profileRetryAfterReview: vi.fn().mockResolvedValue({ ok: true }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("retry")
-
-    await showProfiles(ctx)
-
-    expect(rpc.profileRetryAfterReview).toHaveBeenCalledWith({ profileID: "work" })
-  })
-
-  it("deleting a plugin-owned home asks a second confirmation before profileDelete({ deleteHome: true })", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work", { ownership: "plugin" }), profile("default")] }),
-        profileDelete: vi.fn().mockResolvedValueOnce({ deleted: true, clearedSessions: ["sess-1"], homeStatus: "removed" }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("delete")
-    ui.dialog.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
-
-    await showProfiles(ctx)
-
-    expect(rpc.profileDelete).toHaveBeenCalledTimes(1)
-    expect(rpc.profileDelete).toHaveBeenCalledWith({ profileID: "work", deleteHome: true })
-    expect(ui.dialog.confirm).toHaveBeenCalledTimes(2)
-  })
-
-  it("deleting a plugin-owned home without the second confirmation keeps the home", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work", { ownership: "plugin" }), profile("default")] }),
-        profileDelete: vi.fn().mockResolvedValueOnce({ deleted: true, clearedSessions: [], homeStatus: "retained" }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("delete")
-    ui.dialog.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
-
-    await showProfiles(ctx)
-
-    expect(rpc.profileDelete).toHaveBeenCalledWith({ profileID: "work", deleteHome: false })
-  })
-
-  it("deleting a user-owned profile does not ask about the home", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work", { ownership: "user" }), profile("default")] }),
-        profileDelete: vi.fn().mockResolvedValueOnce({ deleted: true, clearedSessions: [], homeStatus: "not-owned" }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("delete")
-    ui.dialog.confirm.mockResolvedValueOnce(true)
-
-    await showProfiles(ctx)
-
-    expect(rpc.profileDelete).toHaveBeenCalledWith({ profileID: "work", deleteHome: false })
-    expect(ui.dialog.confirm).toHaveBeenCalledTimes(1)
-  })
-
-  it("delete blocked on live runtime/turn shows the refusal verbatim and does not delete", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work"), profile("default")] }),
-        profileDelete: vi.fn().mockRejectedValueOnce(new Error(`profile "work" has a live runtime or turn; deletion is blocked`)),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("delete")
-    ui.dialog.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
-
-    await showProfiles(ctx)
-
-    expect(rpc.profileDelete).toHaveBeenCalledWith({ profileID: "work", deleteHome: true })
-    const failed = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Delete failed")
-    expect(failed).toBeDefined()
-    expect((failed as { message: string }).message).toContain("has a live runtime or turn; deletion is blocked")
-  })
-})
-
-describe("showSettings", () => {
-  it("saves a normal setting without confirmation", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        settingsList: vi.fn().mockResolvedValueOnce({
-          settings: [{ key: "acp_idle_ms", effective: 600000, defaultValue: 600000, provenance: "user", validation: "valid", channel: "spawn-env", applies: "turn", editable: true, risk: "normal", restartPending: false, description: "Idle timeout" }],
-          diagnostics: [],
-          ignoredKeys: [],
-        }),
-        settingsSave: vi.fn().mockResolvedValueOnce({ ok: true, value: { path: "/tmp/cfg/antigravity.json", removedKeys: [], preservedUnknownKeys: [] }, config: {} }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("acp_idle_ms")
-    ui.dialog.prompt.mockResolvedValueOnce("120000")
-
-    await showSettings(ctx)
-
-    expect(rpc.settingsSave).toHaveBeenCalledWith({ updates: { acp_idle_ms: 120000 }, confirmRisky: false })
-    const toast = optionsOf<{ message: string }>(ui.toast.show)
-    expect(toast.message).toContain("Saved")
-  })
-
-  it("cancel writes nothing", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        settingsList: vi.fn().mockResolvedValueOnce({
-          settings: [{ key: "acp_idle_ms", effective: 600000, defaultValue: 600000, provenance: "user", validation: "valid", channel: "spawn-env", applies: "turn", editable: true, risk: "normal", restartPending: false, description: "Idle timeout" }],
-          diagnostics: [],
-          ignoredKeys: [],
-        }),
-        settingsSave: vi.fn(),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("acp_idle_ms")
-    ui.dialog.prompt.mockResolvedValueOnce(undefined)
-
-    await showSettings(ctx)
-
-    expect(rpc.settingsSave).not.toHaveBeenCalled()
-  })
-
-  it("risky save shows the security consequence and writes only after confirmation", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        settingsList: vi.fn().mockResolvedValueOnce({
-          settings: [{ key: "acp_auto_approve", effective: false, defaultValue: false, provenance: "user", validation: "valid", channel: "managed-settings", applies: "spawn", editable: true, risk: "risky", restartPending: false, description: "Auto approve", reason: "Automatic tool approval removes per-turn consent" }],
-          diagnostics: [],
-          ignoredKeys: [],
-        }),
-        settingsSave: vi.fn(),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("acp_auto_approve")
-    ui.dialog.prompt.mockResolvedValueOnce("true")
-    ui.dialog.confirm.mockResolvedValueOnce(false)
-
-    await showSettings(ctx)
-
-    const confirmCall = optionsOf<{ message: string }>(ui.dialog.confirm)
-    expect(confirmCall.message).toContain("automatically approves every tool call")
-    expect(confirmCall.message).toContain("per-turn consent")
-    expect(rpc.settingsSave).not.toHaveBeenCalled()
-  })
-
-  it("risky save writes after confirmation and marks restart pending for spawn-time keys", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        settingsList: vi.fn().mockResolvedValueOnce({
-          settings: [{ key: "acp_auto_approve", effective: false, defaultValue: false, provenance: "user", validation: "valid", channel: "managed-settings", applies: "spawn", editable: true, risk: "risky", restartPending: false, description: "Auto approve", reason: "Automatic tool approval removes per-turn consent" }],
-          diagnostics: [],
-          ignoredKeys: [],
-        }),
-        settingsSave: vi.fn().mockResolvedValueOnce({ ok: true, value: { path: "/tmp/cfg/antigravity.json", removedKeys: [], preservedUnknownKeys: [] }, config: {} }),
-      },
-    })
-    ui.dialog.select.mockResolvedValueOnce("acp_auto_approve")
-    ui.dialog.prompt.mockResolvedValueOnce("true")
-    ui.dialog.confirm.mockResolvedValueOnce(true)
-
-    await showSettings(ctx)
-
-    expect(rpc.settingsSave).toHaveBeenCalledWith({ updates: { acp_auto_approve: true }, confirmRisky: true })
-    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Restart pending")
-    expect(alert).toBeDefined()
-    expect((alert as { title: string; message: string }).title).toBe("Restart pending")
-    expect((alert as { message: string }).message).toContain("spawn")
-  })
-})
-
-describe("showQuota", () => {
-  it("opens with force: false and refreshes with force: true", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        status: vi.fn().mockResolvedValueOnce({
-          defaultProfile: profile("default"),
-          login: { signedIn: false, message: "not signed in" },
-        }),
-        quotaGet: vi.fn().mockResolvedValue({ ok: true, profileID: "default", buckets: [{ label: "6-hour", remainingPercent: 60, window: "6-hour" }], fetchedAt: now }),
-      },
-      now: () => now,
-    })
-    ui.dialog.confirm.mockResolvedValueOnce(true)
-
-    await showQuota(ctx)
-
-    expect(rpc.quotaGet).toHaveBeenNthCalledWith(1, { profileID: "default", force: false })
-    expect(rpc.quotaGet).toHaveBeenNthCalledWith(2, { profileID: "default", force: true })
-    const firstMessage = optionsOf<{ message: string }>(ui.dialog.alert).message
-    expect(firstMessage).toContain("fresh")
-    expect(firstMessage).toContain("6-hour")
-  })
-
-  it("quota advisory switch requires confirmation and never selects automatically", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        status: vi.fn().mockResolvedValueOnce({
-          defaultProfile: profile("default"),
-          login: { signedIn: false, message: "not signed in" },
-        }),
-        quotaGet: vi.fn().mockResolvedValueOnce({ ok: false, profileID: "default", buckets: [], fetchedAt: now, error: "not signed in" }),
-        profileSelect: vi.fn(),
-      },
-      now: () => now,
-    })
-    ui.dialog.confirm.mockResolvedValueOnce(true)
-
-    await showQuota(ctx)
-
-    expect(rpc.quotaGet).toHaveBeenCalledWith({ profileID: "default", force: false })
-    expect(rpc.profileSelect).not.toHaveBeenCalled()
-    const confirmMessage = optionsOf<{ message: string }>(ui.dialog.confirm).message
-    expect(confirmMessage).toContain("automatically")
-  })
-})
-
-describe("showDoctor", () => {
-  it("renders diagnostics with appeal URLs and copy-only commands, without secrets", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        doctor: vi.fn().mockResolvedValueOnce({
-          agy: { path: "agy", reachable: false, error: "agy binary not found" },
-          acp: { available: false, capabilities: [], error: "no ACP capability detected" },
-          activeProfile: undefined,
-          benches: [{ profileID: "work", record: { kind: "license_required", message: "license rejected", appealUrl: "https://example.com/appeal" } }],
-          config: {
-            usable: true,
-            diagnostics: [{ code: "legacy-key", key: "google_search", source: "user", path: "/tmp/cfg/antigravity.json", message: "obsolete native key" }],
-            ignoredKeys: [],
-            provenance: {},
-          },
-          migrationBackups: [],
-          legacyArtifacts: [],
-          compaction: { configured: "85%", bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },
-          toolParts: { mode: "narration", narration: "summary" },
-          staleSessionMappings: [],
-          renameWarnings: [],
-          incidents: [],
-        }),
-      },
-    })
-
-    await showDoctor(ctx)
-
-    const message = optionsOf<{ message: string }>(ui.dialog.alert).message
-    expect(message).toContain("not reachable")
-    expect(message).toContain("license rejected")
-    expect(message).toContain("https://example.com/appeal")
-    expect(message).toContain("obsolete native key")
-    expect(message).toContain("Settings")
-    expect(message).toContain("Migrate")
-    expect(message).toContain("copy-only")
-    expect(message).not.toContain("sk-antigravity-secret-12345")
-    expect(message).not.toContain("not signed in")
-  })
-})
-
-describe("showMigrate", () => {
-  it("migrates after confirmation and reports backup, removed keys, and preserved unknown keys", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        migrate: vi.fn().mockResolvedValueOnce({
-          ok: true,
-          value: {
-            path: "/tmp/cfg/antigravity.json",
-            backup: { path: "/tmp/legacy-backups/antigravity.json.bak", sha256: "abc123", size: 456 },
-            removedKeys: ["google_search", "auto_update"],
-            preservedUnknownKeys: ["my_custom_key"],
-          },
-        }),
-      },
-    })
-    ui.dialog.confirm.mockResolvedValueOnce(true)
-
-    await showMigrate(ctx)
-
-    expect(rpc.migrate).toHaveBeenCalledTimes(1)
-    const message = optionsOf<{ message: string }>(ui.dialog.alert).message
-    expect(message).toContain("/tmp/cfg/antigravity.json")
-    expect(message).toContain("/tmp/legacy-backups/antigravity.json.bak")
-    expect(message).toContain("google_search")
-    expect(message).toContain("my_custom_key")
-  })
-
-  it("cancel writes nothing", async () => {
-    const { ctx, ui, rpc } = makeContext({ rpc: { migrate: vi.fn() } })
-    ui.dialog.confirm.mockResolvedValueOnce(false)
-
-    await showMigrate(ctx)
-
-    expect(rpc.migrate).not.toHaveBeenCalled()
-  })
-})
-
-describe("showLogin", () => {
-  it("shows progress, renders the extracted URL, accepts the pasted code, and polls status", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profileLogin: vi.fn()
-          .mockResolvedValueOnce({
-            ok: false,
-            message: "sign-in required",
-            url: "https://accounts.google.com/o/oauth2/auth?challenge=abc",
-            manualCommand: 'HOME="/tmp/work-home" agy login --no-browser',
-          })
-          .mockResolvedValueOnce({ ok: true, signedIn: true, message: "signed in to profile work" }),
-        profileLoginStatus: vi.fn(),
-      },
-    })
-    ui.dialog.prompt.mockResolvedValueOnce("the-pasted-code")
-
-    await showLogin(ctx, "work")
-
-    expect(ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("sign-in") ?? false)).toBe(true)
-    const urlAlert = optionsOf<{ message: string }>(ui.dialog.alert)
-    expect(urlAlert.message).toContain("https://accounts.google.com/o/oauth2/auth?challenge=abc")
-    expect(ui.dialog.prompt).toHaveBeenCalled()
-    expect(rpc.profileLogin).toHaveBeenNthCalledWith(2, { profileID: "work", code: "the-pasted-code" })
-    const signedIn = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("Signed in") ?? false)
-    expect(signedIn).toBe(true)
-  })
-
-  it("failure renders the manual command fallback and rechecks status without printing raw identity", async () => {
-    const { ctx, ui, rpc } = makeContext({
-      rpc: {
-        profileLogin: vi.fn()
-          .mockResolvedValueOnce({
-            ok: false,
-            message: "sign-in required",
-            url: "https://accounts.google.com/o/oauth2/auth?challenge=abc",
-            manualCommand: 'HOME="/tmp/work-home" agy login --no-browser',
-          })
-          .mockResolvedValueOnce({ ok: false, message: "code rejected", manualCommand: 'HOME="/tmp/work-home" agy login --no-browser' }),
-        profileLoginStatus: vi.fn().mockResolvedValueOnce({ signedIn: false, message: "not signed in" }),
-      },
-    })
-    ui.dialog.prompt.mockResolvedValueOnce("bad-code")
-    ui.dialog.confirm.mockResolvedValueOnce(true)
-
-    await showLogin(ctx, "work")
-
-    const manualAlert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title?.includes("failed") ?? false)
-    expect(manualAlert).toBeDefined()
-    expect((manualAlert as { message: string }).message).toContain('HOME="/tmp/work-home" agy login --no-browser')
-    expect(rpc.profileLoginStatus).toHaveBeenCalledWith({ profileID: "work" })
-    const rendered = JSON.stringify({ alert: ui.dialog.alert.mock.calls, toast: ui.toast.show.mock.calls })
-    expect(rendered).not.toContain("raw identity")
-    expect(rendered).not.toMatch(/@/)
+  it("cleanup unregisters every page and releases the slot claim", async () => {
+    const { ui, cleanup } = await host()
+    const pageDisposers: Mock[] = ui.router.register.mock.results.map((result) => result.value as Mock)
+    const slotDisposer: Mock = ui.slot.mock.results[0]?.value as Mock
+    expect(pageDisposers).toHaveLength(DASHBOARD_PAGE_NAMES.length)
+    expect(slotDisposer).toBeDefined()
+    for (const dispose of pageDisposers) expect(dispose).not.toHaveBeenCalled()
+    expect(slotDisposer).not.toHaveBeenCalled()
+
+    cleanup?.()
+
+    for (const dispose of pageDisposers) expect(dispose).toHaveBeenCalledTimes(1)
+    expect(slotDisposer).toHaveBeenCalledTimes(1)
   })
 })

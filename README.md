@@ -103,8 +103,13 @@ paths, and URLs. Profile credentials stay owned by `agy` and scoped by `$HOME`.
 
 ## Dashboard, quota, login, and bench workflow
 
-Open `/antigravity` (or `/ag`) in OpenCode to reach the six dashboard areas:
-status, profiles, quota, settings, doctor, migrate.
+Open `/antigravity` (or `/ag`) in OpenCode to reach the routed dashboard: a
+menu page with a vertical select over the six areas (status, profiles, quota,
+settings, doctor, migrate). Choosing an area navigates to its own page;
+`Esc` returns to the menu, and every page lists its key actions in the footer
+(`r` retry/refresh, `n` new profile, `p` manage profile, `e` edit key, `m`
+migrate). A compact one-line status (profile, login, bench) is appended to the
+prompt footer slot.
 
 - **Status**: session profile, global default, runtime, login, and bench state.
 - **Profiles**: create, list, select, set default, login, retry after review, and
@@ -113,7 +118,9 @@ status, profiles, quota, settings, doctor, migrate.
   deletion succeeds.
 - **Quota**: `agy usage --json` runs on demand per profile, caches for exactly
   60 seconds, never polls in the background, and never switches profiles
-  automatically. Refresh uses `force: true`.
+  automatically. Refresh uses `force: true`. Rows mirror the `agy usage`
+  shape: the `Gemini Models` and `Claude and GPT models` groups, each with
+  their weekly and 5h tiers, remaining percent, and local reset time.
 - **Settings**: list and save registry keys; risky saves require confirmation and
   display the concrete security consequence.
 - **Doctor**: config diagnostics, stale session mappings, benched profiles with

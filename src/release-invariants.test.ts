@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
+
+// The TUI entry pulls JSX page modules that only the OpenCode TUI host can
+// compile (esbuild cannot parse `jsx: preserve`); stub the JSX leaves so the
+// real entry module still loads for the invariants below.
+vi.mock("./tui/pages", () => ({ createDashboardPages: () => ({}) }))
+vi.mock("./tui/footer", () => ({ createFooterClaim: () => ({}), notifyStatusChanged: () => undefined }))
+
 import { AntigravityV2Plugin } from "./v2"
 import { AntigravityTuiPlugin } from "./tui"
 import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"

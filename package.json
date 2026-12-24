@@ -62,20 +62,23 @@
         "test:e2e:agy-only": "npx tsx script/test-agy-only-e2e.ts"
     },
     "devDependencies": {
+        "@opentui/core": "^0.9.19",
+        "@opentui/solid": "^0.9.19",
         "@types/node": "^24.10.1",
         "@types/proper-lockfile": "^4.1.4",
         "@vitest/coverage-v8": "^4.1.12",
         "@vitest/ui": "^4.1.12",
         "knip": "^6.53.0",
+        "solid-js": "^1.9.21",
         "typescript": "^5.0.0",
         "vitest": "^4.1.12"
     },
     "dependencies": {
         "@ai-sdk/google": "^3.0.137",
-        "@opencode/ai": "^2.1.2",
-        "@opencode/client": "^2.1.2",
-        "@opencode/plugin": "^2.1.2",
-        "@opencode/schema": "^2.1.2",
+        "@opencode/ai": "^2.6.7",
+        "@opencode/client": "^2.6.7",
+        "@opencode/plugin": "^2.6.7",
+        "@opencode/schema": "^2.6.7",
         "proper-lockfile": "^4.1.2",
         "zod": "^4.6.7"
     },

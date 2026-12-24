@@ -3,7 +3,25 @@ import { Model, Provider, type Plugin } from "@opencode/plugin"
 import type { ProviderEditor } from "@opencode/plugin/promise/provider"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
 import type { AISDKHooks } from "@opencode/plugin/promise/aisdk"
-import type { DeepMutable } from "@opencode/plugin/promise/types"
+// Mirrors effect's Types.DeepMutable (the plugin host applies it to its data
+// views; @opencode/plugin 2.6.x no longer re-exports it from promise/types).
+// Opaque objects (branded ids, effect data types) are preserved untouched.
+type DeepMutableIsOpaque<T> = Extract<keyof T, symbol> extends never
+  ? Extract<T[keyof T], Function> extends never
+    ? false
+    : true
+  : true
+type DeepMutable<T> = T extends ReadonlyMap<infer K, infer V>
+  ? Map<DeepMutable<K>, DeepMutable<V>>
+  : T extends ReadonlySet<infer V>
+    ? Set<DeepMutable<V>>
+    : T extends ReadonlyArray<unknown>
+      ? { -readonly [K in keyof T]: DeepMutable<T[K]> }
+      : T extends string | number | boolean | bigint | symbol | Function
+        ? T
+        : DeepMutableIsOpaque<T> extends true
+          ? T
+          : { -readonly [K in keyof T]: DeepMutable<T[K]> }
 import type { V2Event } from "@opencode/client"
 import { EventEmitter, on } from "node:events"
 
