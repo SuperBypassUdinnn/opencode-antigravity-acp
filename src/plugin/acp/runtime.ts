@@ -171,6 +171,26 @@ export interface AcpTurnOutcome {
   result?: AcpTurnResult
 }
 
+/** Per-attempt establishment facts for the resource-exhausted degrade retry:
+ *  whether the system-prompt append could have been attached to the session
+ *  and how many MCP servers were mirrored into it. */
+interface TurnAttempt {
+  appendPossible: boolean
+  mcpCount: number
+}
+
+/** One dispatched turn: the establishment result plus the background prompt
+ *  promise and the bookkeeping inputs for commitTurn. */
+interface TurnDispatch {
+  sessionId: string
+  plan: TurnPlan
+  committed: boolean
+  newDeltaModelId: string
+  contents: GeminiContent[]
+  mcpServers: AcpMcpServer[]
+  promptPromise: Promise<AcpTurnResult>
+}
+
 /**
  * Turn execution for the ACP transport: session establishment, planning,
  * prompt delivery, notice classification, and session-map commitment.
@@ -220,7 +240,9 @@ export class AcpRuntime {
   private readonly headlessByAgySession = new Map<string, boolean>()
   private spawnPromise: Promise<AcpConnection> | null = null
   private auxiliarySpawnPromise: Promise<AcpConnection> | null = null
-  private permissionTimer: ReturnType<typeof setTimeout> | null = null
+  // One wait bound timer per in-flight permission wait: concurrent permission
+  // requests time out independently and none of them survives dispose().
+  private readonly permissionTimers = new Set<ReturnType<typeof setTimeout>>()
   // The MCP list resolved once per agy session (per connection). Reset when
   // the child respawns so the new session re-resolves from the current catalog.
   private mcpServersCache: AcpMcpServer[] | null = null
@@ -252,12 +274,14 @@ export class AcpRuntime {
   // Last applied session config values per agy session id, so a reused session
   // only receives `session/set_config_option` for values that changed.
   private readonly appliedConfig = new Map<string, { thoughtLevel?: string; mode?: string }>()
-  // Permission request currently awaiting a gateway decision, keyed by agy
-  // session id. While pending, any tool call whose normalized target diverges
-  // from the approved target fails closed (spec 7.1.1).
+  // Permission requests currently awaiting a gateway decision, keyed by agy
+  // session id and then by JSON-RPC request id so concurrent requests from
+  // parallel tool calls stay independent. While a request is pending, a tool
+  // call belonging to the same toolCallId whose normalized target diverges
+  // fails closed (spec 7.1.1).
   private readonly pendingPermissions = new Map<
     string,
-    { reqId: number | string; target: ToolTarget }
+    Map<number | string, { reqId: number | string; target: ToolTarget; toolCallId?: string }>
   >()
 
   constructor(opts: AcpRuntimeOptions) {
@@ -369,11 +393,25 @@ export class AcpRuntime {
       agySessionID?: string
       // agy nests the tool call under `toolCall`; some shapes pass the fields
       // at the top level, so both are accepted.
-      toolCall?: { name?: string; title?: string; kind?: string; args?: Record<string, unknown> }
+      toolCall?: {
+        toolCallId?: string
+        id?: string
+        name?: string
+        title?: string
+        kind?: string
+        args?: Record<string, unknown>
+        rawInput?: Record<string, unknown>
+        locations?: unknown
+        diffs?: unknown
+      }
+      toolCallId?: string
       toolName?: string
       toolTitle?: string
       toolKind?: string
       args?: Record<string, unknown>
+      rawInput?: Record<string, unknown>
+      locations?: unknown
+      diffs?: unknown
       options?: AcpPermissionOption[]
     } | undefined
     // The agy session id is carried by the request itself, so the permission
@@ -419,15 +457,35 @@ export class AcpRuntime {
           : typeof params?.toolKind === "string"
             ? params.toolKind
             : undefined,
-      args: toolCall.args ?? params?.args,
+      args:
+        toolCall.args !== undefined
+          ? toolCall.args
+          : toolCall.rawInput !== undefined
+            ? toolCall.rawInput
+            : params?.args !== undefined
+              ? params.args
+              : params?.rawInput,
       options: Array.isArray(params?.options) ? params.options : [],
     }
+    const toolCallId =
+      nonEmptyToolCallId(toolCall.toolCallId) ??
+      nonEmptyToolCallId(toolCall.id) ??
+      nonEmptyToolCallId(params?.toolCallId)
     // Record the pending permission target before waiting for the decision, so
-    // a tool call/update that arrives mid-turn and diverges from the approved
-    // target fails closed instead of being executed.
-    this.pendingPermissions.set(agySessionID, {
+    // a tool call/update for the same tool call that arrives mid-turn and
+    // diverges from the approved target fails closed instead of being executed.
+    const pendingForSession = this.pendingPermissions.get(agySessionID) ?? new Map()
+    this.pendingPermissions.set(agySessionID, pendingForSession)
+    pendingForSession.set(req.id, {
       reqId: req.id,
-      target: normalizeToolTarget(request),
+      target: normalizeToolTarget({
+        toolKind: request.toolKind,
+        toolName: request.toolName.length > 0 ? request.toolName : undefined,
+        args: request.args,
+        locations: toolCall.locations ?? params?.locations,
+        diffs: toolCall.diffs ?? params?.diffs,
+      }),
+      ...(toolCallId !== undefined ? { toolCallId } : {}),
     })
     let decision: AcpPermissionDecision
     try {
@@ -438,11 +496,14 @@ export class AcpRuntime {
     }
     // The target-binding guard may already have answered cancelled for this
     // request (a diverging tool call arrived while the decision was pending).
-    const pending = this.pendingPermissions.get(agySessionID)
-    if (pending === undefined || pending.reqId !== req.id) {
+    const pendingAfter = this.pendingPermissions.get(agySessionID)
+    if (pendingAfter === undefined || !pendingAfter.has(req.id)) {
       return
     }
-    this.pendingPermissions.delete(agySessionID)
+    pendingAfter.delete(req.id)
+    if (pendingAfter.size === 0) {
+      this.pendingPermissions.delete(agySessionID)
+    }
     if (decision === "cancel") {
       conn.respondPermissionCancelled(req.id)
       return
@@ -464,11 +525,13 @@ export class AcpRuntime {
    */
   private async waitForPermission(request: AcpPermissionRequest): Promise<AcpPermissionDecision> {
     this.beginActivity()
+    let timer: ReturnType<typeof setTimeout> | null = null
     try {
       return await Promise.race([
         this.permission.request(request),
         new Promise<AcpPermissionDecision>((resolve) => {
-          this.permissionTimer = setTimeout(() => {
+          timer = setTimeout(() => {
+            this.permissionTimers.delete(timer!)
             this.onDiagnostic("warn", "ACP: permission wait bound exceeded; answering cancelled", {
               agySessionID: request.agySessionID,
               toolName: request.toolName,
@@ -476,19 +539,25 @@ export class AcpRuntime {
             })
             resolve("cancel")
           }, this.permissionWaitMs)
+          this.permissionTimers.add(timer)
         }),
       ])
     } finally {
       this.endActivity()
-      this.clearPermissionTimer()
+      // Clear this wait's own timer only: concurrent permission waits keep
+      // their independent wait bounds.
+      if (timer !== null) {
+        clearTimeout(timer)
+        this.permissionTimers.delete(timer)
+      }
     }
   }
 
-  private clearPermissionTimer(): void {
-    if (this.permissionTimer !== null) {
-      clearTimeout(this.permissionTimer)
-      this.permissionTimer = null
+  private clearPermissionTimers(): void {
+    for (const timer of this.permissionTimers) {
+      clearTimeout(timer)
     }
+    this.permissionTimers.clear()
   }
 
   /**
@@ -609,26 +678,60 @@ export class AcpRuntime {
     })
 
     const started = previous.then(async () => {
-      const dispatch = await this.establishAndDispatch(input, sink)
+      // One degrade-retry: when the first attempt fails with a resource
+      // exhausted (429) rejection before any update reached the sink while the
+      // session carried both the system-prompt append and mirrored MCP
+      // servers, drop the append and retry once on a fresh session. agy 1.6.3
+      // rejects that session shape from its backend with 429.
+      let delivered = false
+      const guardedSink: AcpTurnSink = {
+        onUpdate: (update) => {
+          delivered = true
+          sink.onUpdate(update)
+        },
+      }
+      const attempt: TurnAttempt = { appendPossible: false, mcpCount: 0 }
+
       // Wire the background prompt's completion to the handle's `done`
       // promise without awaiting it here: `startTurn` resolves at dispatch,
       // not at completion.
-      dispatch.promptPromise.then(
-        async (result) => {
-          await this.commitTurn(
-            input,
-            dispatch.plan,
-            dispatch.committed,
-            dispatch.newDeltaModelId,
-            dispatch.sessionId,
-            result,
-            dispatch.contents,
-            dispatch.mcpServers,
-          )
-          doneResolve({ sessionId: dispatch.sessionId, modelId: input.modelId, result })
-        },
-        (err) => doneReject(this.enrichTurnFailure(err)),
-      ).catch((err) => doneReject(this.enrichTurnFailure(err)))
+      const finish = (dispatch: TurnDispatch, isRetry: boolean): void => {
+        dispatch.promptPromise.then(
+          async (result) => {
+            await this.commitTurn(
+              input,
+              dispatch.plan,
+              dispatch.committed,
+              dispatch.newDeltaModelId,
+              dispatch.sessionId,
+              result,
+              dispatch.contents,
+              dispatch.mcpServers,
+            )
+            doneResolve({ sessionId: dispatch.sessionId, modelId: input.modelId, result })
+          },
+          async (err) => {
+            if (isRetry || !this.canDegradeOnResourceExhausted(err, attempt, delivered)) {
+              doneReject(this.enrichTurnFailure(err))
+              return
+            }
+            try {
+              await this.degradeSystemPromptForResourceExhausted(queueKey)
+              finish(await this.establishAndDispatch(input, guardedSink, attempt), true)
+            } catch (retryErr) {
+              doneReject(this.enrichTurnFailure(retryErr))
+            }
+          },
+        ).catch((err) => doneReject(this.enrichTurnFailure(err)))
+      }
+
+      try {
+        finish(await this.establishAndDispatch(input, guardedSink, attempt), false)
+      } catch (err) {
+        if (!this.canDegradeOnResourceExhausted(err, attempt, delivered)) throw err
+        await this.degradeSystemPromptForResourceExhausted(queueKey)
+        finish(await this.establishAndDispatch(input, guardedSink, attempt), true)
+      }
     })
 
     const next = started.then(() => done)
@@ -655,15 +758,8 @@ export class AcpRuntime {
   private async establishAndDispatch(
     input: AcpTurnInput,
     sink: AcpTurnSink,
-  ): Promise<{
-    sessionId: string
-    plan: TurnPlan
-    committed: boolean
-    newDeltaModelId: string
-    contents: GeminiContent[]
-    mcpServers: AcpMcpServer[]
-    promptPromise: Promise<AcpTurnResult>
-  }> {
+    attempt: TurnAttempt,
+  ): Promise<TurnDispatch> {
     const conn = isPrimaryKey(input.key)
       ? await this.ensureConnection()
       : await this.ensureAuxiliaryConnection()
@@ -686,6 +782,10 @@ export class AcpRuntime {
         systemPromptSupported = cached.supported
       }
     }
+    // Fresh sessions attach the append only when it is supported and not
+    // already degraded; reused and forked sessions may carry it from when they
+    // were established, so the same flag gates the degrade retry.
+    attempt.appendPossible = systemPromptSupported
 
     const key = sessionKeyId(input.key)
     this.sessionOpenCodeIDs.set(key, input.key.openCodeSessionID)
@@ -718,6 +818,7 @@ export class AcpRuntime {
     // Resolve the MCP list once per agy session; every session establishment
     // path in this turn reuses the same resolved list.
     const mcpServers = await this.resolvedMcpServers()
+    attempt.mcpCount = mcpServers.length
 
     let sessionId: string
     let newDeltaModelId = ""
@@ -902,86 +1003,119 @@ export class AcpRuntime {
     this.headlessByAgySession.set(sessionId, input.headless === true)
     let failure: Error | null = null
     const promptPromise = (async (): Promise<AcpTurnResult> => {
-      const result = await conn.prompt(sessionId, promptBlocks, (update) => {
-        if (failure !== null) return
-        // Approval target binding: while a permission request is pending for
-        // this agy session, a tool_call/tool_call_update whose normalized
-        // target diverges from the pending permission's target fails closed:
-        // answer cancelled to the permission and drop the update so no
-        // unapproved work is narrated (spec 7.1.1).
-        const kind = String(update.update["sessionUpdate"] ?? "")
-        if (kind === "tool_call" || kind === "tool_call_update") {
-          const pending = this.pendingPermissions.get(sessionId)
-          if (pending !== undefined) {
-            const target = normalizeToolTarget(update.update)
-            if (!targetsEqual(pending.target, target)) {
-              conn.respondPermissionCancelled(pending.reqId)
-              this.pendingPermissions.delete(sessionId)
-              return // fail the tool part: no narration of unapproved work
+      try {
+        const result = await conn.prompt(sessionId, promptBlocks, (update) => {
+          if (failure !== null) return
+          // Approval target binding: while a permission request is pending for
+          // this agy session, a tool_call/tool_call_update whose normalized
+          // target diverges from the pending permission's target fails closed:
+          // answer cancelled to the permission and drop the update so no
+          // unapproved work is narrated (spec 7.1.1).
+          const kind = String(update.update["sessionUpdate"] ?? "")
+          if (kind === "tool_call" || kind === "tool_call_update") {
+            const pendingForSession = this.pendingPermissions.get(sessionId)
+            if (pendingForSession !== undefined && pendingForSession.size > 0) {
+              const target = normalizeToolTarget(update.update)
+              const updateToolCallId = toolCallIdFromUpdate(update.update)
+              let cancelled = false
+              for (const [pendingKey, pending] of [...pendingForSession]) {
+                if (updateToolCallId !== undefined && pending.toolCallId !== undefined) {
+                  // Identity known on both sides: only the same tool call is
+                  // bound to this permission; updates for sibling calls in a
+                  // parallel batch are unrelated.
+                  if (updateToolCallId !== pending.toolCallId) continue
+                  if (targetsEqual(pending.target, target)) continue
+                  conn.respondPermissionCancelled(pending.reqId)
+                  pendingForSession.delete(pendingKey)
+                  cancelled = true
+                  continue
+                }
+                // Identity unavailable on at least one side. A target that
+                // matches a pending permission is that permission's own tool
+                // call; a diverging update matches no pending target and
+                // cannot be attributed to a sibling, so it fails closed.
+                if (
+                  [...pendingForSession.values()].some((pendingEntry) =>
+                    targetsEqual(pendingEntry.target, target),
+                  )
+                ) {
+                  continue
+                }
+                conn.respondPermissionCancelled(pending.reqId)
+                pendingForSession.delete(pendingKey)
+                cancelled = true
+              }
+              if (pendingForSession.size === 0) {
+                this.pendingPermissions.delete(sessionId)
+              }
+              if (cancelled) {
+                return // fail the tool part: no narration of unapproved work
+              }
+            }
+            // Headless `ask_question`: agy carries the question as a tool_call
+            // alongside an `elicitation/create`. The plugin declines the
+            // elicitation (headless turns never show a form), but agy 1.6.0 can
+            // leave the tool call pending and hang the turn waiting for a
+            // result. Answer it via a client-to-server session/update
+            // (tool_call_update, completed) so agy proceeds past the tool call
+            // and falls back to the numbered text question instead of hanging.
+            if (this.headlessByAgySession.get(sessionId) === true) {
+              const name =
+                typeof update.update["name"] === "string" ? update.update["name"] : undefined
+              const title =
+                typeof update.update["title"] === "string" ? update.update["title"] : undefined
+              const toolCallId =
+                typeof update.update["toolCallId"] === "string" ? update.update["toolCallId"] : undefined
+              if ((name === "ask_question" || title === "ask_question") && toolCallId !== undefined) {
+                conn.notifyToolCallUpdate(sessionId, toolCallId)
+              }
             }
           }
-          // Headless `ask_question`: agy carries the question as a tool_call
-          // alongside an `elicitation/create`. The plugin declines the
-          // elicitation (headless turns never show a form), but agy 1.6.0 can
-          // leave the tool call pending and hang the turn waiting for a
-          // result. Answer it via a client-to-server session/update
-          // (tool_call_update, completed) so agy proceeds past the tool call
-          // and falls back to the numbered text question instead of hanging.
-          if (this.headlessByAgySession.get(sessionId) === true) {
-            const name =
-              typeof update.update["name"] === "string" ? update.update["name"] : undefined
-            const title =
-              typeof update.update["title"] === "string" ? update.update["title"] : undefined
-            const toolCallId =
-              typeof update.update["toolCallId"] === "string" ? update.update["toolCallId"] : undefined
-            if ((name === "ask_question" || title === "ask_question") && toolCallId !== undefined) {
-              conn.notifyToolCallUpdate(sessionId, toolCallId)
+          const noticeText = noticeTextFromUpdate(update)
+          if (noticeText !== undefined) {
+            // A soft failure returned as assistant text (e.g. an invalid
+            // compaction threshold) is rejected as an agy/plugin error and is
+            // never synthesized as model text (spec 7.3).
+            const softFailure = detectSoftFailure(noticeText)
+            if (softFailure !== undefined) {
+              failure = new Error(`agy soft failure: ${softFailure.message}`)
+              return
+            }
+            const notice = classifyNoticeText(noticeText)
+            if (notice.kind !== "none") {
+              this.onNotice?.(notice)
+            }
+            if (notice.kind !== "none" && notice.kind !== "security_warning") {
+              // tos_disabled and license_required -> flag + invalidateAll;
+              // verification_required -> verificationRequired only;
+              // auth_failure -> invalidateAll WITHOUT any flag.
+              if (notice.kind === "tos_disabled" || notice.kind === "license_required") {
+                this.markFlagged(notice.kind === "license_required" ? "licenseRequired" : "tosDisabled")
+                this.noticeMessage = notice.message
+                this.noticeAppealUrl = notice.appealUrl ?? ""
+                this.invalidateAllSessions()
+              } else if (notice.kind === "verification_required") {
+                this.markFlagged("verificationRequired")
+                this.noticeMessage = notice.message
+              } else if (notice.kind === "auth_failure") {
+                this.invalidateAllSessions()
+              }
+              const msg =
+                (notice.kind === "tos_disabled" || notice.kind === "license_required") && notice.appealUrl
+                  ? `${notice.message} ${notice.appealUrl}`
+                  : notice.message
+              failure = new Error(msg)
+              return
             }
           }
-        }
-        const noticeText = noticeTextFromUpdate(update)
-        if (noticeText !== undefined) {
-          // A soft failure returned as assistant text (e.g. an invalid
-          // compaction threshold) is rejected as an agy/plugin error and is
-          // never synthesized as model text (spec 7.3).
-          const softFailure = detectSoftFailure(noticeText)
-          if (softFailure !== undefined) {
-            failure = new Error(`agy soft failure: ${softFailure.message}`)
-            return
-          }
-          const notice = classifyNoticeText(noticeText)
-          if (notice.kind !== "none") {
-            this.onNotice?.(notice)
-          }
-          if (notice.kind !== "none" && notice.kind !== "security_warning") {
-            // tos_disabled and license_required -> flag + invalidateAll;
-            // verification_required -> verificationRequired only;
-            // auth_failure -> invalidateAll WITHOUT any flag.
-            if (notice.kind === "tos_disabled" || notice.kind === "license_required") {
-              this.markFlagged(notice.kind === "license_required" ? "licenseRequired" : "tosDisabled")
-              this.noticeMessage = notice.message
-              this.noticeAppealUrl = notice.appealUrl ?? ""
-              this.invalidateAllSessions()
-            } else if (notice.kind === "verification_required") {
-              this.markFlagged("verificationRequired")
-              this.noticeMessage = notice.message
-            } else if (notice.kind === "auth_failure") {
-              this.invalidateAllSessions()
-            }
-            const msg =
-              (notice.kind === "tos_disabled" || notice.kind === "license_required") && notice.appealUrl
-                ? `${notice.message} ${notice.appealUrl}`
-                : notice.message
-            failure = new Error(msg)
-            return
-          }
-        }
-        sink.onUpdate(update)
-      })
-      this.headlessByAgySession.delete(sessionId)
-      this.endActivity()
-      if (failure !== null) throw failure
-      return result
+          sink.onUpdate(update)
+        })
+        if (failure !== null) throw failure
+        return result
+      } finally {
+        this.headlessByAgySession.delete(sessionId)
+        this.endActivity()
+      }
     })()
 
     return { sessionId, plan, committed, newDeltaModelId, contents, mcpServers, promptPromise }
@@ -1197,7 +1331,7 @@ export class AcpRuntime {
   async dispose(): Promise<void> {
     this.disposed = true
     this.clearIdleTimer()
-    this.clearPermissionTimer()
+    this.clearPermissionTimers()
     this.spawnPromise = null
     this.auxiliarySpawnPromise = null
     if (this.forms) {
@@ -1496,6 +1630,56 @@ export class AcpRuntime {
   }
 
   /**
+   * True when a failed turn may be retried once with the system-prompt append
+   * dropped: nothing has been streamed to the sink yet, the session carried
+   * both the append and mirrored MCP servers, no degrade has happened yet, and
+   * the failure is a resource-exhausted (429) rejection. agy 1.6.3 rejects
+   * sessions created with that combination from its backend; sessions without
+   * either half are unaffected and a genuine quota error without the append
+   * keeps failing without a retry.
+   */
+  private canDegradeOnResourceExhausted(
+    err: unknown,
+    attempt: TurnAttempt,
+    delivered: boolean,
+  ): boolean {
+    if (delivered || this.systemPromptDegraded) return false
+    if (!attempt.appendPossible || attempt.mcpCount === 0) return false
+    const message = err instanceof Error ? err.message : String(err)
+    return (
+      classifyNoticeText(message).kind === "quota_exhausted" ||
+      /resource[\s_-]?exhausted|\(code 429\)|HTTP 429\b/i.test(message)
+    )
+  }
+
+  /**
+   * Turn off the system-prompt append for the runtime and drop the failed
+   * session so the retry establishes a fresh, append-free session with the
+   * same MCP mirror.
+   */
+  private async degradeSystemPromptForResourceExhausted(keyID: string): Promise<void> {
+    this.systemPromptDegraded = true
+    const mapped = this.sessionMap.get(keyID)
+    this.sessionMap.delete(keyID)
+    if (mapped !== undefined) {
+      this.appliedConfig.delete(mapped.agySessionId)
+    }
+    this.onDiagnostic(
+      "warn",
+      "ACP: resource exhausted with systemPrompt.append and mirrored MCP servers; retrying once without the append",
+      { keyID },
+    )
+    try {
+      await this.store.remove(keyID)
+    } catch (error) {
+      this.onDiagnostic("warn", "ACP: failed to remove persisted session record after resource exhaustion", {
+        keyID,
+        error: String(error),
+      })
+    }
+  }
+
+  /**
    * Apply per-turn session config options to an agy session: `thought_level`
    * from the selected variant's tier (`input.thoughtLevel`), falling back to
    * the configured `acp_thought_level` only when the variant carries none, and
@@ -1651,6 +1835,14 @@ function normalizeToolTarget(source: {
         ? source.args
         : undefined
   return { kind, name, locations: source.locations, rawInput, diffs: source.diffs }
+}
+
+function nonEmptyToolCallId(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined
+}
+
+function toolCallIdFromUpdate(update: Record<string, unknown>): string | undefined {
+  return nonEmptyToolCallId(update["toolCallId"] ?? update["id"])
 }
 
 function jsonEqual(a: unknown, b: unknown): boolean {

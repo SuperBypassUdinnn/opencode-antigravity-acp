@@ -229,7 +229,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
     status: "verified",
     since: "1.6.0",
     scope: "both",
-    description: "Run the ACP transport in sandbox mode (no real model calls).",
+    description: "Pass --sandbox to agy: run tools in a sandbox with terminal restrictions enabled.",
   },
   {
     key: "acp_idle_ms",

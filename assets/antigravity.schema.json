@@ -68,7 +68,7 @@
     "acp_sandbox": {
       "default": false,
       "type": "boolean",
-      "description": "Run the ACP transport in sandbox mode (no real model calls)."
+      "description": "Pass --sandbox to agy: run tools in a sandbox with terminal restrictions enabled."
     },
     "acp_idle_ms": {
       "default": 600000,

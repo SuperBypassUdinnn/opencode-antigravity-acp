@@ -54,7 +54,10 @@ interface MigrationSummary {
 }
 
 export interface SettingsServiceDeps {
+  /** Project/session directory used to evaluate project-level overrides. */
   directory: string
+  /** User config directory that owns `antigravity.json` (write target). */
+  configDirectory: string
   env?: NodeJS.ProcessEnv
   markRestartPending?: (keys: SettingKey[]) => void
 }
@@ -85,11 +88,13 @@ export type MigrateResult = MigrateOk | MigrateErr
 
 export class SettingsService {
   private readonly directory: string
+  private readonly configDirectory: string
   private readonly env: NodeJS.ProcessEnv | undefined
   private readonly markRestartPending: (keys: SettingKey[]) => void
 
   constructor(deps: SettingsServiceDeps) {
     this.directory = deps.directory
+    this.configDirectory = deps.configDirectory
     this.env = deps.env
     this.markRestartPending = deps.markRestartPending ?? (() => undefined)
   }
@@ -214,7 +219,7 @@ export class SettingsService {
     let result: Awaited<ReturnType<typeof writeUserConfig>>
     try {
       result = await writeUserConfig({
-        directory: this.directory,
+        directory: this.configDirectory,
         updates,
         reason: "settings-save",
         env: this.env,
@@ -254,7 +259,7 @@ export class SettingsService {
     let result: Awaited<ReturnType<typeof writeUserConfig>>
     try {
       result = await writeUserConfig({
-        directory: this.directory,
+        directory: this.configDirectory,
         updates: {},
         reason: "explicit-migration",
         env: this.env,

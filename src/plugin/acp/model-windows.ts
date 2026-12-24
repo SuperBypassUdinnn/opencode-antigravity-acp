@@ -34,6 +34,10 @@ export interface AcpModelLimits {
 export const ACP_BASE_WINDOWS: Record<string, AcpModelWindow> = {
   "gemini-4-hydrogen": { context: 1_048_576, output: 262_144 },
   "gemini-4-neon": { context: 1_048_576, output: 262_144 },
+  // Google's Helium announcement and models.dev's google entry agree on a
+  // 1M window with a 65,536 output cap; without this entry the model fell
+  // to the 200K fallback window and OpenCode compacted far too early.
+  "gemini-helium": { context: 1_048_576, output: 65_536 },
   "claude-opus-5-5": { context: 200_000, output: 64_000 },
   "claude-sonnet-5-5": { context: 200_000, output: 64_000 },
 }

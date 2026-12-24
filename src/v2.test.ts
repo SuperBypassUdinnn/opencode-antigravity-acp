@@ -120,6 +120,15 @@ vi.mock("./plugin/profiles/router", () => ({
     this.dispose = vi.fn(async () => undefined)
   }),
 }))
+const settingsServiceDeps = vi.hoisted(() => [] as Array<Record<string, unknown>>)
+vi.mock("./plugin/settings-service", () => ({
+  SettingsService: vi.fn().mockImplementation(function (this: any, deps: Record<string, unknown>) {
+    settingsServiceDeps.push(deps)
+    this.list = vi.fn(async () => ({ settings: [], diagnostics: [], ignoredKeys: [] }))
+    this.save = vi.fn()
+    this.migrate = vi.fn()
+  }),
+}))
 
 function baseModel(id: string, providerID: string): DeepMutable<Model.Info> {
   return Model.Info.default(Provider.ID.make(providerID), Model.ID.make(id)) as DeepMutable<Model.Info>
@@ -241,6 +250,7 @@ beforeEach(() => {
   state.toolTransformCalled = false
   state.sessionToolPart = undefined
   state.presence = { available: true, version: "1.5.30", minimum: "1.5.22" }
+  settingsServiceDeps.length = 0
 })
 
 afterEach(async () => {
@@ -254,6 +264,20 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     expect(state.providerTransformCalls).toBeGreaterThan(0)
     expect(adapter.models.has("gemini-4-neon")).toBe(true)
     expect(adapter.models.has("claude-sonnet-5-5")).toBe(true)
+  })
+
+  it("builds SettingsService with the workspace directory for reads and the user config directory for writes", async () => {
+    await host()
+    expect(settingsServiceDeps).toHaveLength(1)
+    expect(settingsServiceDeps[0]).toMatchObject({
+      directory: "/tmp/antigravity-v2-test",
+      configDirectory: expect.any(String),
+    })
+    // The write target is the resolved user config directory, never the
+    // workspace directory that also feeds loadConfigState.
+    const deps = settingsServiceDeps[0]!
+    expect(deps.configDirectory).not.toBe(deps.directory)
+    expect(String(deps.configDirectory)).toMatch(/opencode$/)
   })
 
   it("does not register the native google provider", async () => {

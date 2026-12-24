@@ -41,9 +41,15 @@ A model request is an OpenCode `model.request` call carrying the
 `x-opencode-session-id` header. The `ProfileRequestRouter` binds the session to
 a profile and dispatches to that profile's ACP stack. The OpenCode-selected model
 is applied to the agy session via `session/set_model` after every establishment
-(fresh, respawn, fork, replay-fresh). The `x-opencode-model-variant` header
-carries the selected variant (authoritative); the request body's thinking config
-is the fallback. An unknown variant id is ignored and never sent to agy.
+(fresh, respawn, fork, replay-fresh); a base family id and an advertised variant
+tier compose into agy's tiered wire id (`gemini-4-neon` + `high` becomes
+`gemini-4-neon-high`), with the base id kept as the fallback. The
+`x-opencode-model-variant` header carries the selected variant (authoritative);
+the request body's thinking config is the fallback. An unknown variant id is
+ignored and never sent to agy. A turn that carried both `systemPrompt.append`
+and mirrored MCP servers and fails with `RESOURCE_EXHAUSTED`/429 before any
+update reaches the sink degrades once to an append-free session for that key
+and retries transparently.
 
 ## Model catalog
 

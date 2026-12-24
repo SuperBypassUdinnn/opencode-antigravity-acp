@@ -11,6 +11,11 @@ describe("acpBaseModelWindow", () => {
     expect(acpBaseModelWindow("gemini-4-hydrogen-xhigh")).toEqual({ context: 1_048_576, output: 262_144 })
   })
 
+  it("returns the base window for a tiered gemini-helium id", () => {
+    expect(acpBaseModelWindow("gemini-helium-low")).toEqual({ context: 1_048_576, output: 65_536 })
+    expect(acpBaseModelWindow("gemini-helium-xhigh")).toEqual({ context: 1_048_576, output: 65_536 })
+  })
+
   it("returns the base window for claude 5.5 models", () => {
     expect(acpBaseModelWindow("claude-opus-5-5-medium")).toEqual({ context: 200_000, output: 64_000 })
     expect(acpBaseModelWindow("claude-sonnet-5-5-high")).toEqual({ context: 200_000, output: 64_000 })
@@ -39,6 +44,12 @@ describe("acpModelLimits", () => {
     const limits = acpModelLimits("claude-opus-5-5-medium", { ...plan, advertisedWindow: 170_000 })
     expect(limits.context).toBe(170_000)
     expect(limits.output).toBe(64_000)
+  })
+
+  it("advertises the plan window for helium with its own output", () => {
+    const limits = acpModelLimits("gemini-helium-xhigh", plan)
+    expect(limits.context).toBe(891_289)
+    expect(limits.output).toBe(65_536)
   })
 
   it("uses the fallback output for a model with no base window", () => {

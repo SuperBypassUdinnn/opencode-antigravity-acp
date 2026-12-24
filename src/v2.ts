@@ -324,7 +324,11 @@ export const AntigravityV2Plugin = Plugin.define({
     }
     const quotaService = new QuotaService({ getProfile, run: runCommand, agyPath: acpConfig.agy_path })
     const authService = createAgyAuthService({ getProfile, run: runCommand, agyPath: acpConfig.agy_path })
-    const settingsService = new SettingsService({ directory: ctx.location.directory, env: process.env })
+    const settingsService = new SettingsService({
+      directory: ctx.location.directory,
+      configDirectory: paths.configDir,
+      env: process.env,
+    })
     const emptyDoctorReport = (): DoctorReport => ({
       agy: { path: acpConfig.agy_path, reachable: false },
       acp: { available: false, capabilities: [] },

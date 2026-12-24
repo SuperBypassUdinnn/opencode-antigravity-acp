@@ -22,7 +22,7 @@ confirmation before saving in the settings editor.
 | `acp_auto_compact_override` | `"85%"` | spawn-env | spawn | verified | 1.6.0 | both | - | Compaction threshold sent to agy as AGY_CLI_AUTO_COMPACT_OVERRIDE. Integer percentage 50% through 95%, or absolute integer tokens (optional K or M suffix) of at least 128K (131072). Out-of-window values fall back to 85% at model selection. |
 | `agy_path` | `"agy"` | spawn-flag | spawn | verified | 1.6.0 | both | - | Executable name or path of the agy binary used for all agy subprocesses. |
 | `acp_min_version` | `"1.5.22"` | spawn-flag | spawn | verified | 1.5.22 | both | - | Minimum agy protocol version accepted by the presence probe; models are hidden when agy reports an older version. |
-| `acp_sandbox` | `false` | spawn-flag | spawn | verified | 1.6.0 | both | - | Run the ACP transport in sandbox mode (no real model calls). |
+| `acp_sandbox` | `false` | spawn-flag | spawn | verified | 1.6.0 | both | - | Pass --sandbox to agy: run tools in a sandbox with terminal restrictions enabled. |
 | `acp_idle_ms` | `600000` | spawn-flag | spawn | verified | 1.6.0 | both | - | Idle timeout in milliseconds before the ACP transport session is closed. Positive integer. |
 | `acp_permission_fallback` | `"deny"` | acp-config | turn | verified | 1.6.0 | both | risky | Default permission decision when the ACP transport cannot determine the user's intent: deny blocks, allow proceeds. Risky when allow. |
 | `acp_auto_approve` | `false` | spawn-flag | spawn | verified | 1.6.0 | both | risky | Opt-in tool execution for the ACP transport: agy is spawned with --dangerously-skip-permissions. Risky when true. |

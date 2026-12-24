@@ -7,6 +7,7 @@ import type {
   AcpElicitationResult,
   AcpMcpServer,
   AcpPermissionDecision,
+  AcpPermissionRequest,
   AcpRequestKind,
   AcpSessionKey,
   AcpSessionRecord,
@@ -107,6 +108,21 @@ function spawnSpy(scenario: Parameters<typeof createFakeAgy>[0], opts: Parameter
   const methodCount = (method: string): number =>
     writes().filter((line) => line.includes(`"${method}"`)).length
   return { fake, writeSpy, writes, methodCount }
+}
+
+function parseWrittenPermissionAnswers(writes: string[]): Map<string, unknown> {
+  const answers = new Map<string, unknown>()
+  for (const line of writes) {
+    try {
+      const msg = JSON.parse(line) as { id?: unknown; method?: unknown; result?: unknown }
+      if (typeof msg.id === "string" && msg.method === undefined && msg.result !== undefined) {
+        answers.set(msg.id, msg.result)
+      }
+    } catch {
+      // Ignore non-JSON writes in test assertions.
+    }
+  }
+  return answers
 }
 
 function emptyCatalog(): McpCatalog {
@@ -442,6 +458,187 @@ describe("AcpRuntime", () => {
     }
   })
 
+  it("resource exhaustion with append and MCP retries once on a fresh session without the append", async () => {
+    const diagnostics: string[] = []
+    const removed: string[] = []
+    const store: SessionStore = {
+      load: vi.fn().mockResolvedValue(undefined),
+      save: vi.fn().mockResolvedValue(undefined),
+      remove: vi.fn(async (keyID: string) => {
+        removed.push(keyID)
+      }),
+    }
+    const mcp: McpCatalog = {
+      list: async () => [
+        { name: "mcp-server", command: "node", args: ["server.mjs"], env: [] },
+      ],
+      signature: mcpSignature,
+    }
+    const newSessionSpy = vi.spyOn(AcpConnection.prototype, "newSession")
+    const { fake, methodCount } = spawnSpy("pong", {
+      sessionCount: 2,
+      distinctSessionIds: true,
+      exhaustWithAppendAndMcp: "rpc-error",
+    })
+    const runtime = buildRuntime(fake, {
+      mcp,
+      store,
+      onDiagnostic: (_level, message) => diagnostics.push(message),
+    })
+    const updates: AcpUpdate[] = []
+    try {
+      const outcome = await (
+        await runtime.startTurn(
+          { key, modelId, contents, systemPrompt: "system instructions" },
+          { onUpdate: (update) => updates.push(update) },
+        )
+      ).done
+      expect(outcome.sessionId).toBe("fake-session-2")
+      expect(methodCount("session/new")).toBe(2)
+      const first = newSessionSpy.mock.calls[0]!
+      const retry = newSessionSpy.mock.calls[1]!
+      expect(first[1]).toBeDefined()
+      expect(retry[1]).toBeUndefined()
+      expect(retry[2]).toEqual([{ name: "mcp-server", command: "node", args: ["server.mjs"], env: [] }])
+      expect(removed).toContain(sessionKeyId(key))
+      expect(diagnostics).toContain(
+        "ACP: resource exhausted with systemPrompt.append and mirrored MCP servers; retrying once without the append",
+      )
+      expect(updates.some((u) => JSON.stringify(u.update).includes("PONG"))).toBe(true)
+    } finally {
+      await runtime.dispose()
+      newSessionSpy.mockRestore()
+    }
+  })
+
+  it("resource exhaustion without mirrored MCP servers fails without a retry", async () => {
+    const { fake, methodCount } = spawnSpy("pong", {
+      sessionCount: 2,
+      distinctSessionIds: true,
+      failPromptWith: "transport error (ResourceExhausted, HTTP 429)",
+    })
+    const runtime = buildRuntime(fake)
+    try {
+      const handle = await runtime.startTurn(
+        { key, modelId, contents, systemPrompt: "system instructions" },
+        { onUpdate: () => {} },
+      )
+      await expect(handle.done).rejects.toThrow(/ResourceExhausted/)
+      expect(methodCount("session/new")).toBe(1)
+      expect(methodCount("session/prompt")).toBe(1)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("resource exhaustion without a system prompt fails without a retry", async () => {
+    const mcp: McpCatalog = {
+      list: async () => [{ name: "mcp-server", command: "node", args: [], env: [] }],
+      signature: mcpSignature,
+    }
+    const { fake, methodCount } = spawnSpy("pong", {
+      sessionCount: 2,
+      distinctSessionIds: true,
+      failPromptWith: "transport error (ResourceExhausted, HTTP 429)",
+    })
+    const runtime = buildRuntime(fake, { mcp })
+    try {
+      const handle = await runtime.startTurn(
+        { key, modelId, contents },
+        { onUpdate: () => {} },
+      )
+      await expect(handle.done).rejects.toThrow(/ResourceExhausted/)
+      expect(methodCount("session/new")).toBe(1)
+      expect(methodCount("session/prompt")).toBe(1)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("resource exhaustion retries at most once when the append-free retry also fails", async () => {
+    const mcp: McpCatalog = {
+      list: async () => [{ name: "mcp-server", command: "node", args: [], env: [] }],
+      signature: mcpSignature,
+    }
+    const { fake, methodCount } = spawnSpy("pong", {
+      sessionCount: 3,
+      distinctSessionIds: true,
+      failPromptWith: "transport error (ResourceExhausted, HTTP 429)",
+    })
+    const runtime = buildRuntime(fake, { mcp })
+    try {
+      const handle = await runtime.startTurn(
+        { key, modelId, contents, systemPrompt: "system instructions" },
+        { onUpdate: () => {} },
+      )
+      await expect(handle.done).rejects.toThrow(/ResourceExhausted/)
+      expect(methodCount("session/new")).toBe(2)
+      expect(methodCount("session/prompt")).toBe(2)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("resource exhaustion returned as assistant text with append and MCP also retries once", async () => {
+    const mcp: McpCatalog = {
+      list: async () => [{ name: "mcp-server", command: "node", args: [], env: [] }],
+      signature: mcpSignature,
+    }
+    const { fake, methodCount } = spawnSpy("pong", {
+      sessionCount: 2,
+      distinctSessionIds: true,
+      exhaustWithAppendAndMcp: "notice",
+    })
+    const notices: AcpNotice[] = []
+    const runtime = buildRuntime(fake, { mcp, onNotice: (notice) => notices.push(notice) })
+    try {
+      const outcome = await (
+        await runtime.startTurn(
+          { key, modelId, contents, systemPrompt: "system instructions" },
+          { onUpdate: () => {} },
+        )
+      ).done
+      expect(outcome.sessionId).toBe("fake-session-2")
+      expect(methodCount("session/new")).toBe(2)
+      expect(notices.some((n) => n.kind === "quota_exhausted")).toBe(true)
+      expect(runtime.getFlags().tosDisabled).toBe(false)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("does not retry a resource-exhausted failure after output was already delivered", async () => {
+    const diagnostics: string[] = []
+    const mcp: McpCatalog = {
+      list: async () => [{ name: "mcp-server", command: "node", args: [], env: [] }],
+      signature: mcpSignature,
+    }
+    const { fake, methodCount } = spawnSpy("pong", {
+      sessionCount: 2,
+      distinctSessionIds: true,
+      exhaustWithAppendAndMcp: "notice-after-chunk",
+    })
+    const runtime = buildRuntime(fake, {
+      mcp,
+      onDiagnostic: (_level, message) => diagnostics.push(message),
+    })
+    const updates: AcpUpdate[] = []
+    try {
+      const handle = await runtime.startTurn(
+        { key, modelId, contents, systemPrompt: "system instructions" },
+        { onUpdate: (update) => updates.push(update) },
+      )
+      await expect(handle.done).rejects.toThrow(/RESOURCE_EXHAUSTED/)
+      expect(methodCount("session/new")).toBe(1)
+      expect(diagnostics).not.toContain(
+        "ACP: resource exhausted with systemPrompt.append and mirrored MCP servers; retrying once without the append",
+      )
+      expect(updates.some((u) => JSON.stringify(u.update).includes("partial output"))).toBe(true)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   it("replays the visible transcript when session/load fails", async () => {
     const stored = new Map<string, AcpSessionRecord>()
     const store: SessionStore = {
@@ -676,6 +873,67 @@ describe("AcpRuntime", () => {
       expect(gatewayRequest).toHaveBeenCalledTimes(1)
       const answer = writes().find((line) => line.includes('"outcome":{"outcome":"cancelled"'))
       expect(answer).toBeDefined()
+    } finally {
+      await runtime.dispose()
+      writeSpy.mockRestore()
+    }
+  })
+
+  it("times concurrent permission waits out independently", async () => {
+    const gatewayRequest = vi.fn().mockReturnValue(
+      new Promise<AcpPermissionDecision>(() => {
+        // never resolves: both wait bounds must elapse on their own timers
+      }),
+    )
+    const { fake, writes, writeSpy } = spawnSpy("permission-script", {
+      permissionEvents: [
+        {
+          kind: "request_permission",
+          id: "perm-a",
+          params: {
+            toolCall: {
+              toolCallId: "call_a",
+              kind: "execute",
+              title: "echo A",
+              rawInput: { CommandLine: "echo A" },
+            },
+          },
+        },
+        {
+          kind: "request_permission",
+          id: "perm-b",
+          params: {
+            toolCall: {
+              toolCallId: "call_b",
+              kind: "execute",
+              title: "echo B",
+              rawInput: { CommandLine: "echo B" },
+            },
+          },
+        },
+      ],
+    })
+    const config = { ...engineConfig(), permissionWaitMs: 50 }
+    const runtime = new AcpRuntime({
+      config,
+      cwd: "/tmp/agy-acp-runtime-test",
+      spawnProcess: () => fake,
+      store: memoryStore(),
+      identity,
+      mcp: emptyCatalog(),
+      permission: { request: gatewayRequest } as unknown as PermissionGateway,
+      onDiagnostic: () => {},
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      // Both waits must reach their own bound: the first settlement must not
+      // cancel the second wait's timer (which would hang the turn).
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      expect(gatewayRequest).toHaveBeenCalledTimes(2)
+      const answers = parseWrittenPermissionAnswers(writes())
+      expect(answers.get("perm-a")).toEqual({ outcome: { outcome: "cancelled" } })
+      expect(answers.get("perm-b")).toEqual({ outcome: { outcome: "cancelled" } })
     } finally {
       await runtime.dispose()
       writeSpy.mockRestore()
@@ -1138,6 +1396,341 @@ describe("AcpRuntime", () => {
     } finally {
       await runtime.dispose()
       writeSpy.mockRestore()
+    }
+  })
+
+  it("answers concurrent permission requests independently", async () => {
+    const permission = vi.fn(
+      async (request: AcpPermissionRequest): Promise<AcpPermissionDecision> => {
+        const command =
+          typeof request.args?.["CommandLine"] === "string" ? request.args["CommandLine"] : ""
+        return command === "echo A" ? "allow" : "deny"
+      },
+    )
+    const { fake, writes } = spawnSpy("permission-script", {
+      permissionEvents: [
+        {
+          kind: "request_permission",
+          id: "perm-a",
+          params: {
+            toolCall: {
+              toolCallId: "call_a",
+              kind: "execute",
+              title: "echo A",
+              rawInput: { CommandLine: "echo A" },
+            },
+          },
+        },
+        {
+          kind: "request_permission",
+          id: "perm-b",
+          params: {
+            toolCall: {
+              toolCallId: "call_b",
+              kind: "execute",
+              title: "echo B",
+              rawInput: { CommandLine: "echo B" },
+            },
+          },
+        },
+      ],
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: permission } as unknown as PermissionGateway,
+    })
+    const sink = { onUpdate: (update: AcpUpdate): void => {} }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      expect(permission).toHaveBeenCalledTimes(2)
+      const answers = parseWrittenPermissionAnswers(writes())
+      expect(answers.get("perm-a")).toEqual({
+        outcome: { outcome: "selected", optionId: "allow" },
+      })
+      expect(answers.get("perm-b")).toEqual({
+        outcome: { outcome: "selected", optionId: "deny" },
+      })
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("does not cancel a pending permission when a sibling tool call is announced", async () => {
+    const permission = vi.fn().mockResolvedValue("allow" as const)
+    const { fake, writes } = spawnSpy("permission-script", {
+      permissionEvents: [
+        {
+          kind: "request_permission",
+          id: "perm-a",
+          params: {
+            toolCall: {
+              toolCallId: "call_a",
+              kind: "execute",
+              title: "echo A",
+              rawInput: { CommandLine: "echo A" },
+            },
+          },
+        },
+        {
+          kind: "tool_call",
+          update: {
+            toolCallId: "call_b",
+            status: "execute",
+            kind: "execute",
+            title: "echo B",
+            rawInput: { CommandLine: "echo B" },
+          },
+        },
+        {
+          kind: "request_permission",
+          id: "perm-b",
+          params: {
+            toolCall: {
+              toolCallId: "call_b",
+              kind: "execute",
+              title: "echo B",
+              rawInput: { CommandLine: "echo B" },
+            },
+          },
+        },
+      ],
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: permission } as unknown as PermissionGateway,
+    })
+    const sinkUpdates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { sinkUpdates.push(update) } }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      expect(permission).toHaveBeenCalledTimes(2)
+      const answers = parseWrittenPermissionAnswers(writes())
+      expect(answers.get("perm-a")).toEqual({
+        outcome: { outcome: "selected", optionId: "allow" },
+      })
+      expect(answers.get("perm-b")).toEqual({
+        outcome: { outcome: "selected", optionId: "allow" },
+      })
+      expect(
+        sinkUpdates.some((update) => update.update["toolCallId"] === "call_b"),
+      ).toBe(true)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("fails closed when the same tool call's target diverges from its pending permission", async () => {
+    const permission = vi.fn().mockResolvedValue("allow" as const)
+    const { fake, writes } = spawnSpy("permission-script", {
+      permissionEvents: [
+        {
+          kind: "request_permission",
+          id: "perm-a",
+          params: {
+            toolCall: {
+              toolCallId: "call_a",
+              kind: "execute",
+              title: "echo test",
+              rawInput: { CommandLine: "echo test" },
+            },
+          },
+        },
+        {
+          kind: "tool_call_update",
+          update: {
+            toolCallId: "call_a",
+            status: "execute",
+            title: "write file",
+            name: "write_file",
+            rawInput: { Path: "/tmp/x" },
+          },
+        },
+      ],
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: permission } as unknown as PermissionGateway,
+    })
+    const sinkUpdates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { sinkUpdates.push(update) } }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(typeof outcome.sessionId).toBe("string")
+      const answers = parseWrittenPermissionAnswers(writes())
+      expect(answers.get("perm-a")).toEqual({ outcome: { outcome: "cancelled" } })
+      expect(sinkUpdates).toEqual([])
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("fails closed when an untagged update matches none of several pending permissions", async () => {
+    const permission = vi.fn().mockReturnValue(
+      new Promise<AcpPermissionDecision>(() => {
+        // never resolves: the guard, not the gateway, must answer cancelled
+      }),
+    )
+    const { fake, writes } = spawnSpy("permission-script", {
+      permissionEvents: [
+        {
+          kind: "request_permission",
+          id: "perm-a",
+          params: {
+            toolCall: {
+              kind: "execute",
+              title: "echo A",
+              rawInput: { CommandLine: "echo A" },
+            },
+          },
+        },
+        {
+          kind: "request_permission",
+          id: "perm-b",
+          params: {
+            toolCall: {
+              kind: "execute",
+              title: "echo B",
+              rawInput: { CommandLine: "echo B" },
+            },
+          },
+        },
+        {
+          kind: "tool_call_update",
+          update: {
+            status: "execute",
+            title: "write file",
+            name: "write_file",
+            rawInput: { Path: "/tmp/x" },
+          },
+        },
+      ],
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: permission } as unknown as PermissionGateway,
+    })
+    const sinkUpdates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { sinkUpdates.push(update) } }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      const answers = parseWrittenPermissionAnswers(writes())
+      // Without identities the diverging update cannot be attributed to a
+      // sibling, so every pending permission fails closed.
+      expect(answers.get("perm-a")).toEqual({ outcome: { outcome: "cancelled" } })
+      expect(answers.get("perm-b")).toEqual({ outcome: { outcome: "cancelled" } })
+      expect(sinkUpdates).toEqual([])
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("keeps sibling permissions pending when an untagged update matches one pending target", async () => {
+    const permission = vi.fn().mockImplementation(
+      () =>
+        new Promise<AcpPermissionDecision>((resolve) => {
+          setTimeout(() => resolve("allow"), 30)
+        }),
+    )
+    const { fake, writes } = spawnSpy("permission-script", {
+      permissionEvents: [
+        {
+          kind: "request_permission",
+          id: "perm-a",
+          params: {
+            toolCall: {
+              kind: "execute",
+              title: "echo A",
+              rawInput: { CommandLine: "echo A" },
+            },
+          },
+        },
+        {
+          kind: "request_permission",
+          id: "perm-b",
+          params: {
+            toolCall: {
+              kind: "execute",
+              title: "echo B",
+              rawInput: { CommandLine: "echo B" },
+            },
+          },
+        },
+        {
+          kind: "tool_call",
+          update: {
+            status: "execute",
+            kind: "execute",
+            title: "echo A",
+            rawInput: { CommandLine: "echo A" },
+          },
+        },
+      ],
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: permission } as unknown as PermissionGateway,
+    })
+    const sinkUpdates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { sinkUpdates.push(update) } }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(outcome.result?.stopReason).toBe("end_turn")
+      const answers = parseWrittenPermissionAnswers(writes())
+      expect(answers.get("perm-a")).toEqual({
+        outcome: { outcome: "selected", optionId: "allow" },
+      })
+      expect(answers.get("perm-b")).toEqual({
+        outcome: { outcome: "selected", optionId: "allow" },
+      })
+      expect(
+        sinkUpdates.some((update) => String(update.update["sessionUpdate"]) === "tool_call"),
+      ).toBe(true)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("treats an empty toolCallId as absent when binding a pending permission", async () => {
+    const permission = vi.fn().mockResolvedValue("allow" as const)
+    const { fake, writes } = spawnSpy("permission-script", {
+      permissionEvents: [
+        {
+          kind: "request_permission",
+          id: "perm-a",
+          params: {
+            toolCall: {
+              toolCallId: "",
+              kind: "execute",
+              title: "echo test",
+              rawInput: { CommandLine: "echo test" },
+            },
+          },
+        },
+        {
+          kind: "tool_call_update",
+          update: {
+            toolCallId: "call_x",
+            status: "execute",
+            title: "write file",
+            name: "write_file",
+            rawInput: { Path: "/tmp/x" },
+          },
+        },
+      ],
+    })
+    const runtime = buildRuntime(fake, {
+      permission: { request: permission } as unknown as PermissionGateway,
+    })
+    const sinkUpdates: AcpUpdate[] = []
+    const sink = { onUpdate: (update: AcpUpdate): void => { sinkUpdates.push(update) } }
+    try {
+      const outcome = await (await runtime.startTurn({ key, modelId, contents }, sink)).done
+      expect(typeof outcome.sessionId).toBe("string")
+      const answers = parseWrittenPermissionAnswers(writes())
+      // An empty id is not an identity: the diverging update matches no
+      // pending target and fails closed instead of streaming through.
+      expect(answers.get("perm-a")).toEqual({ outcome: { outcome: "cancelled" } })
+      expect(sinkUpdates).toEqual([])
+    } finally {
+      await runtime.dispose()
     }
   })
 

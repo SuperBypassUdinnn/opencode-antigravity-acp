@@ -44,9 +44,10 @@ interface Fixture {
 function createFixture(): Fixture {
   const root = makeRoot();
   const configDir = join(root, "config");
-  const directory = configDir;
+  const directory = join(root, "project");
   const home = join(root, "home");
   mkdirSync(configDir, { recursive: true });
+  mkdirSync(directory, { recursive: true });
   mkdirSync(home, { recursive: true });
   // Pin the loader's user config path to the temp dir; never touch real HOME.
   const env = { HOME: home, OPENCODE_CONFIG_DIR: configDir } as NodeJS.ProcessEnv & { HOME: string };
@@ -65,6 +66,7 @@ function createFixture(): Fixture {
   const newService = (): SettingsService => {
     const deps = {
       directory,
+      configDirectory: configDir,
       env,
       markRestartPending: (keys: string[]) => {
         restartPendingKeys.push(...keys);
@@ -117,9 +119,9 @@ describe("SettingsService.list", () => {
   it("shows project overrides read-only with their source path", async () => {
     const f = createFixture();
     f.writeConfig({ ...DEFAULT_CONFIG });
-    mkdirSync(join(f.configDir, ".opencode"), { recursive: true });
+    mkdirSync(join(f.directory, ".opencode"), { recursive: true });
     writeFileSync(
-      join(f.configDir, ".opencode", "antigravity.json"),
+      join(f.directory, ".opencode", "antigravity.json"),
       JSON.stringify({ acp_idle_ms: 300000 }),
       "utf-8",
     );
@@ -129,16 +131,16 @@ describe("SettingsService.list", () => {
     expect(idle.provenance).toBe("project");
     expect(idle.effective).toBe(300000);
     expect(idle.editable).toBe(false);
-    expect(idle.projectOverride).toEqual({ value: 300000, path: join(f.configDir, ".opencode", "antigravity.json") });
-    expect(idle.sourcePath).toBe(join(f.configDir, ".opencode", "antigravity.json"));
+    expect(idle.projectOverride).toEqual({ value: 300000, path: join(f.directory, ".opencode", "antigravity.json") });
+    expect(idle.sourcePath).toBe(join(f.directory, ".opencode", "antigravity.json"));
   });
 
   it("reports a project profiles key as user-only-ignored while other project keys apply", async () => {
     const f = createFixture();
     f.writeConfig({ ...DEFAULT_CONFIG, acp_idle_ms: 90000 });
-    mkdirSync(join(f.configDir, ".opencode"), { recursive: true });
+    mkdirSync(join(f.directory, ".opencode"), { recursive: true });
     writeFileSync(
-      join(f.configDir, ".opencode", "antigravity.json"),
+      join(f.directory, ".opencode", "antigravity.json"),
       JSON.stringify({ profiles: { x: { home: "/tmp/x" } }, acp_idle_ms: 300000 }),
       "utf-8",
     );
@@ -155,8 +157,8 @@ describe("SettingsService.list", () => {
     expect(idle.provenance).toBe("project");
     expect(idle.effective).toBe(300000);
     expect(idle.editable).toBe(false);
-    expect(idle.projectOverride).toEqual({ value: 300000, path: join(f.configDir, ".opencode", "antigravity.json") });
-    expect(idle.sourcePath).toBe(join(f.configDir, ".opencode", "antigravity.json"));
+    expect(idle.projectOverride).toEqual({ value: 300000, path: join(f.directory, ".opencode", "antigravity.json") });
+    expect(idle.sourcePath).toBe(join(f.directory, ".opencode", "antigravity.json"));
   });
 
   it("marks an invalid compaction value as invalid-fallback with the default effective", async () => {
@@ -187,6 +189,19 @@ describe("SettingsService.save", () => {
     expect(result.value.preservedUnknownKeys).toEqual([]);
     expect(f.readConfig().acp_idle_ms).toBe(120000);
     expect(result.value.backup).toBeUndefined();
+  });
+
+  it("writes saves to the config directory, never the project directory", async () => {
+    const f = createFixture();
+    const service = f.newService();
+
+    const result = await service.save({ updates: { acp_idle_ms: 123456 }, confirmRisky: false });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.value.path).toBe(join(f.configDir, "antigravity.json"));
+    expect(existsSync(join(f.directory, "antigravity.json"))).toBe(false);
+    expect(f.readConfig().acp_idle_ms).toBe(123456);
   });
 
   it("requires confirmation for acp_auto_approve=true and writes nothing without it", async () => {
@@ -335,6 +350,8 @@ describe("SettingsService.migrate", () => {
     // Config is now valid v2.
     expect(f.readConfig().config_version).toBe(2);
     expect((f.readConfig() as Record<string, unknown>).google_search).toBeUndefined();
+    // Migration writes the user config, never the project directory.
+    expect(existsSync(join(f.directory, "antigravity.json"))).toBe(false);
   });
 
   it("fails without writing when the user config is invalid JSON", async () => {
