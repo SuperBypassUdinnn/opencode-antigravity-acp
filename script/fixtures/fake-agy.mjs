@@ -41,6 +41,33 @@ const notify = (sessionId, update) => {
     params: { sessionId, update },
   })
 }
+
+// Sessions created with both the systemPrompt.append meta and a non-empty
+// mirrored MCP list reject their first prompt the way agy 1.6.3 does. The
+// plugin must degrade once (drop the append, keep the MCP mirror) and retry.
+// Only the primary ACP child (managed gemini dir, not the aux home) exhibits
+// the packaged behavior below.
+const primaryChild = args.includes("--gemini-dir") && !args.some((arg) => arg.includes("aux-home"))
+const primarySessions = new Set()
+const exhaustSessions = new Set()
+// Concurrent permission requests issued during the packaged prompt. Both must
+// be answered independently before the turn ends.
+const pendingPermissions = new Map()
+const permissionOption = (optionId, name) => ({
+  optionId,
+  name,
+  kind: optionId === "allow" ? "allow_once" : "reject_once",
+})
+const permissionParams = (sessionId, callId, command) => ({
+  sessionId,
+  toolCall: {
+    toolCallId: callId,
+    kind: "execute",
+    title: command,
+    rawInput: { CommandLine: command },
+  },
+  options: [permissionOption("allow", "Allow"), permissionOption("deny", "Deny")],
+})
 const sessionCatalog = {
   availableModels: [
     { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
@@ -52,6 +79,15 @@ const sessionCatalog = {
 
 function handle(message) {
   const { id, method, params } = message
+  if (method === undefined && id !== undefined) {
+    const resolvePermission = pendingPermissions.get(id)
+    if (resolvePermission !== undefined) {
+      pendingPermissions.delete(id)
+      record({ kind: "permission-answer", id, result: message.result ?? null })
+      resolvePermission()
+    }
+    return
+  }
   record({ kind: "rpc", method, params: params ?? null })
   switch (method) {
     case "initialize":
@@ -73,7 +109,20 @@ function handle(message) {
       return
     case "session/new": {
       sessionCounter += 1
-      reply(id, { sessionId: `fake-session-${sessionCounter}`, models: sessionCatalog })
+      const sessionId = `fake-session-${sessionCounter}`
+      if (primaryChild) {
+        primarySessions.add(sessionId)
+        const meta = params?._meta?.antigravity?.systemPrompt
+        if (
+          typeof meta?.append === "string"
+          && meta.append.length > 0
+          && Array.isArray(params?.mcpServers)
+          && params.mcpServers.length > 0
+        ) {
+          exhaustSessions.add(sessionId)
+        }
+      }
+      reply(id, { sessionId, models: sessionCatalog })
       return
     }
     case "session/set_model":
@@ -98,6 +147,53 @@ function handle(message) {
         .map((block) => (block && typeof block.text === "string" ? block.text : ""))
         .join(" ")
       record({ kind: "prompt", sessionId, text })
+      if (primaryChild && exhaustSessions.has(sessionId)) {
+        exhaustSessions.delete(sessionId)
+        record({ kind: "prompt-error", sessionId, message: "RESOURCE_EXHAUSTED: quota" })
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32603, message: "RESOURCE_EXHAUSTED: quota" },
+        })
+        return
+      }
+      if (primaryChild) {
+        // Issue two concurrent permission requests; the turn ends only after
+        // the client answers both.
+        const permissionCalls = [
+          { id: "perm-a", callId: "call_a", command: "echo A" },
+          { id: "perm-b", callId: "call_b", command: "echo B" },
+        ]
+        for (const call of permissionCalls) {
+          record({ kind: "permission-request", id: call.id, sessionId })
+          send({
+            jsonrpc: "2.0",
+            id: call.id,
+            method: "session/request_permission",
+            params: permissionParams(sessionId, call.callId, call.command),
+          })
+          pendingPermissions.set(call.id, () => {
+            if (pendingPermissions.size === 0) {
+              notify(sessionId, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "FAKE_AGY_REPLY: PACKAGED_PLUGIN_OK" },
+              })
+              reply(id, {
+                stopReason: "end_turn",
+                usage: {
+                  inputTokens: 3,
+                  outputTokens: 4,
+                  thoughtTokens: 0,
+                  cachedReadTokens: 0,
+                  cachedWriteTokens: 0,
+                  totalTokens: 7,
+                },
+              })
+            }
+          })
+        }
+        return
+      }
       notify(sessionId, {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "FAKE_AGY_REPLY: PACKAGED_PLUGIN_OK" },

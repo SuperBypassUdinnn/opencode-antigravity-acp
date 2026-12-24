@@ -155,9 +155,11 @@ invalidated, never advanced.
 
 `selectPermissionOption` returns only `allow_once`/`reject_once` matches;
 `allow_always`/`reject_always` are never selected. A decision with no single-use
-option resolves to cancellation. A tool-call target change during a pending
-permission fails closed: the permission is answered `cancelled` and the tool part
-fails.
+option resolves to cancellation. Concurrent permission requests from parallel
+tool calls are tracked independently by request id and bound to updates by
+`toolCallId`. A target change on a pending permission's own tool call fails
+closed: that permission is answered `cancelled` and its tool part fails, while
+sibling tool calls stay unaffected.
 
 ### 8. Tool display: native or narration
 
@@ -223,9 +225,15 @@ account cleanup once when usable, non-blocking capability probe).
 A model request carries `x-opencode-session-id`. The router binds the session to
 a profile, resolves that profile's stack, and calls `AcpTransport.fetch` which
 POSTs to `agy acp` over SSE. `SseSynthesizer` delivers frames incrementally. The
-model is applied via `session/set_model` after every establishment; `x-opencode-model-variant`
-carries the selected variant (authoritative) with the request body thinking
-config as fallback.
+model is applied via `session/set_model` after every establishment: a base
+family id composes with the selected variant tier into agy's tiered wire id
+(`gemini-4-neon` + `high` becomes `gemini-4-neon-high`), falling back to the
+base id when agy rejects the tiered one; `x-opencode-model-variant` carries the
+selected variant (authoritative) with the request body thinking config as
+fallback. When a turn carrying both `systemPrompt.append` and mirrored MCP
+servers fails with `RESOURCE_EXHAUSTED`/429 before any update reaches the sink,
+the runtime degrades once to an append-free session for that key and retries the
+turn transparently.
 
 ### 3. Tool execution
 
@@ -279,8 +287,9 @@ provenance (`default`/`user`/`project`), channel, applies, editable, risk, and
 validation state. `save` validates against the registry and compaction parser,
 rejects unknown/non-editable keys, requires `confirmRisky: true` for
 `acp_auto_approve: true` or `acp_permission_fallback: "allow"`, writes user
-config only through `writeUserConfig`, preserves unknown keys, drops obsolete
-keys, and calls `markRestartPending` for changed spawn-time keys. `migrate`
+config only through `writeUserConfig` at the resolved user config directory
+(never the project directory), preserves unknown keys, drops obsolete keys,
+and calls `markRestartPending` for changed spawn-time keys. `migrate`
 rewrites with `reason: "explicit-migration"`, refuses invalid JSON, and never
 writes the project file.
 
@@ -289,6 +298,14 @@ writes the project file.
 `profileLogin`, `profileLoginStatus`, `quotaGet`, `settingsList`, `settingsSave`,
 `migrate`, and `doctor`. Outputs never include tokens, raw login identity, or
 backup contents.
+
+End-to-end coverage note: the packaged OpenCode harness
+(`script/test-opencode-package.mjs`) drives the real plugin entrypoint through
+concurrent permission requests and the 429 degrade-retry with the synthetic
+agent. The dashboard settings-save path itself is not drivable headlessly in
+that harness (`NOT PERFORMED`: TUI/dashboard RPC interaction); its write-target
+contract is covered by the SettingsService regression tests that use distinct
+config and project directories.
 
 ## V2 Provider Registration (`src/v2.ts`)
 

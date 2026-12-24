@@ -65,6 +65,14 @@ writeFileSync(
     plugins: [loaderPackage],
     update: "disable",
     snapshots: false,
+    mcp: {
+      // A mirrored MCP server is required to exercise the packaged 429
+      // degrade-retry path; the URL is never contacted by the synthetic agent.
+      "package-fixture": {
+        type: "remote",
+        url: "http://127.0.0.1:9/mcp",
+      },
+    },
   }),
 )
 
@@ -219,7 +227,7 @@ try {
     throw new Error("ACP authenticate did not select the oauth-personal method")
   }
   const setModel = rpcs.find((record) => record.method === "session/set_model")
-  if (setModel?.params?.modelId !== "gemini-4-neon") {
+  if (setModel?.params?.modelId !== "gemini-4-neon-high") {
     throw new Error(`Unexpected ACP model selection: ${JSON.stringify(setModel?.params)}`)
   }
   const setConfig = rpcs.find(
@@ -234,6 +242,48 @@ try {
   if (!prompts.some((record) => String(record.text).includes("packaged ACP round-trip check"))) {
     throw new Error("Prompt text did not reach the synthetic ACP agent")
   }
+
+  // Degraded 429 retry: the first prompt on a session created with both the
+  // systemPrompt.append meta and a mirrored MCP server fails with
+  // RESOURCE_EXHAUSTED; the plugin must retry once on a fresh append-free
+  // session and still deliver the answer.
+  const promptErrors = records.filter((record) => record.kind === "prompt-error")
+  if (promptErrors.length !== 1) {
+    throw new Error(`Expected exactly one packaged 429 prompt failure, got ${promptErrors.length}`)
+  }
+  const sessionNews = rpcs.filter((record) => record.method === "session/new")
+  const appendSessionNews = sessionNews.filter(
+    (record) =>
+      typeof record.params?._meta?.antigravity?.systemPrompt?.append === "string"
+      && record.params._meta.antigravity.systemPrompt.append.length > 0
+      && Array.isArray(record.params?.mcpServers)
+      && record.params.mcpServers.length > 0,
+  )
+  const appendFreeSessionNews = sessionNews.filter(
+    (record) => typeof record.params?._meta?.antigravity?.systemPrompt?.append !== "string",
+  )
+  if (appendSessionNews.length === 0 || appendFreeSessionNews.length === 0) {
+    throw new Error(
+      `Expected one append+MCP session and one append-free retry session, got ${JSON.stringify({
+        append: appendSessionNews.length,
+        appendFree: appendFreeSessionNews.length,
+      })}`,
+    )
+  }
+
+  // Concurrent permissions: the successful prompt issues two permission
+  // requests; both must be answered selected/allow before the turn ends.
+  const permissionAnswers = records.filter((record) => record.kind === "permission-answer")
+  if (permissionAnswers.length !== 2) {
+    throw new Error(`Expected two answered packaged permission requests, got ${permissionAnswers.length}`)
+  }
+  for (const answer of permissionAnswers) {
+    const outcome = answer.result?.outcome
+    if (outcome?.outcome !== "selected" || outcome?.optionId !== "allow") {
+      throw new Error(`Unexpected packaged permission answer: ${JSON.stringify(answer)}`)
+    }
+  }
+
   console.log("PASS packaged plugin loaded by OpenCode 2.1.2 and completed the ACP turn")
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))

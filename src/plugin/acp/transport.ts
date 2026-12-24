@@ -172,6 +172,22 @@ export function resolveAcpThoughtLevel(
 }
 
 /**
+ * Compose the agy wire model id from the requested base model id and the
+ * selected variant tier. OpenCode registers a tier family as one base model
+ * with tier variants (`gemini-4-neon` + variant `high`), while agy advertises
+ * and applies `session/set_model` by the tiered id (`gemini-4-neon-high`). A
+ * base id and an advertised variant tier compose to the tiered wire id; an id
+ * that already carries a tier suffix, or a request without an advertised
+ * tier, is returned unchanged. `AcpConnection.setModel` falls back to the
+ * base id when agy rejects the tiered one.
+ */
+export function composeAcpModelId(modelId: string, variantTier: string | undefined): string {
+  if (variantTier === undefined || !THOUGHT_LEVELS.has(variantTier)) return modelId
+  if (/-(minimal|low|medium|high|xhigh)$/.test(modelId)) return modelId
+  return `${modelId}-${variantTier}`
+}
+
+/**
  * Resolve the agy session mode carried by an OpenCode turn. Only the `plan`
  * agent on a primary (`chat`) turn maps to agy's `plan` session mode. Every
  * other agent id, a missing header, and aux request kinds (`title`,
@@ -368,6 +384,10 @@ export class AcpTransport {
 
     const variantHeader = headers.get("x-opencode-model-variant") ?? undefined
     const thoughtLevel = resolveAcpThoughtLevel(variantHeader, body)
+    // The resolved tier (header first, body thinking config as fallback) is
+    // also what composes the tiered wire model id, so hosts that forward the
+    // tier only in the body still select the tiered agy model.
+    const turnModelId = composeAcpModelId(modelId, thoughtLevel)
     const sessionID = headers.get("x-opencode-session-id") ?? headers.get("x-opencode-session") ?? undefined
     const requestKind = requestKindFromHeader(headers.get("x-opencode-acp-kind") ?? undefined)
     const key = this.identity.resolve({ sessionID, requestKind })
@@ -412,7 +432,7 @@ export class AcpTransport {
     synthesizer.start()
 
     const handle = await this.runtime.startTurn(
-      { key, modelId, contents, systemPrompt, headless, thoughtLevel, mode, profile: this.profile },
+      { key, modelId: turnModelId, contents, systemPrompt, headless, thoughtLevel, mode, profile: this.profile },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
     // The prompt frame was written to agy when startTurn resolved: attribute

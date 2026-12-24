@@ -8,7 +8,7 @@ import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { PermissionGateway, ToolPartGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
-import { AcpTransport, type AcpTransportConfig, resolveAcpMode, resolveAcpThinkingTier, resolveAcpThoughtLevel, synthesizerDisplayMode, validateSystemPromptAppend } from "./transport"
+import { AcpTransport, type AcpTransportConfig, composeAcpModelId, resolveAcpMode, resolveAcpThinkingTier, resolveAcpThoughtLevel, synthesizerDisplayMode, validateSystemPromptAppend } from "./transport"
 import type { AcpSessionInfo } from "./types"
 import { countDescendants } from "./child-monitor"
 import type { AcpElicitationRequest, AcpElicitationResult } from "./ports"
@@ -1040,6 +1040,72 @@ describe("AcpTransport", () => {
       expect(calls).toEqual(["gemini-4-hydrogen"])
     })
 
+    it("base model id with a variant header: set_model receives the tiered wire id", async () => {
+      const calls: string[] = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () =>
+          createFakeAgy("pong", {
+            catalog: [
+              { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+              { modelId: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" },
+            ],
+            setModelCalls: calls,
+          }),
+      })
+      const res = await post(transport, "gemini-4-neon", { contents: contents("hi") }, true, {
+        "x-opencode-model-variant": "medium",
+      })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(calls).toEqual(["gemini-4-neon-medium"])
+    })
+
+    it("base model id with a body-only thinking tier: set_model receives the tiered wire id", async () => {
+      const calls: string[] = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () =>
+          createFakeAgy("pong", {
+            catalog: [
+              { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+              { modelId: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" },
+            ],
+            setModelCalls: calls,
+          }),
+      })
+      const res = await post(
+        transport,
+        "gemini-4-neon",
+        {
+          contents: contents("hi"),
+          providerOptions: { google: { thinkingLevel: "medium" } },
+        },
+      )
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(calls).toEqual(["gemini-4-neon-medium"])
+    })
+
+    it("base model id with a variant absent from agy's catalog falls back to the base id", async () => {
+      const calls: string[] = []
+      const transport = new AcpTransport({
+        config: { ...spawnOpts(), idleMs: 5000, permissionFallback: "deny" },
+        cwd: "/tmp/agy-acp-transport-test",
+        spawnProcess: () => createFakeAgy("catalog", { setModelCalls: calls }),
+      })
+      // catalog advertises only gemini-4-neon-high, so the composed hydrogen
+      // tier is not a known member and the base id is sent instead.
+      const res = await post(transport, "gemini-4-hydrogen", { contents: contents("hi") }, true, {
+        "x-opencode-model-variant": "high",
+      })
+      expect(res.status).toBe(200)
+      await transport.dispose()
+      expect(calls).toEqual(["gemini-4-hydrogen"])
+    })
+
     it("respawn + new session: set_model re-applied with the request model id", async () => {
       const calls: string[] = []
       const transport = new AcpTransport({
@@ -1486,6 +1552,26 @@ describe("resolveAcpThoughtLevel", () => {
         generationConfig: { thinkingConfig: { thinkingLevel: "low" } },
       }),
     ).toBe("medium")
+  })
+})
+
+describe("composeAcpModelId", () => {
+  it("composes the tiered wire id from a base id and an advertised variant", () => {
+    expect(composeAcpModelId("gemini-4-neon", "high")).toBe("gemini-4-neon-high")
+    expect(composeAcpModelId("gemini-helium", "medium")).toBe("gemini-helium-medium")
+    expect(composeAcpModelId("claude-opus-5-5", "xhigh")).toBe("claude-opus-5-5-xhigh")
+  })
+
+  it("leaves an already tiered id unchanged", () => {
+    expect(composeAcpModelId("gemini-4-hydrogen-high", "low")).toBe("gemini-4-hydrogen-high")
+    expect(composeAcpModelId("gemini-4-neon-high", "high")).toBe("gemini-4-neon-high")
+  })
+
+  it("returns the base id when the variant is absent or not an advertised tier", () => {
+    expect(composeAcpModelId("gemini-4-neon", undefined)).toBe("gemini-4-neon")
+    expect(composeAcpModelId("gemini-4-neon", "minimal")).toBe("gemini-4-neon")
+    expect(composeAcpModelId("gemini-4-neon", "default")).toBe("gemini-4-neon")
+    expect(composeAcpModelId("gemini-4-neon", "")).toBe("gemini-4-neon")
   })
 })
 

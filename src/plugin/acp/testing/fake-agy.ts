@@ -7,6 +7,7 @@ export type FakeAgyScenario =
   | "load-replay" | "tos-notice" | "tos-notice-mid-stream"
   | "verification-notice" | "license-notice" | "quota-notice" | "auth-failure"
   | "security-warning" | "crash-mid-turn" | "elicit-accept" | "elicit-headless" | "soft-compaction-error"
+  | "permission-script"
 
 /** The in-process agy test double returned by `createFakeAgy`, including the
  *  test-only helpers that real agy processes do not expose. */
@@ -40,6 +41,13 @@ interface FakeOpts {
   noticeOnLoad?: boolean
   /** When set, session/new rejects when a `_meta` param is present (systemPrompt.append meta rejection). */
   rejectSessionMeta?: boolean
+  /** When set, a session/prompt on a session created with both `_meta`
+   *  (systemPrompt.append) and a non-empty mcpServers list fails the way agy
+   *  1.6.3 does: "rpc-error" rejects session/prompt with RESOURCE_EXHAUSTED;
+   *  "notice" emits the 429 notice as assistant text and ends the turn;
+   *  "notice-after-chunk" emits a text chunk first (the sink sees output) and
+   *  then the 429 notice. Sessions without both halves behave normally. */
+  exhaustWithAppendAndMcp?: "rpc-error" | "notice" | "notice-after-chunk"
   /** When set, session/set_model replies with a JSON-RPC error (to exercise the swallow path). */
   rejectSetModel?: boolean
   /** When set, session/set_config_option replies with a JSON-RPC error (to exercise the swallow path). */
@@ -64,9 +72,15 @@ interface FakeOpts {
   toolCallNotification?: Json
   /** Extra fields merged into the session/request_permission params. */
   permissionParams?: Json
+  /** Scripted events emitted in order by the "permission-script" scenario. */
+  permissionEvents?: PermissionScriptEvent[]
 }
 
 type Json = Record<string, unknown>
+
+type PermissionScriptEvent =
+  | { kind: "tool_call" | "tool_call_update"; update: Json }
+  | { kind: "request_permission"; id: string; params?: Json }
 
 export function createFakeAgy(
   scenario: FakeAgyScenario,
@@ -96,6 +110,10 @@ export function createFakeAgy(
   let sessionsAccepted = 0
   let promptCalls = 0
   let nextSessionIndex = 1
+  // Session shape recorded at session/new for the resource-exhausted scenario:
+  // whether the system-prompt append meta was attached and how many MCP
+  // servers were mirrored into the session.
+  const sessionShapes = new Map<string, { appended: boolean; mcpCount: number }>()
   // Elicit-headless scenario coordination: agy 1.6.0 carries ask_question as a
   // tool_call plus an elicitation/create. The turn only ends once the plugin
   // has both answered the elicitation AND responded to the tool call; leaving
@@ -312,6 +330,12 @@ export function createFakeAgy(
         }
         sessionsAccepted++
         const sessionId = opts.distinctSessionIds ? `fake-session-${nextSessionIndex++}` : "fake-session-1"
+        const newParams = params as Json | undefined
+        const newMcp = newParams?.mcpServers
+        sessionShapes.set(sessionId, {
+          appended: newParams?._meta !== undefined,
+          mcpCount: Array.isArray(newMcp) ? newMcp.length : 0,
+        })
         reply(id as number | string, {
           sessionId,
           models: {
@@ -341,6 +365,30 @@ export function createFakeAgy(
         }
         if (scenario === "crash-mid-turn") {
           end()
+          break
+        }
+        const exhaust = opts.exhaustWithAppendAndMcp
+        const shape = sessionShapes.get(sessionId)
+        if (exhaust !== undefined && shape?.appended === true && shape.mcpCount > 0) {
+          const message =
+            "⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)."
+          if (exhaust === "rpc-error") {
+            send({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32603, message },
+            })
+            break
+          }
+          if (exhaust === "notice-after-chunk") {
+            notify(sessionId, "agent_message_chunk", {
+              content: { type: "text", text: "partial output before the failure" },
+            })
+          }
+          notify(sessionId, "agent_message_chunk", {
+            content: { type: "text", text: message },
+          })
+          endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
           break
         }
         if (opts.failPromptWith !== undefined) {
@@ -464,6 +512,43 @@ export function createFakeAgy(
             serverRequest("fs-1", "fs/read_text_file", {
               path: "/tmp/agy-fs-test.txt",
             })
+          }
+          break
+        }
+        if (scenario === "permission-script") {
+          const events = opts.permissionEvents ?? []
+          const requests = events.filter(
+            (event): event is Extract<PermissionScriptEvent, { kind: "request_permission" }> =>
+              event.kind === "request_permission",
+          )
+          if (requests.length === 0) {
+            endTurn(id as number | string, sessionId, { stopReason: "end_turn", usage: defaultUsage })
+            break
+          }
+          const answered = new Set<string>()
+          for (const event of events) {
+            if (event.kind === "request_permission") {
+              serverRequest(event.id, "session/request_permission", {
+                sessionId,
+                options: [
+                  { optionId: "allow", name: "Allow", kind: "allow_once" },
+                  { optionId: "deny", name: "Deny", kind: "reject_once" },
+                ],
+                ...event.params,
+              })
+              pendingServer.set(event.id, (result: unknown) => {
+                permissionResults.push(result)
+                answered.add(event.id)
+                if (answered.size === requests.length) {
+                  endTurn(id as number | string, sessionId, {
+                    stopReason: "end_turn",
+                    usage: defaultUsage,
+                  })
+                }
+              })
+            } else {
+              notify(sessionId, event.kind, event.update)
+            }
           }
           break
         }
