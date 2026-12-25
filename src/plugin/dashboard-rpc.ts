@@ -63,9 +63,8 @@ function loginKey(stage: "primary" | "auxiliary", profileID: string): string {
   return `${stage}:${profileID}`
 }
 
-function removePendingLogin(key: string): void {
-  const pending = pendingLogins.get(key)
-  if (pending === undefined) return
+function removePendingLogin(key: string, pending: PendingLogin): void {
+  if (pendingLogins.get(key) !== pending) return
   pendingLogins.delete(key)
   pending.child.kill()
 }
@@ -324,8 +323,7 @@ export function registerDashboardRpc(
       const key = loginKey("primary", input.profileID)
       const existing = pendingLogins.get(key)
       if (existing !== undefined) {
-        pendingLogins.delete(key)
-        existing.child.kill()
+        removePendingLogin(key, existing)
       }
 
       let capture: { child: ChildProcess; exit: Promise<number>; url?: string }
@@ -363,14 +361,13 @@ export function registerDashboardRpc(
       const key = loginKey("primary", input.profileID)
       const pending = pendingLogins.get(key)
       if (pending === undefined) {
-        removePendingLogin(key)
         return loginFailure(profile.home, "login session expired; start again")
       }
 
       const child = pending.child
       const stdin = child.stdin
       if (stdin === null || !stdin.writable) {
-        removePendingLogin(key)
+        removePendingLogin(key, pending)
         return loginFailure(profile.home, "login session expired; start again")
       }
 
@@ -392,7 +389,7 @@ export function registerDashboardRpc(
         clearTimeout(completionTimeout)
       }
 
-      removePendingLogin(key)
+      removePendingLogin(key, pending)
 
       if (exitCode === -1) {
         return loginFailure(profile.home, "login session expired; start again")
@@ -428,8 +425,7 @@ export function registerDashboardRpc(
       const key = loginKey("auxiliary", input.profileID)
       const existing = pendingLogins.get(key)
       if (existing !== undefined) {
-        pendingLogins.delete(key)
-        existing.child.kill()
+        removePendingLogin(key, existing)
       }
 
       let capture: { child: ChildProcess; exit: Promise<number>; url?: string }
@@ -465,14 +461,13 @@ export function registerDashboardRpc(
       const key = loginKey("auxiliary", input.profileID)
       const pending = pendingLogins.get(key)
       if (pending === undefined) {
-        removePendingLogin(key)
         return loginFailure(auxHome, "login session expired; start again")
       }
 
       const child = pending.child
       const stdin = child.stdin
       if (stdin === null || !stdin.writable) {
-        removePendingLogin(key)
+        removePendingLogin(key, pending)
         return loginFailure(auxHome, "login session expired; start again")
       }
 
@@ -494,7 +489,7 @@ export function registerDashboardRpc(
         clearTimeout(completionTimeout)
       }
 
-      removePendingLogin(key)
+      removePendingLogin(key, pending)
 
       if (exitCode === -1) {
         return loginFailure(auxHome, "login session expired; start again")
@@ -721,6 +716,7 @@ async function startAgyLogin(
       finish(undefined)
     }, LOGIN_START_TIMEOUT_MS)
     const extract = () => {
+      if (settled) return
       const all = Buffer.concat([...stdoutChunks, ...stderrChunks]).toString("utf8")
       const found = all.match(SIGN_IN_URL)?.[0]
       if (found !== undefined) {
@@ -730,6 +726,7 @@ async function startAgyLogin(
     child.stdout.on("data", extract)
     child.stderr.on("data", extract)
     child.on("exit", () => finish(undefined))
+    child.on("error", () => finish(undefined))
     extract()
   })
 
