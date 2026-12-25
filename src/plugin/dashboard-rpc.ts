@@ -7,15 +7,17 @@
  * (replay-required / profile-not-found) pass through unchanged; there is no
  * silent fallback.
  *
- * `profileLogin` runs the adopted L1 interactive flow (spec 7.1.1): `agy
- * login --no-browser` under the profile environment with bounded output
- * capture, sign-in URL extraction, pasted-code completion, and `agy
- * login --status` verification before the profile is committed; an
- * uncommitted plugin-owned profile directory is removed on failure or cancel;
- * the exact manual command is the degraded fallback.
+ * `profileLoginPrimaryStart` / `profileLoginPrimaryComplete` run the primary
+ * sign-in stage under the profile's own HOME: `agy login --no-browser` with
+ * bounded output capture, sign-in URL extraction, pasted-code completion, and
+ * `auth.status` verification. `profileLoginAuxiliaryStart` /
+ * `profileLoginAuxiliaryComplete` run the auxiliary stage under the profile's
+ * `aux-home` (created via `ensureAuxHome`) with `AGY_CLI_DISABLE_AUTO_UPDATE`,
+ * sign-in URL extraction, pasted-code completion, and `auxLoginStatus`
+ * verification. `loginFailure` builds `{ ok: false, message, manualCommand,
+ * url? }` without inspecting ownership or removing any home.
  */
 
-import { join } from "node:path"
 import { spawn } from "node:child_process"
 import { z } from "zod"
 import { Rpc } from "@opencode/schema/rpc"
@@ -29,8 +31,8 @@ import type { QuotaService } from "./profiles/quota"
 import type { AgyAuthService } from "./profiles/auth"
 import type { SettingsService, SaveResult, MigrateResult } from "./settings-service"
 import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./profiles/dotfiles"
+import { ensureAuxHome } from "./profiles/home"
 import { runCommand, type CommandResult } from "./profiles/command-runner"
-import { inspectProfileOwnership, removeProfileHome } from "./profiles/home"
 
 const LOGIN_OUTPUT_CAP = 64 * 1024
 const LOGIN_START_TIMEOUT_MS = 30_000
@@ -102,18 +104,42 @@ export const AntigravityDashboardRpc = Rpc.define({
       input: z.object({ profileID: z.string() }),
       output: z.object({ ok: z.boolean() }),
     },
-    profileLogin: {
-      input: z.object({ profileID: z.string(), code: z.string().optional() }),
+    profileLoginPrimaryStart: {
+      input: z.object({ profileID: z.string() }),
       output: z.object({
         ok: z.boolean(),
         message: z.string(),
-        signedIn: z.boolean().optional(),
-        // The login stage that was in flight / last completed: "primary" for
-        // the profile's own sign-in, "auxiliary" when the auxiliary sign-in
-        // under the aux home was also performed.
-        stage: z.enum(["primary", "auxiliary"]).optional(),
+        alreadySignedIn: z.boolean().optional(),
         manualCommand: z.string().optional(),
         url: z.string().optional(),
+      }),
+    },
+    profileLoginPrimaryComplete: {
+      input: z.object({ profileID: z.string(), code: z.string().min(1) }),
+      output: z.object({
+        ok: z.boolean(),
+        message: z.string(),
+        alreadySignedIn: z.boolean().optional(),
+        manualCommand: z.string().optional(),
+      }),
+    },
+    profileLoginAuxiliaryStart: {
+      input: z.object({ profileID: z.string() }),
+      output: z.object({
+        ok: z.boolean(),
+        message: z.string(),
+        alreadySignedIn: z.boolean().optional(),
+        manualCommand: z.string().optional(),
+        url: z.string().optional(),
+      }),
+    },
+    profileLoginAuxiliaryComplete: {
+      input: z.object({ profileID: z.string(), code: z.string().min(1) }),
+      output: z.object({
+        ok: z.boolean(),
+        message: z.string(),
+        alreadySignedIn: z.boolean().optional(),
+        manualCommand: z.string().optional(),
       }),
     },
     profileLoginStatus: {
@@ -251,7 +277,7 @@ export function registerDashboardRpc(
       return { ok: true }
     },
 
-    profileLogin: async (input) => {
+    profileLoginPrimaryStart: async (input) => {
       const list = await profiles.list()
       const profile = list.find((p) => p.id === input.profileID)
       if (profile === undefined) {
@@ -260,10 +286,40 @@ export function registerDashboardRpc(
 
       const already = await auth.status(input.profileID)
       if (already.signedIn) {
-        return { ok: true, message: `profile ${input.profileID} is already signed in`, signedIn: true }
+        return { ok: true, message: `profile ${input.profileID} is already signed in`, alreadySignedIn: true }
       }
 
-      // Stage 1: primary sign-in under the profile's own HOME.
+      let capture: { code: number; stdout: string; stderr: string; url?: string }
+      try {
+        capture = await spawnAgyLogin(profile.home, buildProfileEnvironment({
+          baseEnv: process.env,
+          profileHome: profile.home,
+          blockedVariables: S1_BLOCKED_ENV_VARIABLES,
+          isDefaultHome: profile.builtin,
+        }))
+      } catch (error) {
+        return loginFailure(profile.home, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+
+      if (capture.url === undefined || capture.url === "") {
+        return loginFailure(profile.home, `primary login did not produce a sign-in URL for profile ${input.profileID}`)
+      }
+
+      return { ok: true, message: `sign-in URL ready for profile ${input.profileID}`, url: capture.url }
+    },
+
+    profileLoginPrimaryComplete: async (input) => {
+      const list = await profiles.list()
+      const profile = list.find((p) => p.id === input.profileID)
+      if (profile === undefined) {
+        return { ok: false, message: `profile "${input.profileID}" not found` }
+      }
+
+      const already = await auth.status(input.profileID)
+      if (already.signedIn) {
+        return { ok: true, message: `profile ${input.profileID} is already signed in`, alreadySignedIn: true }
+      }
+
       let capture: { code: number; stdout: string; stderr: string; url?: string }
       try {
         capture = await spawnAgyLogin(profile.home, buildProfileEnvironment({
@@ -273,43 +329,72 @@ export function registerDashboardRpc(
           isDefaultHome: profile.builtin,
         }), input.code)
       } catch (error) {
-        return loginFailure(profile, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
+        return loginFailure(profile.home, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
       }
 
       const primaryVerified = await auth.status(input.profileID)
       if (!primaryVerified.signedIn) {
-        return await loginFailure(profile, capture.stderr || `primary login did not complete for profile ${input.profileID}`, capture.url)
+        return loginFailure(profile.home, capture.stderr || `primary login did not complete for profile ${input.profileID}`)
       }
 
-      // Stage 2: auxiliary sign-in under the aux home so agy writes its token
-      // into the auxiliary gemini dir (<profile.home>/aux-home/.gemini),
-      // which the auxiliary agy connection reads with --gemini-dir. Skip when
-      // the aux dir is already signed in.
-      let stage: "primary" | "auxiliary" | undefined = "primary"
-      const auxHomeDir = join(profile.home, "aux-home")
-      const auxEnv = buildProfileEnvironment({
-        baseEnv: process.env,
-        profileHome: auxHomeDir,
-        blockedVariables: S1_BLOCKED_ENV_VARIABLES,
-        isDefaultHome: false,
-      })
-      auxEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
-      const auxSignedIn = await auxLoginStatus(auxEnv, auxHomeDir)
-      if (!auxSignedIn) {
-        let auxCapture: { code: number; stdout: string; stderr: string; url?: string }
-        try {
-          auxCapture = await spawnAgyLogin(auxHomeDir, auxEnv, input.code)
-        } catch (error) {
-          return loginFailure(profile, `auxiliary login process failed: ${error instanceof Error ? error.message : String(error)}`)
-        }
-        const auxVerified = await auxLoginStatus(auxEnv, auxHomeDir)
-        if (!auxVerified) {
-          return await loginFailure(profile, auxCapture.stderr || `auxiliary login did not complete for profile ${input.profileID}`, auxCapture.url)
-        }
-        stage = "auxiliary"
+      return { ok: true, message: `signed in to profile ${input.profileID}`, alreadySignedIn: false }
+    },
+
+    profileLoginAuxiliaryStart: async (input) => {
+      const list = await profiles.list()
+      const profile = list.find((p) => p.id === input.profileID)
+      if (profile === undefined) {
+        return { ok: false, message: `profile "${input.profileID}" not found` }
       }
 
-      return { ok: true, message: `signed in to profile ${input.profileID}`, signedIn: true, url: capture.url, stage }
+      const auxHome = await ensureAuxHome(profile.home)
+
+      const auxSignedIn = await auxLoginStatus(buildAuxEnvironment(auxHome), auxHome)
+      if (auxSignedIn) {
+        return { ok: true, message: `auxiliary profile ${input.profileID} is already signed in`, alreadySignedIn: true }
+      }
+
+      let capture: { code: number; stdout: string; stderr: string; url?: string }
+      try {
+        capture = await spawnAgyLogin(auxHome, buildAuxEnvironment(auxHome))
+      } catch (error) {
+        return loginFailure(auxHome, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+
+      if (capture.url === undefined || capture.url === "") {
+        return loginFailure(auxHome, `auxiliary login did not produce a sign-in URL for profile ${input.profileID}`)
+      }
+
+      return { ok: true, message: `auxiliary sign-in URL ready for profile ${input.profileID}`, url: capture.url }
+    },
+
+    profileLoginAuxiliaryComplete: async (input) => {
+      const list = await profiles.list()
+      const profile = list.find((p) => p.id === input.profileID)
+      if (profile === undefined) {
+        return { ok: false, message: `profile "${input.profileID}" not found` }
+      }
+
+      const auxHome = await ensureAuxHome(profile.home)
+
+      const auxSignedIn = await auxLoginStatus(buildAuxEnvironment(auxHome), auxHome)
+      if (auxSignedIn) {
+        return { ok: true, message: `auxiliary profile ${input.profileID} is already signed in`, alreadySignedIn: true }
+      }
+
+      let capture: { code: number; stdout: string; stderr: string; url?: string }
+      try {
+        capture = await spawnAgyLogin(auxHome, buildAuxEnvironment(auxHome), input.code)
+      } catch (error) {
+        return loginFailure(auxHome, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+
+      const auxVerified = await auxLoginStatus(buildAuxEnvironment(auxHome), auxHome)
+      if (!auxVerified) {
+        return loginFailure(auxHome, capture.stderr || `auxiliary login did not complete for profile ${input.profileID}`)
+      }
+
+      return { ok: true, message: `signed in to auxiliary profile ${input.profileID}`, alreadySignedIn: false }
     },
 
     profileLoginStatus: async (input) => {
@@ -377,7 +462,10 @@ export function registerDashboardRpc(
     profileSetDefault: wrap("profileSetDefault"),
     profileDelete: wrap("profileDelete"),
     profileRetryAfterReview: wrap("profileRetryAfterReview"),
-    profileLogin: wrap("profileLogin"),
+    profileLoginPrimaryStart: wrap("profileLoginPrimaryStart"),
+    profileLoginPrimaryComplete: wrap("profileLoginPrimaryComplete"),
+    profileLoginAuxiliaryStart: wrap("profileLoginAuxiliaryStart"),
+    profileLoginAuxiliaryComplete: wrap("profileLoginAuxiliaryComplete"),
     profileLoginStatus: wrap("profileLoginStatus"),
     quotaGet: wrap("quotaGet"),
     settingsList: wrap("settingsList"),
@@ -397,16 +485,25 @@ function pickProfile(profile: ProfileInfo) {
   }
 }
 
-async function loginFailure(
-  profile: { home: string; id: string },
+function loginFailure(
+  home: string,
   message: string,
   url?: string,
-): Promise<{ ok: false; message: string; manualCommand: string; url?: string }> {
-  const ownership = await inspectProfileOwnership(profile.home, profile.id)
-  if (ownership === "plugin") {
-    void removeProfileHome(profile.home, profile.id)
-  }
-  return { ok: false, message, manualCommand: `HOME="${profile.home}" agy login --no-browser`, ...(url === undefined ? {} : { url }) }
+): { ok: false; message: string; manualCommand: string; url?: string } {
+  return { ok: false, message, manualCommand: `HOME="${home}" agy login --no-browser`, ...(url === undefined ? {} : { url }) }
+}
+
+/** Build the aux-home environment: `buildProfileEnvironment` with
+ * `isDefaultHome: false`, plus `AGY_CLI_DISABLE_AUTO_UPDATE`. */
+function buildAuxEnvironment(auxHome: string): NodeJS.ProcessEnv {
+  const env = buildProfileEnvironment({
+    baseEnv: process.env,
+    profileHome: auxHome,
+    blockedVariables: S1_BLOCKED_ENV_VARIABLES,
+    isDefaultHome: false,
+  })
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+  return env
 }
 
 /** Checks whether the auxiliary gemini dir is already signed in by running

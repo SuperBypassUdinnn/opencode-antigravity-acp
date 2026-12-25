@@ -297,7 +297,9 @@ writes the project file.
 
 `AntigravityDashboardRpc` exposes `status`, `profiles`, `profileCreate`,
 `profileSelect`, `profileSetDefault`, `profileDelete`, `profileRetryAfterReview`,
-`profileLogin`, `profileLoginStatus`, `quotaGet`, `settingsList`, `settingsSave`,
+`profileLoginPrimaryStart`, `profileLoginPrimaryComplete`,
+`profileLoginAuxiliaryStart`, `profileLoginAuxiliaryComplete`,
+`profileLoginStatus`, `quotaGet`, `settingsList`, `settingsSave`,
 `migrate`, and `doctor`. Outputs never include tokens, raw login identity, or
 backup contents.
 
