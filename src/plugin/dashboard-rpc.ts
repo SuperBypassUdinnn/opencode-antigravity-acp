@@ -703,26 +703,35 @@ async function startAgyLogin(
     child.on("error", () => resolve(1))
   })
 
-  // Resolve with the sign-in URL as soon as any stream emits it, or with
-  // undefined once the child exits without one (including start timeout).
+  // Arm the start timeout immediately after spawning so a child that hangs
+  // without emitting a URL is killed and cannot stall the start RPC.
+  let settled = false
+  let startTimeout: NodeJS.Timeout | undefined = undefined
   const url = await new Promise<string | undefined>((resolve) => {
+    const finish = (value: string | undefined) => {
+      if (settled) return
+      settled = true
+      if (startTimeout !== undefined) {
+        clearTimeout(startTimeout)
+      }
+      resolve(value)
+    }
+    startTimeout = setTimeout(() => {
+      child.kill()
+      finish(undefined)
+    }, LOGIN_START_TIMEOUT_MS)
     const extract = () => {
       const all = Buffer.concat([...stdoutChunks, ...stderrChunks]).toString("utf8")
       const found = all.match(SIGN_IN_URL)?.[0]
       if (found !== undefined) {
-        resolve(found)
+        finish(found)
       }
     }
     child.stdout.on("data", extract)
     child.stderr.on("data", extract)
-    child.on("exit", () => resolve(undefined))
+    child.on("exit", () => finish(undefined))
     extract()
   })
 
-  const startTimeout = setTimeout(() => {
-    child.kill()
-  }, LOGIN_START_TIMEOUT_MS)
-  const captured = await url
-  clearTimeout(startTimeout)
-  return { child, exit, url: captured }
+  return { child, exit, url }
 }

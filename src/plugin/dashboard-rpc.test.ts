@@ -567,6 +567,38 @@ describe("registerDashboardRpc routing", () => {
     }
   })
 
+  it("profileLoginPrimaryStart kills a child that hangs without emitting a URL and returns login failure", async () => {
+    vi.useFakeTimers()
+    try {
+      const workHome = "/tmp/ag-rpc-start-timeout-home"
+      const services = makeServices()
+      const profile: ProfileInfo = { id: "start-timeout", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }
+      services.profiles.list.mockResolvedValueOnce([profile])
+      services.auth.status.mockResolvedValueOnce({ signedIn: false, message: "not signed in" })
+      const child = makeSilentChild()
+      mockedSpawn.mockReturnValue(child)
+      const ctx = registerRpc(services)
+      const handlers = await handlersOf(ctx)
+
+      const startPromise = call<{ ok: boolean; message: string; manualCommand: string; url?: string }>(handlers, "profileLoginPrimaryStart", { profileID: "start-timeout" })
+      await Promise.resolve() // handler: resolve profile, check signed-in, spawn, arm start timeout
+      await Promise.resolve() // handler: await the URL promise, suspended
+      // The child never emits a URL and never exits: only the start timeout can kill and settle it.
+      vi.advanceTimersByTime(30_000)
+      const result = await startPromise
+
+      expect(mockedSpawn).toHaveBeenCalledTimes(1)
+      expect(child.kill).toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(result.ok).toBe(false)
+      expect(result.message).toBe("primary login did not produce a sign-in URL for profile start-timeout")
+      expect(result.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
+      expect(result.url).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("starting the same stage twice kills and replaces the prior child", async () => {
     const workHome = "/tmp/ag-rpc-replace-home"
     const services = makeServices()

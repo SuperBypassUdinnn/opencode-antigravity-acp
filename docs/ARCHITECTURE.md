@@ -308,7 +308,10 @@ the status recheck follow-up consistently. A start RPC keeps its spawned
 `agy login --no-browser` child alive (one per `<stage>:<profileID>`) and the
 matching complete pastes the authorization code into that same child; a
 complete with no live pending child fails with an explicit "login session
-expired; start again" message instead of spawning a new process.
+expired; start again" message instead of spawning a new process. The start
+timeout is armed immediately after spawning so a child that hangs without
+emitting a sign-in URL is killed and returns a login failure rather than
+stalling the start RPC.
 
 The `/antigravity` TUI command resolves the active session id from the host
 router when it runs: on a session route the panels act on that session's
