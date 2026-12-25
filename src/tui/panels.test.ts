@@ -10,7 +10,17 @@
 import { describe, expect, it } from "vitest"
 
 import type { SettingView } from "../plugin/settings-service"
-import { buildManualLoginInstructions, DASHBOARD_AREAS, formatQuotaCacheState, formatResetStamp, formatSettingProvenance, quotaRows } from "./panels"
+import {
+  buildManualLoginInstructions,
+  CLOSE_ITEM,
+  DASHBOARD_AREAS,
+  dashboardMenuOptions,
+  formatQuotaCacheState,
+  formatResetStamp,
+  formatSettingProvenance,
+  quotaRows,
+  statusDescription,
+} from "./panels"
 
 const now = 1_700_000_000_000
 
@@ -214,5 +224,101 @@ describe("buildManualLoginInstructions", () => {
       `HOME="/tmp/my \\"weird\\" \\$HOME \\\`dir\\\` \\\\end" agy login --no-browser`,
     )
     expect(result).toContain("agy login --no-browser")
+  })
+})
+
+describe("CLOSE_ITEM", () => {
+  it("defines the trailing Close exit item", () => {
+    expect(CLOSE_ITEM.id).toBe("__close__")
+    expect(CLOSE_ITEM.label).toBe("Close")
+    expect(typeof CLOSE_ITEM.description).toBe("string")
+    expect(CLOSE_ITEM.description.length).toBeGreaterThan(0)
+  })
+})
+
+describe("dashboardMenuOptions", () => {
+  it("orders the six dashboard areas followed by the trailing Close item with live Status description", () => {
+    const options = dashboardMenuOptions({
+      available: true,
+      activeProfile: { id: "work", home: "/tmp/work-home", builtin: false, ownership: "plugin", currentDefault: false },
+      defaultProfile: { id: "default", home: "/real/home", builtin: true, ownership: "builtin", currentDefault: true },
+      login: { signedIn: true, message: "signed in" },
+    })
+    expect(options.map((option) => option.value)).toEqual([
+      "status",
+      "profiles",
+      "quota",
+      "settings",
+      "doctor",
+      "migrate",
+      CLOSE_ITEM.id,
+    ])
+    expect(options.map((option) => option.title)).toEqual([
+      "Status",
+      "Profiles",
+      "Quota",
+      "Settings",
+      "Doctor",
+      "Migrate",
+      CLOSE_ITEM.label,
+    ])
+    expect(options[0]?.description).toContain("session: work (/tmp/work-home, plugin)")
+    expect(options[0]?.description).toContain("default: default (/real/home, builtin)")
+    expect(options[0]?.description).toContain("login: signed in")
+    for (const area of DASHBOARD_AREAS) {
+      if (area.id === "status") continue
+      const option = options.find((entry) => entry.value === area.id)
+      expect(option?.description).toBe(area.description)
+    }
+    expect(options.at(-1)?.description).toBe(CLOSE_ITEM.description)
+  })
+
+  it("renders state unavailable in the Status option when status is unavailable", () => {
+    const options = dashboardMenuOptions({ available: false })
+    expect(options.find((option) => option.value === "status")?.description).toBe("state unavailable")
+    expect(options.at(-1)?.value).toBe(CLOSE_ITEM.id)
+  })
+})
+
+describe("statusDescription", () => {
+  it("returns state unavailable when available is false", () => {
+    expect(statusDescription({ available: false })).toBe("state unavailable")
+  })
+
+  it("reports the session profile, global default, login state, and bench when present", () => {
+    const result = statusDescription({
+      available: true,
+      activeProfile: { id: "work", home: "/tmp/work-home", builtin: false, ownership: "plugin", currentDefault: false },
+      defaultProfile: { id: "default", home: "/real/home", builtin: true, ownership: "builtin", currentDefault: true },
+      login: { signedIn: true, message: "signed in" },
+      bench: { kind: "verification_required", message: "waiting for identity verification", appealUrl: "https://example.com/appeal" },
+    })
+    expect(result).toContain("session: work (/tmp/work-home, plugin)")
+    expect(result).toContain("default: default (/real/home, builtin)")
+    expect(result).toContain("login: signed in")
+    expect(result).toContain("bench: verification_required — waiting for identity verification")
+  })
+
+  it("falls back to the default profile as the session when no session profile is bound", () => {
+    const result = statusDescription({
+      available: true,
+      defaultProfile: { id: "default", home: "/real/home", builtin: true, ownership: "builtin", currentDefault: true },
+      login: { signedIn: false, message: "not signed in" },
+    })
+    expect(result).toContain("session: default (/real/home, builtin)")
+    expect(result).toContain("default: default (/real/home, builtin)")
+    expect(result).toContain("login: not signed in")
+    expect(result).not.toContain("bench")
+  })
+
+  it("omits the bench segment when no bench is reported", () => {
+    const result = statusDescription({
+      available: true,
+      activeProfile: { id: "work", home: "/tmp/work-home", builtin: false, ownership: "plugin", currentDefault: false },
+      defaultProfile: { id: "default", home: "/real/home", builtin: true, ownership: "builtin", currentDefault: true },
+      login: { signedIn: true, message: "signed in" },
+    })
+    expect(result).toContain("session: work")
+    expect(result).not.toContain("bench")
   })
 })

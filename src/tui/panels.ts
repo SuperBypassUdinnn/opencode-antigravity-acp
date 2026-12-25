@@ -153,33 +153,87 @@ async function confirmAction(ui: DashboardContext["ui"], title: string, message:
   return confirmed === true
 }
 
-/** Opens the six-area dashboard menu and dispatches to the chosen area. */
+type DashboardStatusPayload = Awaited<ReturnType<DashboardContext["rpc"]["status"]>>
+
+/** Live dashboard status fed to the Status option description. Derived from
+ * the `rpc.status` output shape as a discriminated union so a failed fetch
+ * carries no fabricated profile or login values. */
+export type DashboardStatus =
+  | { available: false }
+  | ({ available: true } & DashboardStatusPayload)
+
+/** Formats live dashboard state for the Status option description: the session
+ * profile (or the default when no session profile is bound), the global
+ * default, the sign-in state, and the bench when present. When the status
+ * fetch failed (`available: false`) it returns an explicit "state unavailable"
+ * marker instead of a misleading session/login value. Pure over `DashboardStatus`. */
+export function statusDescription(status: DashboardStatus): string {
+  if (!status.available) return "state unavailable"
+  const session = status.activeProfile ?? status.defaultProfile
+  const parts: string[] = [
+    `session: ${session.id} (${session.home}, ${session.ownership})`,
+    `default: ${status.defaultProfile.id} (${status.defaultProfile.home}, ${status.defaultProfile.ownership})`,
+    `login: ${status.login.signedIn ? "signed in" : "not signed in"}`,
+  ]
+  if (status.bench !== undefined && status.activeProfile !== undefined) {
+    parts.push(`bench: ${status.bench.kind} — ${status.bench.message}`)
+  }
+  return parts.join("; ")
+}
+
+/** The label of the trailing exit item appended after the six dashboard areas. */
+export const CLOSE_ITEM = { id: "__close__", label: "Close", description: "Close the dashboard menu and return to the host" }
+
+/** Builds the menu options: the six areas in contracted order plus Close. The
+ * Status option shows live state; the others keep their stable descriptions. */
+export function dashboardMenuOptions(status: DashboardStatus): { title: string; value: string; description: string }[] {
+  return [
+    ...DASHBOARD_AREAS.map((area) => ({
+      title: area.label,
+      value: area.id,
+      description: area.id === "status" ? statusDescription(status) : area.description,
+    })),
+    { title: CLOSE_ITEM.label, value: CLOSE_ITEM.id, description: CLOSE_ITEM.description },
+  ]
+}
+
+/** Opens the looping dashboard menu (six areas plus a trailing Close exit item)
+ * and dispatches to the chosen area. */
 export async function showDashboard(ctx: DashboardContext): Promise<void> {
-  const { ui } = ctx
-  const choice = await ui.dialog.select({
-    title: "Antigravity profile dashboard",
-    options: DASHBOARD_AREAS.map((area) => ({ title: area.label, value: area.id, description: area.description })),
-  })
-  if (choice === undefined) return
-  switch (choice) {
-    case "status":
-      await showStatus(ctx)
-      break
-    case "profiles":
-      await showProfiles(ctx)
-      break
-    case "quota":
-      await showQuota(ctx)
-      break
-    case "settings":
-      await showSettings(ctx)
-      break
-    case "doctor":
-      await showDoctor(ctx)
-      break
-    case "migrate":
-      await showMigrate(ctx)
-      break
+  const { ui, rpc, currentSessionID } = ctx
+  while (true) {
+    let status: DashboardStatus
+    try {
+      status = { available: true, ...(await rpc.status({ sessionID: currentSessionID })) }
+    } catch (error) {
+      await alertFailure(ui, "Fetch dashboard state failed", error)
+      status = { available: false }
+    }
+    const choice = await ui.dialog.select({
+      title: "Antigravity profile dashboard",
+      options: dashboardMenuOptions(status),
+    })
+    if (choice === undefined || choice === CLOSE_ITEM.id) return
+    switch (choice) {
+      case "status":
+        await showStatus(ctx)
+        break
+      case "profiles":
+        await showProfiles(ctx)
+        break
+      case "quota":
+        await showQuota(ctx)
+        break
+      case "settings":
+        await showSettings(ctx)
+        break
+      case "doctor":
+        await showDoctor(ctx)
+        break
+      case "migrate":
+        await showMigrate(ctx)
+        break
+    }
   }
 }
 
@@ -491,44 +545,51 @@ async function recheckLoginStatus(ctx: DashboardContext, profileID: string): Pro
   }
 }
 
-/** Quota: opens with force:false, refresh with force:true. An advisory
- * profile switch requires confirmation and never selects automatically. */
+/** Quota: opens with force:false, refresh with force:true. On failure offers a
+ * direct profile switch-and-recheck: choosing another profile re-runs quotaGet
+ * for it; cancelling returns to the menu without offering the refresh confirm.
+ * Never calls profileSelect and never selects automatically. */
 export async function showQuota(ctx: DashboardContext): Promise<void> {
   const { rpc, ui, currentSessionID, now } = ctx
   const status = await rpc.status({ sessionID: currentSessionID })
-  const profileID = (status.activeProfile ?? status.defaultProfile).id
+  let profileID = (status.activeProfile ?? status.defaultProfile).id
 
-  const render = async (force: boolean): Promise<void> => {
-    await ui.toast.show({ title: "Quota", message: force ? "Fetching fresh quota..." : "Reading cached quota..." })
-    let result
-    try {
-      result = await rpc.quotaGet({ profileID, force })
-    } catch (error) {
-      await alertFailure(ui, "Quota failed", error)
-      return
-    }
-    const state = formatQuotaCacheState(result.fetchedAt, now ? now() : Date.now())
-    const lines: string[] = [`Quota for profile ${profileID}: ${state.label}`]
-    if (!result.ok) {
-      lines.push(`Error: ${result.error}`)
-    } else {
-      lines.push(...quotaRows(result.buckets))
-    }
-    await ui.dialog.alert({ title: "Quota", message: lines.join("\n") })
-
-    if (!result.ok) {
-      const switchProfile = await ui.dialog.confirm({
-        title: "Switch profile?",
-        message: "Quota is unavailable for this profile. Switch to another profile to check its quota? This requires explicit confirmation and never selects a profile automatically.",
-        label: { confirm: "Switch", cancel: "Cancel" },
-      })
-      if (switchProfile === true) {
-        await ui.toast.show({ title: "Profile switch", message: "Open Profiles from the dashboard to select a profile manually. No automatic selection was made." })
+  const render = async (force: boolean): Promise<boolean> => {
+    while (true) {
+      await ui.toast.show({ title: "Quota", message: force ? "Fetching fresh quota..." : "Reading cached quota..." })
+      let result
+      try {
+        result = await rpc.quotaGet({ profileID, force })
+      } catch (error) {
+        await alertFailure(ui, "Quota failed", error)
+        return true
       }
+      const state = formatQuotaCacheState(result.fetchedAt, now ? now() : Date.now())
+      const lines: string[] = [`Quota for profile ${profileID}: ${state.label}`]
+      if (!result.ok) {
+        lines.push(`Error: ${result.error}`)
+      } else {
+        lines.push(...quotaRows(result.buckets))
+      }
+      await ui.dialog.alert({ title: "Quota", message: lines.join("\n") })
+
+      if (!result.ok) {
+        const outcome = await switchProfileAfterQuotaFailure(ctx, profileID)
+        if (outcome.kind === "switched") {
+          profileID = outcome.profileID
+          continue
+        }
+        if (outcome.kind === "cancelled") {
+          return false
+        }
+        // no-other-profiles: proceed to the refresh confirm
+      }
+      return true
     }
   }
 
-  await render(false)
+  const proceedToRefresh = await render(false)
+  if (!proceedToRefresh) return
 
   const refresh = await ui.dialog.confirm({
     title: "Refresh quota",
@@ -540,8 +601,42 @@ export async function showQuota(ctx: DashboardContext): Promise<void> {
   }
 }
 
-/** Settings editor: list, edit one key, risky-save confirmation, restart
- * pending display, cancel writes nothing. */
+/** Outcome of offering a profile switch after a quota failure. */
+type QuotaSwitchOutcome =
+  | { kind: "switched"; profileID: string }
+  | { kind: "cancelled" }
+  | { kind: "no-other-profiles" }
+
+/** After a quota failure, offer a direct select of the other profiles to
+ * switch-and-recheck. Never calls profileSelect and never selects automatically. */
+async function switchProfileAfterQuotaFailure(
+  ctx: DashboardContext,
+  currentProfileID: string,
+): Promise<QuotaSwitchOutcome> {
+  const { rpc, ui } = ctx
+  let profiles
+  try {
+    profiles = (await rpc.profiles({})).profiles
+  } catch (error) {
+    await alertFailure(ui, "Profiles failed", error)
+    return { kind: "no-other-profiles" }
+  }
+  const otherProfiles = profiles.filter((profile) => profile.id !== currentProfileID)
+  if (otherProfiles.length === 0) return { kind: "no-other-profiles" }
+  const choice = await ui.dialog.select({
+    title: "Switch profile",
+    options: otherProfiles.map((profile) => ({
+      title: profile.id,
+      value: profile.id,
+      description: `${profile.home} [${profile.ownership}]`,
+    })),
+  })
+  if (choice === undefined) return { kind: "cancelled" }
+  return { kind: "switched", profileID: choice }
+}
+
+/** Settings editor: list, edit one key, risky-save confirmation, spawn-time
+ * setting pending display, cancel writes nothing. */
 export async function showSettings(ctx: DashboardContext): Promise<void> {
   const { rpc, ui } = ctx
   let settings: SettingView[] = []
@@ -624,13 +719,13 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
   await ui.toast.show({ title: "Settings saved", message: `Saved ${view.key} to ${value.path}.` })
   if (view.applies === "spawn") {
     await ui.dialog.alert({
-      title: "Restart pending",
-      message: `${view.key} is a spawn-time setting; it takes effect on the next agy spawn. Restart the profile runtime to apply.`,
+      title: "Spawn-time setting pending",
+      message: `${view.key} is a spawn-time setting; the saved value stays pending until the profile runtime is recreated.`,
     })
   }
 }
 
-/** Doctor: diagnostics with copy-only commands and links to Settings/Migrate. */
+/** Doctor: diagnostics with copy-only commands and a direct follow-up select (Open Settings, Open Migrate, Close). */
 export async function showDoctor(ctx: DashboardContext): Promise<void> {
   const { rpc, ui } = ctx
   let report: DoctorReport
@@ -665,8 +760,25 @@ export async function showDoctor(ctx: DashboardContext): Promise<void> {
     lines.push(`Incident (${incident.scope}): ${incident.message}${incident.appealUrl ? ` appeal: ${incident.appealUrl}` : ""}`)
   }
   lines.push("")
-  lines.push("All commands above are copy-only: run them manually. Doctor never repairs state silently. Use Settings or Migrate from the dashboard menu to fix configuration.")
+  lines.push("All commands above are copy-only: run them manually. Doctor never repairs state silently.")
   await ui.dialog.alert({ title: "Antigravity doctor", message: lines.join("\n") })
+
+  const choice = await ui.dialog.select({
+    title: "Doctor",
+    options: [
+      { title: "Open Settings", value: "settings" },
+      { title: "Open Migrate", value: "migrate" },
+      { title: "Close", value: "close" },
+    ],
+  })
+  if (choice === "settings") {
+    await showSettings(ctx)
+    return
+  }
+  if (choice === "migrate") {
+    await showMigrate(ctx)
+    return
+  }
 }
 
 /** Migrate: explicit confirmation, then reports backup path, removed keys,
