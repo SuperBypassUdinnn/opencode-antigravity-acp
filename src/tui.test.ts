@@ -304,10 +304,45 @@ describe("Antigravity TUI dashboard", () => {
     const alert = findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Fetch dashboard state failed")
     expect(alert).toBeDefined()
     expect((alert as { message: string }).message).toContain("rpc down")
+    // The rendered Status description is explicitly unavailable, not a misleading
+    // "not signed in" value.
+    const selectCall = optionsOf<{ title: string; options: { title: string; value: string; description: string }[] }>(ui.dialog.select)
+    const statusOption = selectCall.options.find((option) => option.value === "status")
+    expect(statusOption).toBeDefined()
+    expect(statusOption!.description).toBe("state unavailable")
     // The menu stayed open: a select was still offered after the alert.
     expect(ui.dialog.select).toHaveBeenCalledTimes(1)
     // No area was dispatched.
     expect(rpc.doctor).not.toHaveBeenCalled()
+  })
+
+  it("returns to the menu and re-renders after an area is cancelled (Esc inside an area)", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        status: vi.fn()
+          .mockResolvedValueOnce({ defaultProfile: profile("default"), login: { signedIn: true, message: "ok" } })
+          .mockResolvedValueOnce({ defaultProfile: profile("default"), login: { signedIn: true, message: "ok" } }),
+        settingsList: vi.fn().mockResolvedValueOnce({
+          settings: [{ key: "acp_idle_ms", effective: 600000, defaultValue: 600000, provenance: "user", validation: "valid", channel: "spawn-env", applies: "turn", editable: true, risk: "normal", restartPending: false, description: "Idle timeout" }],
+          diagnostics: [],
+          ignoredKeys: [],
+        }),
+      },
+    })
+    // Enter Settings, cancel (Esc) inside the area, then Close to exit the menu.
+    ui.dialog.select
+      .mockResolvedValueOnce("settings")
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce("__close__")
+
+    await showDashboard(ctx)
+
+    // Live state is refetched before each render: once initially, once after the area returns.
+    expect(rpc.status).toHaveBeenCalledTimes(2)
+    // The menu re-rendered after the area was cancelled: three selects total.
+    expect(ui.dialog.select).toHaveBeenCalledTimes(3)
+    // No settings were saved and no area completed.
+    expect(rpc.settingsSave).not.toHaveBeenCalled()
   })
 
   it("exits on Close without dispatching an area", async () => {

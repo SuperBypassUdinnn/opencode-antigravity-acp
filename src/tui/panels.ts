@@ -153,16 +153,26 @@ async function confirmAction(ui: DashboardContext["ui"], title: string, message:
   return confirmed === true
 }
 
-/** Formats live dashboard state for the Status option description: the session
- * profile (or the default when no session profile is bound), the global
- * default, the sign-in state, and the bench when present. Pure over the
+/** Live dashboard status fed to the Status option description. Pure over the
  * `rpc.status` output shape so it is easy to test. */
-export function statusDescription(status: {
+export type DashboardStatus = {
   activeProfile?: { id: string; home: string; ownership: string; currentDefault?: boolean } | undefined
   defaultProfile: { id: string; home: string; ownership: string; currentDefault?: boolean }
   login: { signedIn: boolean; message: string }
   bench?: { kind: string; message: string; appealUrl?: string } | undefined
-}): string {
+  /** When false the status fetch failed and the rendered description must show
+   * an explicit "state unavailable" marker instead of a plausible-looking
+   * session/login value. */
+  available?: boolean
+}
+
+/** Formats live dashboard state for the Status option description: the session
+ * profile (or the default when no session profile is bound), the global
+ * default, the sign-in state, and the bench when present. When the status
+ * fetch failed (`available: false`) it returns an explicit "state unavailable"
+ * marker instead of a misleading session/login value. Pure over `DashboardStatus`. */
+export function statusDescription(status: DashboardStatus): string {
+  if (status.available === false) return "state unavailable"
   const session = status.activeProfile ?? status.defaultProfile
   const parts: string[] = [
     `session: ${session.id} (${session.home}, ${session.ownership})`,
@@ -180,7 +190,7 @@ export const CLOSE_ITEM = { id: "__close__", label: "Close", description: "Close
 
 /** Builds the menu options: the six areas in contracted order plus Close. The
  * Status option shows live state; the others keep their stable descriptions. */
-export function dashboardMenuOptions(status: { activeProfile?: { id: string; home: string; ownership: string; currentDefault?: boolean } | undefined; defaultProfile: { id: string; home: string; ownership: string; currentDefault?: boolean }; login: { signedIn: boolean; message: string }; bench?: { kind: string; message: string; appealUrl?: string } | undefined }): { title: string; value: string; description: string }[] {
+export function dashboardMenuOptions(status: DashboardStatus): { title: string; value: string; description: string }[] {
   return [
     ...DASHBOARD_AREAS.map((area) => ({
       title: area.label,
@@ -191,7 +201,8 @@ export function dashboardMenuOptions(status: { activeProfile?: { id: string; hom
   ]
 }
 
-/** Opens the six-area dashboard menu and dispatches to the chosen area. */
+/** Opens the looping dashboard menu (six areas plus a trailing Close exit item)
+ * and dispatches to the chosen area. */
 export async function showDashboard(ctx: DashboardContext): Promise<void> {
   const { ui, rpc, currentSessionID } = ctx
   while (true) {
@@ -201,6 +212,7 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
     } catch (error) {
       await alertFailure(ui, "Fetch dashboard state failed", error)
       status = {
+        available: false,
         defaultProfile: { id: "default", home: "", ownership: "builtin" },
         login: { signedIn: false, message: "state unavailable" },
       }

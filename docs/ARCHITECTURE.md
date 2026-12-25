@@ -313,10 +313,11 @@ The dashboard menu loops: before each render it refetches `rpc.status` inside a
 per-action boundary, renders the six areas in contracted order plus a trailing
 `Close` exit item, and returns to the menu after the chosen area completes or is
 cancelled. Esc at the main menu exits the dashboard; `Close` exits. A failed
-status fetch alerts `Fetch dashboard state failed` with the error text and keeps
-the menu open with a fallback state description. The `Status` option description
-is live, reporting the session profile (or the global default when no session
-profile is bound), the sign-in state, and the bench when present; the other area
+status fetch alerts `Fetch dashboard state failed` with the error text, keeps the
+menu open, and renders an explicit `state unavailable` marker in the `Status`
+option description. The `Status` option description is live, reporting the
+session profile (or the default profile when no session profile is bound), the
+global default, the sign-in state, and the bench when present; the other area
 descriptions stay stable.
 
 End-to-end coverage note: the packaged OpenCode harness
