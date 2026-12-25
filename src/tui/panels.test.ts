@@ -15,6 +15,7 @@ import {
   CLOSE_ITEM,
   DASHBOARD_AREAS,
   dashboardMenuOptions,
+  formatDoctorReport,
   formatQuotaCacheState,
   formatResetStamp,
   formatSettingProvenance,
@@ -320,5 +321,75 @@ describe("statusDescription", () => {
     })
     expect(result).toContain("session: work")
     expect(result).not.toContain("bench")
+  })
+})
+
+describe("formatDoctorReport", () => {
+  it("formats diagnostics, staleness timestamp, appeal URLs, and copy-only footer without dead-end wording", () => {
+    const output = formatDoctorReport(
+      {
+        agy: { path: "/usr/bin/agy", reachable: true, version: "1.6.0" },
+        acp: { available: true, capabilities: ["tools", "forms"] },
+        activeProfile: { id: "work", home: "/tmp/work-home", ownership: "plugin" },
+        benches: [{ profileID: "work", record: { kind: "license_required", message: "license rejected", appealUrl: "https://example.com/appeal", recordedAt: new Date(now).toISOString() } }],
+        config: {
+          usable: true,
+          diagnostics: [{ code: "legacy-key", key: "google_search", source: "user", path: "/tmp/cfg/antigravity.json", message: "obsolete native key", severity: "warning" }],
+          ignoredKeys: [{ key: "foo", source: "project", path: "/tmp/proj/antigravity.json", reason: "user-only" }],
+          provenance: {},
+        },
+        migrationBackups: [],
+        legacyArtifacts: ["/tmp/cfg/antigravity-logs"],
+        compaction: {
+          configured: "85%",
+          bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 },
+          diagnostic: "override clamped",
+        },
+        toolParts: { mode: "narration", narration: "summary" },
+        staleSessionMappings: [],
+        renameWarnings: [],
+        incidents: [{ scope: "runtime", message: "spawn warning", appealUrl: "https://example.com/incident" }],
+      },
+      now,
+    )
+    expect(output).toContain("Antigravity doctor")
+    expect(output).toContain(new Date(now).toISOString())
+    expect(output).toContain("static until refreshed")
+    expect(output).toContain("agy: /usr/bin/agy")
+    expect(output).toContain("reachable")
+    expect(output).toContain("ACP: available (tools, forms)")
+    expect(output).toContain("Active profile: work (/tmp/work-home, plugin)")
+    expect(output).toContain("Bench on work: license_required")
+    expect(output).toContain("https://example.com/appeal")
+    expect(output).toContain("Config diagnostic: legacy-key")
+    expect(output).toContain("(key: google_search)")
+    expect(output).toContain("Ignored key: foo (project)")
+    expect(output).toContain("Compaction: override clamped")
+    expect(output).toContain("Legacy artifact: /tmp/cfg/antigravity-logs")
+    expect(output).toContain("Incident (runtime): spawn warning")
+    expect(output).toContain("https://example.com/incident")
+    expect(output).toContain("copy-only")
+    expect(output).not.toContain("Use Settings or Migrate from the dashboard menu")
+  })
+
+  it("states staleness even when no timestamp is provided", () => {
+    const output = formatDoctorReport({
+      agy: { path: "agy", reachable: false, error: "agy binary not found" },
+      acp: { available: false, capabilities: [], error: "no ACP capability detected" },
+      activeProfile: undefined,
+      benches: [],
+      config: { usable: true, diagnostics: [], ignoredKeys: [], provenance: {} },
+      migrationBackups: [],
+      legacyArtifacts: [],
+      compaction: { configured: "85%", bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },
+      toolParts: { mode: "narration", narration: "summary" },
+      staleSessionMappings: [],
+      renameWarnings: [],
+      incidents: [],
+    })
+    expect(output).toContain("Antigravity doctor")
+    expect(output).toContain("static until refreshed")
+    expect(output).toContain("not reachable")
+    expect(output).toContain("copy-only")
   })
 })

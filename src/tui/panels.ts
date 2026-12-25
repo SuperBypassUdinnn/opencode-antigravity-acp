@@ -143,6 +143,29 @@ function coerceSettingInput(view: SettingView, input: string): unknown {
   return input
 }
 
+/** Repository-local equivalent of the shared `showWideContent` helper
+ * (`~/.config/opencode/plugins/lib/tui-dashboard.ts` is outside this package
+ * and cannot be imported portably). Opens a wide, centered custom dialog
+ * through `dialog.show`, restyles it with `dialog.set` unless closed
+ * synchronously inside `dialog.show`, and resolves when `onClose` fires. */
+async function showWideContent(
+  dialog: Pick<UI["dialog"], "show" | "set">,
+  options: { render: () => string; size?: "medium" | "large" | "xlarge"; centered?: boolean },
+): Promise<void> {
+  const { size = "xlarge", centered = true } = options
+  let closed = false
+  const waitForClose = new Promise<void>((resolve) => {
+    dialog.show(options.render, () => {
+      closed = true
+      resolve()
+    })
+  })
+  if (!closed) {
+    dialog.set({ size, centered })
+  }
+  await waitForClose
+}
+
 async function alertFailure(ui: DashboardContext["ui"], title: string, error: unknown): Promise<void> {
   await ui.dialog.alert({ title, message: String(error ?? "an unexpected error occurred") })
 }
@@ -273,6 +296,7 @@ export async function showStatus(ctx: DashboardContext): Promise<void> {
         await ui.toast.show({
           title: "Bench cleared",
           message: `Retry after review completed for profile ${result.activeProfile.id}; the next turn starts fresh.`,
+          variant: "success",
         })
       } catch (error) {
         await alertFailure(ui, "Retry after review failed", error)
@@ -307,6 +331,7 @@ async function deleteProfileAction(ctx: DashboardContext, profile: { id: string;
     await ui.toast.show({
       title: "Profile deleted",
       message: `Profile ${profile.id} deleted (home: ${result.homeStatus}, cleared sessions: ${result.clearedSessions.length}).`,
+      variant: "success",
     })
   } catch (error) {
     await alertFailure(ui, "Delete failed", error)
@@ -346,7 +371,11 @@ export async function showProfiles(ctx: DashboardContext): Promise<void> {
     if (id === undefined || id === "") return
     try {
       const result = await rpc.profileCreate({ id })
-      await ui.toast.show({ title: "Profile created", message: `Profile ${result.profile.id} created at ${result.profile.home}.` })
+      await ui.toast.show({
+        title: "Profile created",
+        message: `Profile ${result.profile.id} created at ${result.profile.home}.`,
+        variant: "success",
+      })
     } catch (error) {
       await alertFailure(ui, "Create profile failed", error)
     }
@@ -380,7 +409,11 @@ export async function showProfiles(ctx: DashboardContext): Promise<void> {
       }
       const result = await rpc.profileSelect({ sessionID: currentSessionID, profileID: profile.id })
       if ("ok" in result && result.ok === true) {
-        await ui.toast.show({ title: "Profile selected", message: `Session now uses profile ${profile.id}.` })
+        await ui.toast.show({
+          title: "Profile selected",
+          message: `Session now uses profile ${profile.id}.`,
+          variant: "success",
+        })
       } else {
         await ui.dialog.alert({
           title: "Profile selection refused",
@@ -392,7 +425,11 @@ export async function showProfiles(ctx: DashboardContext): Promise<void> {
     case "set-default": {
       try {
         await rpc.profileSetDefault({ profileID: profile.id })
-        await ui.toast.show({ title: "Default profile", message: `Profile ${profile.id} is now the global default.` })
+        await ui.toast.show({
+          title: "Default profile",
+          message: `Profile ${profile.id} is now the global default.`,
+          variant: "success",
+        })
       } catch (error) {
         await alertFailure(ui, "Set default failed", error)
       }
@@ -404,7 +441,11 @@ export async function showProfiles(ctx: DashboardContext): Promise<void> {
     case "retry": {
       try {
         await rpc.profileRetryAfterReview({ profileID: profile.id })
-        await ui.toast.show({ title: "Retry after review", message: `Retry after review completed for profile ${profile.id}.` })
+        await ui.toast.show({
+          title: "Retry after review",
+          message: `Retry after review completed for profile ${profile.id}.`,
+          variant: "success",
+        })
       } catch (error) {
         await alertFailure(ui, "Retry after review failed", error)
       }
@@ -426,7 +467,11 @@ export async function showProfiles(ctx: DashboardContext): Promise<void> {
 export async function showLogin(ctx: DashboardContext, profileID: string): Promise<void> {
   const { rpc, ui } = ctx
 
-  await ui.toast.show({ title: "Signing in", message: `Starting sign-in for profile ${profileID}...` })
+  await ui.toast.show({
+    title: "Signing in",
+    message: `Starting primary sign-in for profile ${profileID}...`,
+    variant: "info",
+  })
 
   // Stage 1: primary sign-in under the profile's own HOME.
   let started
@@ -477,6 +522,11 @@ export async function showLogin(ctx: DashboardContext, profileID: string): Promi
   }
 
   // Stage 2: auxiliary sign-in under the profile's aux home.
+  await ui.toast.show({
+    title: "Signing in",
+    message: `Starting auxiliary sign-in for profile ${profileID}...`,
+    variant: "info",
+  })
   let auxStarted
   try {
     auxStarted = await rpc.profileLoginAuxiliaryStart({ profileID })
@@ -486,7 +536,7 @@ export async function showLogin(ctx: DashboardContext, profileID: string): Promi
     return
   }
   if (auxStarted.alreadySignedIn === true) {
-    await ui.toast.show({ title: "Signed in", message: `Signed in to profile ${profileID}.` })
+    await ui.toast.show({ title: "Signed in", message: `Signed in to profile ${profileID}.`, variant: "success" })
     return
   }
   if (auxStarted.url === undefined || auxStarted.url === "") {
@@ -517,7 +567,7 @@ export async function showLogin(ctx: DashboardContext, profileID: string): Promi
     return
   }
   if (auxResult.ok === true || auxResult.alreadySignedIn === true) {
-    await ui.toast.show({ title: "Signed in", message: `Signed in to profile ${profileID}.` })
+    await ui.toast.show({ title: "Signed in", message: `Signed in to profile ${profileID}.`, variant: "success" })
     return
   }
   const manual = auxResult.manualCommand ?? buildManualLoginInstructions(profileID, "")
@@ -556,7 +606,11 @@ export async function showQuota(ctx: DashboardContext): Promise<void> {
 
   const render = async (force: boolean): Promise<boolean> => {
     while (true) {
-      await ui.toast.show({ title: "Quota", message: force ? "Fetching fresh quota..." : "Reading cached quota..." })
+      await ui.toast.show({
+        title: "Quota",
+        message: force ? "Fetching fresh quota..." : "Reading cached quota...",
+        variant: "info",
+      })
       let result
       try {
         result = await rpc.quotaGet({ profileID, force })
@@ -701,7 +755,7 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
       label: { confirm: "Save", cancel: "Cancel" },
     })
     if (confirmed !== true) {
-      await ui.toast.show({ title: "Save cancelled", message: `No changes were written for ${view.key}.` })
+      await ui.toast.show({ title: "Save cancelled", message: `No changes were written for ${view.key}.`, variant: "info" })
       return
     }
   }
@@ -716,7 +770,7 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
     await ui.dialog.alert({ title: "Save failed", message: "save returned no result" })
     return
   }
-  await ui.toast.show({ title: "Settings saved", message: `Saved ${view.key} to ${value.path}.` })
+  await ui.toast.show({ title: "Settings saved", message: `Saved ${view.key} to ${value.path}.`, variant: "success" })
   if (view.applies === "spawn") {
     await ui.dialog.alert({
       title: "Spawn-time setting pending",
@@ -725,17 +779,16 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
   }
 }
 
-/** Doctor: diagnostics with copy-only commands and a direct follow-up select (Open Settings, Open Migrate, Close). */
-export async function showDoctor(ctx: DashboardContext): Promise<void> {
-  const { rpc, ui } = ctx
-  let report: DoctorReport
-  try {
-    report = (await rpc.doctor({})) as DoctorReport
-  } catch (error) {
-    await alertFailure(ui, "Doctor failed", error)
-    return
-  }
-  const lines: string[] = []
+/** Formats a doctor report for the custom dialog surface, including a
+ * snapshot/staleness line and copy-only footer. Pure over `DoctorReport`. */
+export function formatDoctorReport(report: DoctorReport, collectedAt?: number): string {
+  const lines: string[] = [
+    "Antigravity doctor",
+    collectedAt === undefined
+      ? "Snapshot is static until refreshed."
+      : `Snapshot collected at ${new Date(collectedAt).toISOString()}; static until refreshed.`,
+    "",
+  ]
   lines.push(`agy: ${report.agy.path} — ${report.agy.reachable ? "reachable" : "not reachable"}${report.agy.error ? ` (${report.agy.error})` : ""}`)
   lines.push(`ACP: ${report.acp.available ? "available" : "not available"}${report.acp.capabilities.length > 0 ? ` (${report.acp.capabilities.join(", ")})` : ""}${report.acp.error ? ` (${report.acp.error})` : ""}`)
   if (report.activeProfile !== undefined) {
@@ -761,22 +814,60 @@ export async function showDoctor(ctx: DashboardContext): Promise<void> {
   }
   lines.push("")
   lines.push("All commands above are copy-only: run them manually. Doctor never repairs state silently.")
-  await ui.dialog.alert({ title: "Antigravity doctor", message: lines.join("\n") })
+  return lines.join("\n")
+}
 
-  const choice = await ui.dialog.select({
-    title: "Doctor",
-    options: [
-      { title: "Open Settings", value: "settings" },
-      { title: "Open Migrate", value: "migrate" },
-      { title: "Close", value: "close" },
-    ],
-  })
-  if (choice === "settings") {
-    await showSettings(ctx)
-    return
-  }
-  if (choice === "migrate") {
-    await showMigrate(ctx)
+/** Doctor: diagnostics shown through a custom `dialog.show` surface with a
+ * snapshot/staleness line, followed by a direct follow-up select offering
+ * Open Settings, Open Migrate, Close, and a footer Refresh action that loops
+ * to re-collect diagnostics. */
+export async function showDoctor(ctx: DashboardContext): Promise<void> {
+  const { rpc, ui, now } = ctx
+  while (true) {
+    await ui.toast.show({
+      title: "Doctor",
+      message: "Collecting diagnostics...",
+      variant: "info",
+    })
+    let report: DoctorReport
+    try {
+      report = (await rpc.doctor({})) as DoctorReport
+    } catch (error) {
+      await alertFailure(ui, "Doctor failed", error)
+      return
+    }
+    const content = formatDoctorReport(report, now ? now() : Date.now())
+    await showWideContent(ui.dialog, { render: () => content })
+
+    let refreshRequested = false
+    const choice = await ui.dialog.select({
+      title: "Doctor",
+      options: [
+        { title: "Open Settings", value: "settings" },
+        { title: "Open Migrate", value: "migrate" },
+        { title: "Close", value: "close" },
+      ],
+      actions: [
+        {
+          bind: "r",
+          title: "Refresh",
+          selection: "none",
+          onTrigger: () => {
+            refreshRequested = true
+            ui.dialog.clear()
+          },
+        },
+      ],
+    })
+    if (refreshRequested) continue
+    if (choice === "settings") {
+      await showSettings(ctx)
+      return
+    }
+    if (choice === "migrate") {
+      await showMigrate(ctx)
+      return
+    }
     return
   }
 }
@@ -791,7 +882,7 @@ export async function showMigrate(ctx: DashboardContext): Promise<void> {
     label: { confirm: "Migrate", cancel: "Cancel" },
   })
   if (confirmed !== true) {
-    await ui.toast.show({ title: "Migration cancelled", message: "No changes were written." })
+    await ui.toast.show({ title: "Migration cancelled", message: "No changes were written.", variant: "info" })
     return
   }
 

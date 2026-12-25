@@ -87,6 +87,9 @@ function rpcClient(overrides: Partial<RpcClient<typeof AntigravityDashboardRpc>>
 
 interface MockUi {
   dialog: {
+    show: Mock
+    set: Mock
+    clear: Mock
     select: Mock
     alert: Mock
     confirm: Mock
@@ -99,6 +102,9 @@ interface MockUi {
 function uiHost(): MockUi {
   return {
     dialog: {
+      show: vi.fn((_render: () => unknown, onClose?: () => void) => { onClose?.() }),
+      set: vi.fn(),
+      clear: vi.fn(),
       select: vi.fn(),
       alert: vi.fn(),
       confirm: vi.fn(),
@@ -504,6 +510,7 @@ describe("showStatus", () => {
     expect(message).toContain("waiting for identity verification")
     expect(message).toContain("https://example.com/appeal")
     expect(rpc.profileRetryAfterReview).toHaveBeenCalledWith({ profileID: "work" })
+    expect(optionsOf<{ variant?: string }>(ui.toast.show).variant).toBe("success")
   })
 
   it("clears the bench only via the explicit retry action", async () => {
@@ -559,7 +566,10 @@ describe("showProfiles", () => {
 
     expect(rpc.profiles).toHaveBeenCalledWith({})
     expect(rpc.profileSelect).toHaveBeenCalledWith({ sessionID: "sess-1", profileID: "work" })
-    const toast = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("work") ?? false)
+    const toast = ui.toast.show.mock.calls.some((call: unknown[]) => {
+      const opts = call[0] as { message?: string; variant?: string } | undefined
+      return (opts?.message?.includes("work") ?? false) && opts?.variant === "success"
+    })
     expect(toast).toBe(true)
   })
 
@@ -598,7 +608,10 @@ describe("showProfiles", () => {
     await showProfiles(ctx)
 
     expect(rpc.profileCreate).toHaveBeenCalledWith({ id: "new-profile" })
-    const toast = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("new-profile") ?? false)
+    const toast = ui.toast.show.mock.calls.some((call: unknown[]) => {
+      const opts = call[0] as { message?: string; variant?: string } | undefined
+      return (opts?.message?.includes("new-profile") ?? false) && opts?.variant === "success"
+    })
     expect(toast).toBe(true)
   })
 
@@ -632,6 +645,7 @@ describe("showProfiles", () => {
     await showProfiles(ctx)
 
     expect(rpc.profileSetDefault).toHaveBeenCalledWith({ profileID: "work" })
+    expect(optionsOf<{ variant?: string }>(ui.toast.show).variant).toBe("success")
   })
 
   it("retries a benched profile after review", async () => {
@@ -646,6 +660,7 @@ describe("showProfiles", () => {
     await showProfiles(ctx)
 
     expect(rpc.profileRetryAfterReview).toHaveBeenCalledWith({ profileID: "work" })
+    expect(optionsOf<{ variant?: string }>(ui.toast.show).variant).toBe("success")
   })
 
   it("deleting a plugin-owned home asks a second confirmation before profileDelete({ deleteHome: true })", async () => {
@@ -663,6 +678,7 @@ describe("showProfiles", () => {
     expect(rpc.profileDelete).toHaveBeenCalledTimes(1)
     expect(rpc.profileDelete).toHaveBeenCalledWith({ profileID: "work", deleteHome: true })
     expect(ui.dialog.confirm).toHaveBeenCalledTimes(2)
+    expect(optionsOf<{ variant?: string }>(ui.toast.show).variant).toBe("success")
   })
 
   it("deleting a plugin-owned home without the second confirmation keeps the home", async () => {
@@ -733,8 +749,9 @@ describe("showSettings", () => {
     await showSettings(ctx)
 
     expect(rpc.settingsSave).toHaveBeenCalledWith({ updates: { acp_idle_ms: 120000 }, confirmRisky: false })
-    const toast = optionsOf<{ message: string }>(ui.toast.show)
+    const toast = optionsOf<{ message: string; variant?: string }>(ui.toast.show)
     expect(toast.message).toContain("Saved")
+    expect(toast.variant).toBe("success")
   })
 
   it("cancel writes nothing", async () => {
@@ -777,6 +794,7 @@ describe("showSettings", () => {
     expect(confirmCall.message).toContain("automatically approves every tool call")
     expect(confirmCall.message).toContain("per-turn consent")
     expect(rpc.settingsSave).not.toHaveBeenCalled()
+    expect(optionsOf<{ title: string; variant?: string }>(ui.toast.show).variant).toBe("info")
   })
 
   it("risky save writes after confirmation and marks restart pending for spawn-time keys", async () => {
@@ -826,6 +844,8 @@ describe("showQuota", () => {
     const firstMessage = optionsOf<{ message: string }>(ui.dialog.alert).message
     expect(firstMessage).toContain("fresh")
     expect(firstMessage).toContain("6-hour")
+    expect(optionsOf<{ variant?: string }>(ui.toast.show, 0).variant).toBe("info")
+    expect(optionsOf<{ variant?: string }>(ui.toast.show, 1).variant).toBe("info")
   })
 
   it("quota failure offers a profile select and re-queries the chosen profile", async () => {
@@ -881,7 +901,7 @@ describe("showQuota", () => {
 })
 
 describe("showDoctor", () => {
-  it("renders diagnostics with appeal URLs and copy-only commands, without secrets", async () => {
+  it("renders diagnostics through dialog.show with staleness, appeal URLs, and copy-only commands, without secrets", async () => {
     const { ctx, ui, rpc } = makeContext({
       rpc: {
         doctor: vi.fn().mockResolvedValueOnce({
@@ -904,11 +924,18 @@ describe("showDoctor", () => {
           incidents: [],
         }),
       },
+      now: () => now,
     })
 
     await showDoctor(ctx)
 
-    const message = optionsOf<{ message: string }>(ui.dialog.alert).message
+    expect(ui.dialog.alert).not.toHaveBeenCalled()
+    expect(ui.dialog.show).toHaveBeenCalledTimes(1)
+    const render = ui.dialog.show.mock.calls[0]?.[0] as () => string
+    const message = render()
+    expect(message).toContain("Antigravity doctor")
+    expect(message).toContain(new Date(now).toISOString())
+    expect(message).toContain("static until refreshed")
     expect(message).toContain("not reachable")
     expect(message).toContain("license rejected")
     expect(message).toContain("https://example.com/appeal")
@@ -917,6 +944,106 @@ describe("showDoctor", () => {
     expect(message).not.toContain("sk-antigravity-secret-12345")
     expect(message).not.toContain("not signed in")
     expect(message).not.toContain("Use Settings or Migrate from the dashboard menu")
+    expect(rpc.doctor).toHaveBeenCalledTimes(1)
+  })
+
+  it("restyles dialog.show wide and centered when closed asynchronously", async () => {
+    const { ctx, ui } = makeContext({
+      rpc: {
+        doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
+      },
+      now: () => now,
+    })
+    let closeDialog: (() => void) | undefined
+    ui.dialog.show.mockImplementationOnce((_render: () => unknown, onClose?: () => void) => {
+      closeDialog = onClose
+    })
+    ui.dialog.select.mockResolvedValueOnce("close")
+
+    const pending = showDoctor(ctx)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(ui.dialog.set).toHaveBeenCalledWith({ size: "xlarge", centered: true })
+    expect(closeDialog).toBeDefined()
+    closeDialog!()
+    await pending
+  })
+
+  it("does not restyle dialog.show when closed synchronously", async () => {
+    const { ctx, ui } = makeContext({
+      rpc: {
+        doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
+      },
+      now: () => now,
+    })
+    ui.dialog.select.mockResolvedValueOnce("close")
+
+    await showDoctor(ctx)
+
+    expect(ui.dialog.show).toHaveBeenCalledTimes(1)
+    expect(ui.dialog.set).not.toHaveBeenCalled()
+  })
+
+  it("shows an info progress toast before calling rpc.doctor", async () => {
+    const events: string[] = []
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        doctor: vi.fn().mockImplementationOnce(async () => {
+          events.push("rpc.doctor")
+          return fullDoctorReport()
+        }),
+      },
+      now: () => now,
+    })
+    ui.toast.show.mockImplementationOnce((opts: { variant?: string }) => {
+      events.push(`toast:${opts.variant}`)
+    })
+    ui.dialog.select.mockResolvedValueOnce("close")
+
+    await showDoctor(ctx)
+
+    expect(events[0]).toBe("toast:info")
+    expect(events[1]).toBe("rpc.doctor")
+    expect(rpc.doctor).toHaveBeenCalledTimes(1)
+  })
+
+  it("refreshes diagnostics via the footer Refresh action and loops until closed", async () => {
+    let tick = now
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        doctor: vi.fn()
+          .mockResolvedValueOnce(fullDoctorReport())
+          .mockResolvedValueOnce({
+            ...(fullDoctorReport() as Record<string, unknown>),
+            agy: { path: "agy", reachable: true, version: "1.6.0" },
+          }),
+      },
+      now: () => tick,
+    })
+    ui.dialog.select
+      .mockImplementationOnce(async (opts: { actions?: Array<{ title: string; bind: string; selection?: string; onTrigger: () => void }> }) => {
+        const refreshAction = opts.actions?.find((action) => action.title === "Refresh")
+        expect(refreshAction).toBeDefined()
+        expect(refreshAction?.selection).toBe("none")
+        expect(refreshAction?.bind).toBe("r")
+        tick = now + 5_000
+        refreshAction!.onTrigger()
+        return undefined
+      })
+      .mockResolvedValueOnce("close")
+
+    await showDoctor(ctx)
+
+    expect(rpc.doctor).toHaveBeenCalledTimes(2)
+    expect(ui.dialog.show).toHaveBeenCalledTimes(2)
+    expect(ui.dialog.clear).toHaveBeenCalledTimes(1)
+    const firstRender = (ui.dialog.show.mock.calls[0]?.[0] as () => string)()
+    const secondRender = (ui.dialog.show.mock.calls[1]?.[0] as () => string)()
+    expect(firstRender).toContain("not reachable")
+    expect(firstRender).toContain(new Date(now).toISOString())
+    expect(secondRender).toContain("reachable")
+    expect(secondRender).toContain(new Date(now + 5_000).toISOString())
+    expect(ui.toast.show).toHaveBeenCalledTimes(2)
   })
 
   it("doctor offers a direct follow-up select and dispatches Settings", async () => {
@@ -982,6 +1109,7 @@ describe("showDoctor", () => {
 
     expect(rpc.settingsList).not.toHaveBeenCalled()
     expect(rpc.migrate).not.toHaveBeenCalled()
+    expect(optionsOf<{ title: string; variant?: string }>(ui.toast.show).variant).toBe("info")
   })
 })
 
@@ -1019,6 +1147,7 @@ describe("showMigrate", () => {
     await showMigrate(ctx)
 
     expect(rpc.migrate).not.toHaveBeenCalled()
+    expect(optionsOf<{ title: string; variant?: string }>(ui.toast.show).variant).toBe("info")
   })
 })
 
@@ -1046,7 +1175,10 @@ describe("showLogin", () => {
     expect(urlAlert.message).toContain("https://accounts.google.com/o/oauth2/auth?challenge=abc")
     expect(ui.dialog.prompt).toHaveBeenCalled()
     expect(rpc.profileLoginPrimaryComplete).toHaveBeenCalledWith({ profileID: "work", code: "the-pasted-code" })
-    const signedIn = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("Signed in") ?? false)
+    const signedIn = ui.toast.show.mock.calls.some((call: unknown[]) => {
+      const opts = call[0] as { message?: string; variant?: string } | undefined
+      return (opts?.message?.includes("Signed in") ?? false) && opts?.variant === "success"
+    })
     expect(signedIn).toBe(true)
   })
 
@@ -1151,6 +1283,40 @@ describe("showLogin", () => {
     expect(auxCode).not.toBe(primaryCode)
   })
 
+  it("emits info progress toasts before primary and auxiliary login starts and success on completion (C-11/C-13)", async () => {
+    const events: string[] = []
+    const { ctx, ui } = makeContext({
+      rpc: {
+        profileLoginPrimaryStart: vi.fn().mockImplementationOnce(async () => {
+          events.push("primary-start")
+          return { ok: true, message: "sign-in required", url: "https://accounts.google.com/primary?code=abc" }
+        }),
+        profileLoginPrimaryComplete: vi.fn().mockResolvedValueOnce({ ok: true, message: "primary signed in" }),
+        profileLoginAuxiliaryStart: vi.fn().mockImplementationOnce(async () => {
+          events.push("aux-start")
+          return { ok: true, message: "aux sign-in required", url: "https://accounts.google.com/aux?code=xyz" }
+        }),
+        profileLoginAuxiliaryComplete: vi.fn().mockResolvedValueOnce({ ok: true, message: "aux signed in" }),
+      },
+    })
+    ui.toast.show.mockImplementation((opts: { variant?: string; message?: string }) => {
+      events.push(`toast:${opts.variant}:${opts.message}`)
+    })
+    ui.dialog.prompt
+      .mockResolvedValueOnce("primary-code-123")
+      .mockResolvedValueOnce("aux-code-456")
+
+    await showLogin(ctx, "work")
+
+    const primaryStartIdx = events.indexOf("primary-start")
+    const auxStartIdx = events.indexOf("aux-start")
+    expect(primaryStartIdx).toBeGreaterThan(0)
+    expect(events[primaryStartIdx - 1]).toContain("toast:info:")
+    expect(auxStartIdx).toBeGreaterThan(primaryStartIdx)
+    expect(events[auxStartIdx - 1]).toContain("toast:info:")
+    expect(events.at(-1)).toContain("toast:success:")
+  })
+
   it("renders a manual-command alert when a stage returns no URL", async () => {
     const { ctx, ui, rpc } = makeContext({
       rpc: {
@@ -1183,7 +1349,10 @@ describe("showLogin", () => {
 
     expect(rpc.profileLoginPrimaryComplete).not.toHaveBeenCalled()
     expect(ui.dialog.prompt).not.toHaveBeenCalled()
-    const signedIn = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("Signed in") ?? false)
+    const signedIn = ui.toast.show.mock.calls.some((call: unknown[]) => {
+      const opts = call[0] as { message?: string; variant?: string } | undefined
+      return (opts?.message?.includes("Signed in") ?? false) && opts?.variant === "success"
+    })
     expect(signedIn).toBe(true)
   })
 
@@ -1201,7 +1370,10 @@ describe("showLogin", () => {
 
     expect(rpc.profileLoginAuxiliaryComplete).not.toHaveBeenCalled()
     expect(ui.dialog.prompt).toHaveBeenCalledTimes(1)
-    const signedIn = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("Signed in") ?? false)
+    const signedIn = ui.toast.show.mock.calls.some((call: unknown[]) => {
+      const opts = call[0] as { message?: string; variant?: string } | undefined
+      return (opts?.message?.includes("Signed in") ?? false) && opts?.variant === "success"
+    })
     expect(signedIn).toBe(true)
   })
 
