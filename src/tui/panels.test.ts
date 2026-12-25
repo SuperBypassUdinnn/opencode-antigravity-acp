@@ -10,7 +10,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { SettingView } from "../plugin/settings-service"
-import { buildManualLoginInstructions, DASHBOARD_AREAS, formatQuotaCacheState, formatResetStamp, formatSettingProvenance, quotaRows } from "./panels"
+import { buildManualLoginInstructions, DASHBOARD_AREAS, formatQuotaCacheState, formatResetStamp, formatSettingProvenance, quotaRows, statusDescription } from "./panels"
 
 const now = 1_700_000_000_000
 
@@ -214,5 +214,41 @@ describe("buildManualLoginInstructions", () => {
       `HOME="/tmp/my \\"weird\\" \\$HOME \\\`dir\\\` \\\\end" agy login --no-browser`,
     )
     expect(result).toContain("agy login --no-browser")
+  })
+})
+
+describe("statusDescription", () => {
+  it("reports the session profile, global default, login state, and bench when present", () => {
+    const result = statusDescription({
+      activeProfile: { id: "work", home: "/tmp/work-home", ownership: "plugin", currentDefault: false },
+      defaultProfile: { id: "default", home: "/real/home", ownership: "builtin", currentDefault: true },
+      login: { signedIn: true, message: "signed in" },
+      bench: { kind: "verification_required", message: "waiting for identity verification", appealUrl: "https://example.com/appeal" },
+    })
+    expect(result).toContain("session: work (/tmp/work-home, plugin)")
+    expect(result).toContain("default: default (/real/home, builtin)")
+    expect(result).toContain("login: signed in")
+    expect(result).toContain("bench: verification_required — waiting for identity verification")
+  })
+
+  it("falls back to the default profile as the session when no session profile is bound", () => {
+    const result = statusDescription({
+      defaultProfile: { id: "default", home: "/real/home", ownership: "builtin", currentDefault: true },
+      login: { signedIn: false, message: "not signed in" },
+    })
+    expect(result).toContain("session: default (/real/home, builtin)")
+    expect(result).toContain("default: default (/real/home, builtin)")
+    expect(result).toContain("login: not signed in")
+    expect(result).not.toContain("bench")
+  })
+
+  it("omits the bench segment when no bench is reported", () => {
+    const result = statusDescription({
+      activeProfile: { id: "work", home: "/tmp/work-home", ownership: "plugin" },
+      defaultProfile: { id: "default", home: "/real/home", ownership: "builtin" },
+      login: { signedIn: true, message: "signed in" },
+    })
+    expect(result).toContain("session: work")
+    expect(result).not.toContain("bench")
   })
 })

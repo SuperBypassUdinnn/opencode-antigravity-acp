@@ -153,33 +153,83 @@ async function confirmAction(ui: DashboardContext["ui"], title: string, message:
   return confirmed === true
 }
 
+/** Formats live dashboard state for the Status option description: the session
+ * profile (or the default when no session profile is bound), the global
+ * default, the sign-in state, and the bench when present. Pure over the
+ * `rpc.status` output shape so it is easy to test. */
+export function statusDescription(status: {
+  activeProfile?: { id: string; home: string; ownership: string; currentDefault?: boolean } | undefined
+  defaultProfile: { id: string; home: string; ownership: string; currentDefault?: boolean }
+  login: { signedIn: boolean; message: string }
+  bench?: { kind: string; message: string; appealUrl?: string } | undefined
+}): string {
+  const session = status.activeProfile ?? status.defaultProfile
+  const parts: string[] = [
+    `session: ${session.id} (${session.home}, ${session.ownership})`,
+    `default: ${status.defaultProfile.id} (${status.defaultProfile.home}, ${status.defaultProfile.ownership})`,
+    `login: ${status.login.signedIn ? "signed in" : "not signed in"}`,
+  ]
+  if (status.bench !== undefined && status.activeProfile !== undefined) {
+    parts.push(`bench: ${status.bench.kind} — ${status.bench.message}`)
+  }
+  return parts.join("; ")
+}
+
+/** The label of the trailing exit item appended after the six dashboard areas. */
+export const CLOSE_ITEM = { id: "__close__", label: "Close", description: "Close the dashboard menu and return to the host" }
+
+/** Builds the menu options: the six areas in contracted order plus Close. The
+ * Status option shows live state; the others keep their stable descriptions. */
+export function dashboardMenuOptions(status: { activeProfile?: { id: string; home: string; ownership: string; currentDefault?: boolean } | undefined; defaultProfile: { id: string; home: string; ownership: string; currentDefault?: boolean }; login: { signedIn: boolean; message: string }; bench?: { kind: string; message: string; appealUrl?: string } | undefined }): { title: string; value: string; description: string }[] {
+  return [
+    ...DASHBOARD_AREAS.map((area) => ({
+      title: area.label,
+      value: area.id,
+      description: area.id === "status" ? statusDescription(status) : area.description,
+    })),
+    { title: CLOSE_ITEM.label, value: CLOSE_ITEM.id, description: CLOSE_ITEM.description },
+  ]
+}
+
 /** Opens the six-area dashboard menu and dispatches to the chosen area. */
 export async function showDashboard(ctx: DashboardContext): Promise<void> {
-  const { ui } = ctx
-  const choice = await ui.dialog.select({
-    title: "Antigravity profile dashboard",
-    options: DASHBOARD_AREAS.map((area) => ({ title: area.label, value: area.id, description: area.description })),
-  })
-  if (choice === undefined) return
-  switch (choice) {
-    case "status":
-      await showStatus(ctx)
-      break
-    case "profiles":
-      await showProfiles(ctx)
-      break
-    case "quota":
-      await showQuota(ctx)
-      break
-    case "settings":
-      await showSettings(ctx)
-      break
-    case "doctor":
-      await showDoctor(ctx)
-      break
-    case "migrate":
-      await showMigrate(ctx)
-      break
+  const { ui, rpc, currentSessionID } = ctx
+  while (true) {
+    let status
+    try {
+      status = await rpc.status({ sessionID: currentSessionID })
+    } catch (error) {
+      await alertFailure(ui, "Fetch dashboard state failed", error)
+      status = {
+        defaultProfile: { id: "default", home: "", ownership: "builtin" },
+        login: { signedIn: false, message: "state unavailable" },
+      }
+    }
+    const choice = await ui.dialog.select({
+      title: "Antigravity profile dashboard",
+      options: dashboardMenuOptions(status),
+    })
+    if (choice === undefined || choice === CLOSE_ITEM.id) return
+    switch (choice) {
+      case "status":
+        await showStatus(ctx)
+        break
+      case "profiles":
+        await showProfiles(ctx)
+        break
+      case "quota":
+        await showQuota(ctx)
+        break
+      case "settings":
+        await showSettings(ctx)
+        break
+      case "doctor":
+        await showDoctor(ctx)
+        break
+      case "migrate":
+        await showMigrate(ctx)
+        break
+    }
   }
 }
 
