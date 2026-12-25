@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
-  title: opencode-antigravity-auth API Specification
-  description: OpenAPI contracts for opencode-antigravity-auth
+  title: opencode-antigravity-acp API Specification
+  description: OpenAPI contracts for opencode-antigravity-acp
   version: 0.1.0
 servers:
   - url: http://localhost:8080/api/v1

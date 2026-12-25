@@ -176,6 +176,18 @@ TOS, verification, and license notices bench the profile immediately. The bench 
 
 ## Verification & Governance
 
+### Agent Session Lifecycle
+
+Session Start (mandatory): read this contract, then `docs/VERIFICATION.md` for
+the verification events and the verify-once cache, and `GLOSSARY.md` before
+naming domain concepts; update the glossary when a term crystallises. Follow
+the Karpathy behavioral rules: think before coding, simplicity first
+(KISS/YAGNI), surgical edits, and goal-driven verification loops.
+
+Session End: confirm every check required for the change passes per
+`docs/VERIFICATION.md` (fast pre-commit run or full run) and record the
+verification evidence in the task report before handing off.
+
 ### Verification Pipeline
 
 - Install hooks once per clone: `bash scripts/install_git_hooks.sh` (sets `git config core.hooksPath .githooks`).

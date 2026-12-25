@@ -1,4 +1,4 @@
-# Coding Standards — opencode-antigravity-auth
+# Coding Standards — opencode-antigravity-acp
 
 Canonical repository coding standards evaluated during the `code-review` **Standards** axis and human code review.
 
@@ -9,6 +9,8 @@ Canonical repository coding standards evaluated during the `code-review` **Stand
 
 - Reserve this document for **judgement calls**, cross-file consistency, architectural conventions, and explicit overrides that automated tools cannot verify.
 - Do **not** duplicate mechanical formatting, import-order, or syntax rules already enforced by `scripts/verify_pipeline.py` and stack linters. If a recurring mistake can be caught deterministically, add a linter rule or CI check instead of prose here.
+- Verification policy (events, pipeline gates, cache, bypass, documentation gates) lives in [`docs/VERIFICATION.md`](docs/VERIFICATION.md); this document covers judgement calls only.
+- Register new domain terms in [`GLOSSARY.md`](GLOSSARY.md) before using them in code, and keep code names aligned with the glossary.
 
 ## Cross-Stack Standards
 
