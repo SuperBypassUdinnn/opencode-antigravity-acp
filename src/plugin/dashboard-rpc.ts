@@ -19,6 +19,7 @@
  */
 
 import { spawn } from "node:child_process"
+import { existsSync } from "node:fs"
 import { z } from "zod"
 import { Rpc } from "@opencode/schema/rpc"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
@@ -289,6 +290,10 @@ export function registerDashboardRpc(
         return { ok: true, message: `profile ${input.profileID} is already signed in`, alreadySignedIn: true }
       }
 
+      if (!existsSync(profile.home)) {
+        return loginFailure(profile.home, `profile home missing or unreadable for profile ${input.profileID}`)
+      }
+
       let capture: { code: number; stdout: string; stderr: string; url?: string }
       try {
         capture = await spawnAgyLogin(profile.home, buildProfileEnvironment({
@@ -320,6 +325,10 @@ export function registerDashboardRpc(
         return { ok: true, message: `profile ${input.profileID} is already signed in`, alreadySignedIn: true }
       }
 
+      if (!existsSync(profile.home)) {
+        return loginFailure(profile.home, `profile home missing or unreadable for profile ${input.profileID}`)
+      }
+
       let capture: { code: number; stdout: string; stderr: string; url?: string }
       try {
         capture = await spawnAgyLogin(profile.home, buildProfileEnvironment({
@@ -334,7 +343,7 @@ export function registerDashboardRpc(
 
       const primaryVerified = await auth.status(input.profileID)
       if (!primaryVerified.signedIn) {
-        return loginFailure(profile.home, capture.stderr || `primary login did not complete for profile ${input.profileID}`)
+        return loginFailure(profile.home, `primary login did not complete for profile ${input.profileID}`)
       }
 
       return { ok: true, message: `signed in to profile ${input.profileID}`, alreadySignedIn: false }
@@ -347,7 +356,12 @@ export function registerDashboardRpc(
         return { ok: false, message: `profile "${input.profileID}" not found` }
       }
 
-      const auxHome = await ensureAuxHome(profile.home)
+      let auxHome: string
+      try {
+        auxHome = await ensureAuxHome(profile.home)
+      } catch {
+        return loginFailure(profile.home, `profile home missing or unreadable for profile ${input.profileID}`, undefined)
+      }
 
       const auxSignedIn = await auxLoginStatus(buildAuxEnvironment(auxHome), auxHome)
       if (auxSignedIn) {
@@ -375,7 +389,12 @@ export function registerDashboardRpc(
         return { ok: false, message: `profile "${input.profileID}" not found` }
       }
 
-      const auxHome = await ensureAuxHome(profile.home)
+      let auxHome: string
+      try {
+        auxHome = await ensureAuxHome(profile.home)
+      } catch {
+        return loginFailure(profile.home, `profile home missing or unreadable for profile ${input.profileID}`, undefined)
+      }
 
       const auxSignedIn = await auxLoginStatus(buildAuxEnvironment(auxHome), auxHome)
       if (auxSignedIn) {
@@ -391,7 +410,7 @@ export function registerDashboardRpc(
 
       const auxVerified = await auxLoginStatus(buildAuxEnvironment(auxHome), auxHome)
       if (!auxVerified) {
-        return loginFailure(auxHome, capture.stderr || `auxiliary login did not complete for profile ${input.profileID}`)
+        return loginFailure(auxHome, `auxiliary login did not complete for profile ${input.profileID}`)
       }
 
       return { ok: true, message: `signed in to auxiliary profile ${input.profileID}`, alreadySignedIn: false }

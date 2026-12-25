@@ -428,6 +428,7 @@ export async function showLogin(ctx: DashboardContext, profileID: string): Promi
     auxStarted = await rpc.profileLoginAuxiliaryStart({ profileID })
   } catch (error) {
     await alertFailure(ui, `Auxiliary sign-in failed for ${profileID}`, error)
+    await recheckLoginStatus(ctx, profileID)
     return
   }
   if (auxStarted.alreadySignedIn === true) {

@@ -301,7 +301,10 @@ writes the project file.
 `profileLoginAuxiliaryStart`, `profileLoginAuxiliaryComplete`,
 `profileLoginStatus`, `quotaGet`, `settingsList`, `settingsSave`,
 `migrate`, and `doctor`. Outputs never include tokens, raw login identity, or
-backup contents.
+backup contents. Missing or unreadable profile homes fail explicitly without
+creating directories, login completion failures return fixed stage-specific
+messages rather than raw stderr, and auxiliary login failures in the TUI offer
+the status recheck follow-up consistently.
 
 The `/antigravity` TUI command resolves the active session id from the host
 router when it runs: on a session route the panels act on that session's

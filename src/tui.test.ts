@@ -943,4 +943,68 @@ describe("showLogin", () => {
     const signedIn = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("Signed in") ?? false)
     expect(signedIn).toBe(true)
   })
+
+  it("a rejected auxiliary start alerts and offers the status recheck", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        profileLoginPrimaryStart: vi.fn().mockResolvedValueOnce({ ok: true, alreadySignedIn: true }),
+        profileLoginAuxiliaryStart: vi.fn().mockRejectedValueOnce(new Error("aux start failed")),
+        profileLoginStatus: vi.fn().mockResolvedValueOnce({ signedIn: false, message: "not signed in" }),
+      },
+    })
+    ui.dialog.confirm.mockResolvedValueOnce(true)
+
+    await expect(showLogin(ctx, "work")).resolves.toBeUndefined()
+
+    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Auxiliary sign-in failed for work")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("aux start failed")
+    expect(ui.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(rpc.profileLoginStatus).toHaveBeenCalledWith({ profileID: "work" })
+  })
+
+  it("an auxiliary start without a URL alerts with manual fallback and offers the status recheck", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        profileLoginPrimaryStart: vi.fn().mockResolvedValueOnce({ ok: true, alreadySignedIn: true }),
+        profileLoginAuxiliaryStart: vi.fn().mockResolvedValueOnce({
+          ok: false,
+          message: "profile home missing or unreadable for profile work",
+          manualCommand: 'HOME="/tmp/work-home" agy login --no-browser',
+        }),
+        profileLoginStatus: vi.fn(),
+      },
+    })
+    ui.dialog.confirm.mockResolvedValueOnce(false)
+
+    await showLogin(ctx, "work")
+
+    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Auxiliary sign-in failed for work")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("profile home missing or unreadable for profile work")
+    expect((alert as { message: string }).message).toContain('HOME="/tmp/work-home" agy login --no-browser')
+    expect(ui.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(rpc.profileLoginStatus).not.toHaveBeenCalled()
+  })
+
+  it("a rejected auxiliary code exchange alerts and offers the status recheck", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        profileLoginPrimaryStart: vi.fn().mockResolvedValueOnce({ ok: true, alreadySignedIn: true }),
+        profileLoginAuxiliaryStart: vi.fn().mockResolvedValueOnce({ ok: true, message: "aux sign-in required", url: "https://accounts.google.com/aux?code=xyz" }),
+        profileLoginAuxiliaryComplete: vi.fn().mockRejectedValueOnce(new Error("aux rpc closed")),
+        profileLoginStatus: vi.fn(),
+      },
+    })
+    ui.dialog.prompt.mockResolvedValueOnce("aux-code-456")
+    ui.dialog.confirm.mockResolvedValueOnce(false)
+
+    await expect(showLogin(ctx, "work")).resolves.toBeUndefined()
+
+    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Auxiliary sign-in failed for work")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("aux rpc closed")
+    expect(ui.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(rpc.profileLoginStatus).not.toHaveBeenCalled()
+  })
 })

@@ -20,25 +20,42 @@ import type { SaveResult, MigrateResult, SettingView } from "./settings-service"
 import type { ConfigDiagnostic } from "./config/loader"
 import { DEFAULT_CONFIG } from "./config/registry"
 import { runCommand, type CommandResult } from "./profiles/command-runner"
+import { ensureAuxHome } from "./profiles/home"
 
 vi.mock("node:child_process", () => ({
   spawn: vi.fn(),
 }))
-vi.mock("node:fs", () => ({
-  existsSync: vi.fn(() => false),
-  mkdirSync: vi.fn(),
-}))
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>()
+  return {
+    ...actual,
+    existsSync: vi.fn(() => true),
+    mkdirSync: vi.fn(),
+  }
+})
 vi.mock("./profiles/command-runner", () => ({
   runCommand: vi.fn(),
 }))
+vi.mock("./profiles/home", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./profiles/home")>()
+  return {
+    ...actual,
+    ensureAuxHome: vi.fn((...args: Parameters<typeof actual.ensureAuxHome>) => actual.ensureAuxHome(...args)),
+  }
+})
 
 const mockedSpawn = vi.mocked(spawn) as unknown as Mock<(command: string, args?: string[], options?: SpawnOptions) => unknown>
 const mockedRunCommand = vi.mocked(runCommand) as unknown as Mock<(input: { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<CommandResult>>
 const mockedExistsSync = vi.mocked(existsSync)
 const mockedMkdirSync = vi.mocked(mkdirSync)
+const mockedEnsureAuxHome = vi.mocked(ensureAuxHome)
 
-afterEach(() => {
+afterEach(async () => {
   vi.clearAllMocks()
+  mockedExistsSync.mockReset().mockReturnValue(true)
+  mockedMkdirSync.mockReset()
+  const actualHome = await vi.importActual<typeof import("./profiles/home")>("./profiles/home")
+  mockedEnsureAuxHome.mockReset().mockImplementation(actualHome.ensureAuxHome)
 })
 
 interface LoginChild {
@@ -415,24 +432,27 @@ describe("registerDashboardRpc routing", () => {
     const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginPrimaryStart", { profileID: "work" })
     expect(result.ok).toBe(false)
     expect(result.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
-    expect(mockedMkdirSync).not.toHaveBeenCalledWith(workHome)
+    expect(mockedMkdirSync).not.toHaveBeenCalled()
   })
 
-  it("profileLoginPrimaryComplete failure leaves the profile home intact", async () => {
+  it("profileLoginPrimaryComplete failure leaves the profile home intact and omits raw stderr", async () => {
     const workHome = "/tmp/ag-rpc-primary-complete-fail-home"
     const services = makeServices()
     services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
     services.auth.status
       .mockResolvedValueOnce({ signedIn: false, message: "not signed in" }) // pre-check
       .mockResolvedValueOnce({ signedIn: false, message: "not signed in" })  // verify fails
-    const child = makeChild("", "code rejected", 1)
+    const child = makeChild("", "code rejected secret-token", 1)
     mockedSpawn.mockReturnValue(child)
     const ctx = registerRpc(services)
     const handlers = await handlersOf(ctx)
     const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginPrimaryComplete", { profileID: "work", code: "bad" })
     expect(result.ok).toBe(false)
+    expect(result.message).toBe("primary login did not complete for profile work")
+    expect(result.message).not.toContain("secret-token")
+    expect(result.message).not.toContain("code rejected")
     expect(result.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
-    expect(mockedMkdirSync).not.toHaveBeenCalledWith(workHome)
+    expect(mockedMkdirSync).not.toHaveBeenCalled()
   })
 
   it("profileLoginAuxiliaryStart failure leaves both homes intact", async () => {
@@ -452,7 +472,7 @@ describe("registerDashboardRpc routing", () => {
     expect(mockedMkdirSync).not.toHaveBeenCalledWith(workHome)
   })
 
-  it("profileLoginAuxiliaryComplete failure leaves both homes intact", async () => {
+  it("profileLoginAuxiliaryComplete failure leaves both homes intact and omits raw stderr", async () => {
     const workHome = "/tmp/ag-rpc-aux-complete-fail-home"
     const auxHome = `${workHome}/aux-home`
     const services = makeServices()
@@ -461,12 +481,15 @@ describe("registerDashboardRpc routing", () => {
     mockedRunCommand
       .mockResolvedValueOnce({ code: 1, stdout: "", stderr: "" }) // aux status: not signed in
       .mockResolvedValueOnce({ code: 1, stdout: "", stderr: "" }) // aux verify: not signed in
-    const child = makeChild("", "code rejected", 1)
+    const child = makeChild("", "code rejected secret-aux-token", 1)
     mockedSpawn.mockReturnValue(child)
     const ctx = registerRpc(services)
     const handlers = await handlersOf(ctx)
     const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginAuxiliaryComplete", { profileID: "work", code: "bad-aux" })
     expect(result.ok).toBe(false)
+    expect(result.message).toBe("auxiliary login did not complete for profile work")
+    expect(result.message).not.toContain("secret-aux-token")
+    expect(result.message).not.toContain("code rejected")
     expect(result.manualCommand).toBe(`HOME="${auxHome}" agy login --no-browser`)
     expect(mockedMkdirSync).toHaveBeenCalledWith(auxHome, { mode: 0o700 })
     expect(mockedMkdirSync).not.toHaveBeenCalledWith(workHome)
@@ -478,16 +501,46 @@ describe("registerDashboardRpc routing", () => {
     services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
     mockedExistsSync.mockReturnValueOnce(false) // profile home does not exist
     services.auth.status.mockResolvedValueOnce({ signedIn: false, message: "not signed in" })
-    const child = makeChild("", "", 1)
-    mockedSpawn.mockReturnValue(child)
     const ctx = registerRpc(services)
     const handlers = await handlersOf(ctx)
-    const result = await call<{ ok: boolean }>(handlers, "profileLoginPrimaryStart", { profileID: "work" })
-    expect(mockedSpawn).toHaveBeenCalledTimes(1)
-    const [, , opts] = mockedSpawn.mock.calls[0]!
-    expect(opts!.cwd).toBe(workHome)
-    expect(mockedMkdirSync).not.toHaveBeenCalledWith(workHome)
+    const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginPrimaryStart", { profileID: "work" })
     expect(result.ok).toBe(false)
+    expect(result.message).toBe("profile home missing or unreadable for profile work")
+    expect(result.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
+    expect(mockedSpawn).not.toHaveBeenCalled()
+    expect(mockedMkdirSync).not.toHaveBeenCalled()
+  })
+
+  it("profileLoginAuxiliaryStart reports a missing profile home without creating it", async () => {
+    const workHome = "/tmp/ag-rpc-aux-missing-home"
+    const services = makeServices()
+    services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
+    mockedEnsureAuxHome.mockRejectedValueOnce(Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" }))
+    const ctx = registerRpc(services)
+    const handlers = await handlersOf(ctx)
+    const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginAuxiliaryStart", { profileID: "work" })
+    expect(result.ok).toBe(false)
+    expect(result.message).toBe("profile home missing or unreadable for profile work")
+    expect(result.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
+    expect(mockedMkdirSync).not.toHaveBeenCalled()
+    expect(mockedRunCommand).not.toHaveBeenCalled()
+    expect(mockedSpawn).not.toHaveBeenCalled()
+  })
+
+  it("profileLoginAuxiliaryComplete reports a missing profile home without creating it", async () => {
+    const workHome = "/tmp/ag-rpc-aux-complete-missing-home"
+    const services = makeServices()
+    services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
+    mockedEnsureAuxHome.mockRejectedValueOnce(Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" }))
+    const ctx = registerRpc(services)
+    const handlers = await handlersOf(ctx)
+    const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginAuxiliaryComplete", { profileID: "work", code: "aux-code" })
+    expect(result.ok).toBe(false)
+    expect(result.message).toBe("profile home missing or unreadable for profile work")
+    expect(result.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
+    expect(mockedMkdirSync).not.toHaveBeenCalled()
+    expect(mockedRunCommand).not.toHaveBeenCalled()
+    expect(mockedSpawn).not.toHaveBeenCalled()
   })
 
   it("profileLoginStatus routes to auth.status", async () => {
