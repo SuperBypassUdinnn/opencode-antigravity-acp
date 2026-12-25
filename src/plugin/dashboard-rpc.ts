@@ -7,16 +7,25 @@
  * (replay-required / profile-not-found) pass through unchanged; there is no
  * silent fallback.
  *
- * `profileLogin` runs the adopted L1 interactive flow (spec 7.1.1): `agy
- * login --no-browser` under the profile environment with bounded output
- * capture, sign-in URL extraction, pasted-code completion, and `agy
- * login --status` verification before the profile is committed; an
- * uncommitted plugin-owned profile directory is removed on failure or cancel;
- * the exact manual command is the degraded fallback.
+ * `profileLoginPrimaryStart` / `profileLoginPrimaryComplete` run the primary
+ * sign-in stage under the profile's own HOME: `agy login --no-browser` with
+ * bounded output capture, sign-in URL extraction, pasted-code completion, and
+ * `auth.status` verification. `profileLoginAuxiliaryStart` /
+ * `profileLoginAuxiliaryComplete` run the auxiliary stage under the profile's
+ * `aux-home` (created via `ensureAuxHome`) with `AGY_CLI_DISABLE_AUTO_UPDATE`,
+ * sign-in URL extraction, pasted-code completion, and `auxLoginStatus`
+ * verification. `loginFailure` builds `{ ok: false, message, manualCommand,
+ * url? }` without inspecting ownership or removing any home.
+ *
+ * Start keeps the spawned `agy login --no-browser` child alive after
+ * capturing the sign-in URL, and complete pastes the authorization code into
+ * that same child's stdin. A fresh process can never exchange a code printed
+ * by a different process, so one child per stage/profile ("<stage>:<profileID>")
+ * is held in `pendingLogins` until completion or failure.
  */
 
-import { join } from "node:path"
-import { spawn } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
+import { existsSync } from "node:fs"
 import { z } from "zod"
 import { Rpc } from "@opencode/schema/rpc"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
@@ -29,8 +38,8 @@ import type { QuotaService } from "./profiles/quota"
 import type { AgyAuthService } from "./profiles/auth"
 import type { SettingsService, SaveResult, MigrateResult } from "./settings-service"
 import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./profiles/dotfiles"
+import { ensureAuxHome } from "./profiles/home"
 import { runCommand, type CommandResult } from "./profiles/command-runner"
-import { inspectProfileOwnership, removeProfileHome } from "./profiles/home"
 
 const LOGIN_OUTPUT_CAP = 64 * 1024
 const LOGIN_START_TIMEOUT_MS = 30_000
@@ -39,6 +48,26 @@ const LOGIN_STATUS_TIMEOUT_MS = 60_000
 
 // Matches a sign-in URL emitted by `agy login --no-browser` on stdout or stderr.
 const SIGN_IN_URL = /https?:\/\/[^\s]+/
+
+// One live `agy login --no-browser` child per login stage/profile, keyed by
+// "<stage>:<profileID>" (for example "primary:work" and "auxiliary:work").
+// Start keeps the child alive after capturing the URL; complete writes the
+// code into that same child's stdin. `exit` resolves when the child exits.
+interface PendingLogin {
+  child: ChildProcess
+  exit: Promise<number>
+}
+const pendingLogins = new Map<string, PendingLogin>()
+
+function loginKey(stage: "primary" | "auxiliary", profileID: string): string {
+  return `${stage}:${profileID}`
+}
+
+function removePendingLogin(key: string, pending: PendingLogin): void {
+  if (pendingLogins.get(key) !== pending) return
+  pendingLogins.delete(key)
+  pending.child.kill()
+}
 
 const Profile = z.object({
   id: z.string(),
@@ -59,7 +88,9 @@ export const AntigravityDashboardRpc = Rpc.define({
   events: {},
   methods: {
     status: {
-      input: z.object({ sessionID: z.string().optional() }),
+      // An empty session id is meaningless: the schema rejects it (contract
+      // C-17) so callers cannot silently resolve the default profile with "".
+      input: z.object({ sessionID: z.string().min(1).optional() }),
       output: z.object({
         activeProfile: Profile.optional(),
         defaultProfile: Profile,
@@ -76,7 +107,9 @@ export const AntigravityDashboardRpc = Rpc.define({
       output: z.object({ profile: Profile }),
     },
     profileSelect: {
-      input: z.object({ sessionID: z.string(), profileID: z.string() }),
+      // A session binding requires a real session id; an empty string would
+      // bind the empty key (contract C-17).
+      input: z.object({ sessionID: z.string().min(1), profileID: z.string() }),
       output: z.union([
         z.object({ ok: z.literal(true), previous: z.string().optional() }),
         z.object({ ok: z.literal(false), code: z.enum(["replay-required", "profile-not-found"]), message: z.string() }),
@@ -98,18 +131,42 @@ export const AntigravityDashboardRpc = Rpc.define({
       input: z.object({ profileID: z.string() }),
       output: z.object({ ok: z.boolean() }),
     },
-    profileLogin: {
-      input: z.object({ profileID: z.string(), code: z.string().optional() }),
+    profileLoginPrimaryStart: {
+      input: z.object({ profileID: z.string() }),
       output: z.object({
         ok: z.boolean(),
         message: z.string(),
-        signedIn: z.boolean().optional(),
-        // The login stage that was in flight / last completed: "primary" for
-        // the profile's own sign-in, "auxiliary" when the auxiliary sign-in
-        // under the aux home was also performed.
-        stage: z.enum(["primary", "auxiliary"]).optional(),
+        alreadySignedIn: z.boolean().optional(),
         manualCommand: z.string().optional(),
         url: z.string().optional(),
+      }),
+    },
+    profileLoginPrimaryComplete: {
+      input: z.object({ profileID: z.string(), code: z.string().min(1) }),
+      output: z.object({
+        ok: z.boolean(),
+        message: z.string(),
+        alreadySignedIn: z.boolean().optional(),
+        manualCommand: z.string().optional(),
+      }),
+    },
+    profileLoginAuxiliaryStart: {
+      input: z.object({ profileID: z.string() }),
+      output: z.object({
+        ok: z.boolean(),
+        message: z.string(),
+        alreadySignedIn: z.boolean().optional(),
+        manualCommand: z.string().optional(),
+        url: z.string().optional(),
+      }),
+    },
+    profileLoginAuxiliaryComplete: {
+      input: z.object({ profileID: z.string(), code: z.string().min(1) }),
+      output: z.object({
+        ok: z.boolean(),
+        message: z.string(),
+        alreadySignedIn: z.boolean().optional(),
+        manualCommand: z.string().optional(),
       }),
     },
     profileLoginStatus: {
@@ -247,7 +304,7 @@ export function registerDashboardRpc(
       return { ok: true }
     },
 
-    profileLogin: async (input) => {
+    profileLoginPrimaryStart: async (input) => {
       const list = await profiles.list()
       const profile = list.find((p) => p.id === input.profileID)
       if (profile === undefined) {
@@ -256,56 +313,194 @@ export function registerDashboardRpc(
 
       const already = await auth.status(input.profileID)
       if (already.signedIn) {
-        return { ok: true, message: `profile ${input.profileID} is already signed in`, signedIn: true }
+        return { ok: true, message: `profile ${input.profileID} is already signed in`, alreadySignedIn: true }
       }
 
-      // Stage 1: primary sign-in under the profile's own HOME.
-      let capture: { code: number; stdout: string; stderr: string; url?: string }
+      if (!existsSync(profile.home)) {
+        return loginFailure(profile.home, `profile home missing or unreadable for profile ${input.profileID}`)
+      }
+
+      const key = loginKey("primary", input.profileID)
+      const existing = pendingLogins.get(key)
+      if (existing !== undefined) {
+        removePendingLogin(key, existing)
+      }
+
+      let capture: { child: ChildProcess; exit: Promise<number>; url?: string }
       try {
-        capture = await spawnAgyLogin(profile.home, buildProfileEnvironment({
+        capture = await startAgyLogin(profile.home, buildProfileEnvironment({
           baseEnv: process.env,
           profileHome: profile.home,
           blockedVariables: S1_BLOCKED_ENV_VARIABLES,
           isDefaultHome: profile.builtin,
-        }), input.code)
+        }))
       } catch (error) {
-        return loginFailure(profile, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
+        return loginFailure(profile.home, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+
+      if (capture.url === undefined || capture.url === "") {
+        capture.child.kill()
+        return loginFailure(profile.home, `primary login did not produce a sign-in URL for profile ${input.profileID}`)
+      }
+
+      pendingLogins.set(key, { child: capture.child, exit: capture.exit })
+      return { ok: true, message: `sign-in URL ready for profile ${input.profileID}`, url: capture.url }
+    },
+
+    profileLoginPrimaryComplete: async (input) => {
+      const list = await profiles.list()
+      const profile = list.find((p) => p.id === input.profileID)
+      if (profile === undefined) {
+        return { ok: false, message: `profile "${input.profileID}" not found` }
+      }
+
+      if (!existsSync(profile.home)) {
+        return loginFailure(profile.home, `profile home missing or unreadable for profile ${input.profileID}`)
+      }
+
+      const key = loginKey("primary", input.profileID)
+      const pending = pendingLogins.get(key)
+      if (pending === undefined) {
+        return loginFailure(profile.home, "login session expired; start again")
+      }
+
+      const child = pending.child
+      const stdin = child.stdin
+      if (stdin === null || !stdin.writable) {
+        removePendingLogin(key, pending)
+        return loginFailure(profile.home, "login session expired; start again")
+      }
+
+      stdin.write(`${input.code}\n`)
+      stdin.end()
+
+      let exitCode: number
+      let completionTimeout: NodeJS.Timeout | undefined = undefined
+      exitCode = await Promise.race([
+        pending.exit,
+        new Promise<number>((resolve) => {
+          completionTimeout = setTimeout(() => {
+            child.kill()
+            resolve(-1)
+          }, LOGIN_COMPLETION_TIMEOUT_MS)
+        }),
+      ])
+      if (completionTimeout !== undefined) {
+        clearTimeout(completionTimeout)
+      }
+
+      removePendingLogin(key, pending)
+
+      if (exitCode === -1) {
+        return loginFailure(profile.home, "login session expired; start again")
       }
 
       const primaryVerified = await auth.status(input.profileID)
       if (!primaryVerified.signedIn) {
-        return await loginFailure(profile, capture.stderr || `primary login did not complete for profile ${input.profileID}`, capture.url)
+        return loginFailure(profile.home, `primary login did not complete for profile ${input.profileID}`)
       }
 
-      // Stage 2: auxiliary sign-in under the aux home so agy writes its token
-      // into the auxiliary gemini dir (<profile.home>/aux-home/.gemini),
-      // which the auxiliary agy connection reads with --gemini-dir. Skip when
-      // the aux dir is already signed in.
-      let stage: "primary" | "auxiliary" | undefined = "primary"
-      const auxHomeDir = join(profile.home, "aux-home")
-      const auxEnv = buildProfileEnvironment({
-        baseEnv: process.env,
-        profileHome: auxHomeDir,
-        blockedVariables: S1_BLOCKED_ENV_VARIABLES,
-        isDefaultHome: false,
-      })
-      auxEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
-      const auxSignedIn = await auxLoginStatus(auxEnv, auxHomeDir)
-      if (!auxSignedIn) {
-        let auxCapture: { code: number; stdout: string; stderr: string; url?: string }
-        try {
-          auxCapture = await spawnAgyLogin(auxHomeDir, auxEnv, input.code)
-        } catch (error) {
-          return loginFailure(profile, `auxiliary login process failed: ${error instanceof Error ? error.message : String(error)}`)
-        }
-        const auxVerified = await auxLoginStatus(auxEnv, auxHomeDir)
-        if (!auxVerified) {
-          return await loginFailure(profile, auxCapture.stderr || `auxiliary login did not complete for profile ${input.profileID}`, auxCapture.url)
-        }
-        stage = "auxiliary"
+      return { ok: true, message: `signed in to profile ${input.profileID}`, alreadySignedIn: false }
+    },
+
+    profileLoginAuxiliaryStart: async (input) => {
+      const list = await profiles.list()
+      const profile = list.find((p) => p.id === input.profileID)
+      if (profile === undefined) {
+        return { ok: false, message: `profile "${input.profileID}" not found` }
       }
 
-      return { ok: true, message: `signed in to profile ${input.profileID}`, signedIn: true, url: capture.url, stage }
+      let auxHome: string
+      try {
+        auxHome = await ensureAuxHome(profile.home)
+      } catch {
+        return loginFailure(profile.home, `profile home missing or unreadable for profile ${input.profileID}`, undefined)
+      }
+
+      const auxSignedIn = await auxLoginStatus(buildAuxEnvironment(auxHome), auxHome)
+      if (auxSignedIn) {
+        return { ok: true, message: `auxiliary profile ${input.profileID} is already signed in`, alreadySignedIn: true }
+      }
+
+      const key = loginKey("auxiliary", input.profileID)
+      const existing = pendingLogins.get(key)
+      if (existing !== undefined) {
+        removePendingLogin(key, existing)
+      }
+
+      let capture: { child: ChildProcess; exit: Promise<number>; url?: string }
+      try {
+        capture = await startAgyLogin(auxHome, buildAuxEnvironment(auxHome))
+      } catch (error) {
+        return loginFailure(auxHome, `login process failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+
+      if (capture.url === undefined || capture.url === "") {
+        capture.child.kill()
+        return loginFailure(auxHome, `auxiliary login did not produce a sign-in URL for profile ${input.profileID}`)
+      }
+
+      pendingLogins.set(key, { child: capture.child, exit: capture.exit })
+      return { ok: true, message: `auxiliary sign-in URL ready for profile ${input.profileID}`, url: capture.url }
+    },
+
+    profileLoginAuxiliaryComplete: async (input) => {
+      const list = await profiles.list()
+      const profile = list.find((p) => p.id === input.profileID)
+      if (profile === undefined) {
+        return { ok: false, message: `profile "${input.profileID}" not found` }
+      }
+
+      let auxHome: string
+      try {
+        auxHome = await ensureAuxHome(profile.home)
+      } catch {
+        return loginFailure(profile.home, `profile home missing or unreadable for profile ${input.profileID}`, undefined)
+      }
+
+      const key = loginKey("auxiliary", input.profileID)
+      const pending = pendingLogins.get(key)
+      if (pending === undefined) {
+        return loginFailure(auxHome, "login session expired; start again")
+      }
+
+      const child = pending.child
+      const stdin = child.stdin
+      if (stdin === null || !stdin.writable) {
+        removePendingLogin(key, pending)
+        return loginFailure(auxHome, "login session expired; start again")
+      }
+
+      stdin.write(`${input.code}\n`)
+      stdin.end()
+
+      let exitCode: number
+      let completionTimeout: NodeJS.Timeout | undefined = undefined
+      exitCode = await Promise.race([
+        pending.exit,
+        new Promise<number>((resolve) => {
+          completionTimeout = setTimeout(() => {
+            child.kill()
+            resolve(-1)
+          }, LOGIN_COMPLETION_TIMEOUT_MS)
+        }),
+      ])
+      if (completionTimeout !== undefined) {
+        clearTimeout(completionTimeout)
+      }
+
+      removePendingLogin(key, pending)
+
+      if (exitCode === -1) {
+        return loginFailure(auxHome, "login session expired; start again")
+      }
+
+      const auxVerified = await auxLoginStatus(buildAuxEnvironment(auxHome), auxHome)
+      if (!auxVerified) {
+        return loginFailure(auxHome, `auxiliary login did not complete for profile ${input.profileID}`)
+      }
+
+      return { ok: true, message: `signed in to auxiliary profile ${input.profileID}`, alreadySignedIn: false }
     },
 
     profileLoginStatus: async (input) => {
@@ -373,7 +568,10 @@ export function registerDashboardRpc(
     profileSetDefault: wrap("profileSetDefault"),
     profileDelete: wrap("profileDelete"),
     profileRetryAfterReview: wrap("profileRetryAfterReview"),
-    profileLogin: wrap("profileLogin"),
+    profileLoginPrimaryStart: wrap("profileLoginPrimaryStart"),
+    profileLoginPrimaryComplete: wrap("profileLoginPrimaryComplete"),
+    profileLoginAuxiliaryStart: wrap("profileLoginAuxiliaryStart"),
+    profileLoginAuxiliaryComplete: wrap("profileLoginAuxiliaryComplete"),
     profileLoginStatus: wrap("profileLoginStatus"),
     quotaGet: wrap("quotaGet"),
     settingsList: wrap("settingsList"),
@@ -393,16 +591,25 @@ function pickProfile(profile: ProfileInfo) {
   }
 }
 
-async function loginFailure(
-  profile: { home: string; id: string },
+function loginFailure(
+  home: string,
   message: string,
   url?: string,
-): Promise<{ ok: false; message: string; manualCommand: string; url?: string }> {
-  const ownership = await inspectProfileOwnership(profile.home, profile.id)
-  if (ownership === "plugin") {
-    void removeProfileHome(profile.home, profile.id)
-  }
-  return { ok: false, message, manualCommand: `HOME="${profile.home}" agy login --no-browser`, ...(url === undefined ? {} : { url }) }
+): { ok: false; message: string; manualCommand: string; url?: string } {
+  return { ok: false, message, manualCommand: `HOME="${home}" agy login --no-browser`, ...(url === undefined ? {} : { url }) }
+}
+
+/** Build the aux-home environment: `buildProfileEnvironment` with
+ * `isDefaultHome: false`, plus `AGY_CLI_DISABLE_AUTO_UPDATE`. */
+function buildAuxEnvironment(auxHome: string): NodeJS.ProcessEnv {
+  const env = buildProfileEnvironment({
+    baseEnv: process.env,
+    profileHome: auxHome,
+    blockedVariables: S1_BLOCKED_ENV_VARIABLES,
+    isDefaultHome: false,
+  })
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+  return env
 }
 
 /** Checks whether the auxiliary gemini dir is already signed in by running
@@ -456,16 +663,16 @@ function shapeMigrateResult(result: MigrateResult) {
 }
 
 /**
- * Spawn `agy login --no-browser` under the profile environment, capture bounded
- * output, extract the sign-in URL, paste the authorization code into stdin when
- * provided, and await exit with bounded start and completion timeouts. Streams
- * are captured but never logged, so no token or raw identity is exposed.
+ * Spawn `agy login --no-browser` without an authorization code, capture the
+ * sign-in URL from bounded output within the start timeout, and keep the
+ * child alive so the matching complete RPC can paste the code into its stdin.
+ * Streams are captured but never logged, so no token or raw identity is
+ * exposed.
  */
-async function spawnAgyLogin(
+async function startAgyLogin(
   profileHome: string,
   env: NodeJS.ProcessEnv,
-  code?: string,
-): Promise<{ code: number; stdout: string; stderr: string; url?: string }> {
+): Promise<{ child: ChildProcess; exit: Promise<number>; url?: string }> {
   const child = spawn("agy", ["login", "--no-browser"], { cwd: profileHome, env, stdio: ["pipe", "pipe", "pipe"] })
   if (child.stdout === null || child.stderr === null || child.stdin === null) {
     throw new Error("failed to open agy login streams")
@@ -486,33 +693,42 @@ async function spawnAgyLogin(
     }
   })
 
-  // Paste the authorization code (plus newline) into stdin so agy can complete.
-  // EOF is always delivered so a no-code login exits on agy's own exit rather
-  // than hanging until the completion timeout.
-  if (code !== undefined && child.stdin.writable) {
-    child.stdin.write(`${code}\n`)
-  }
-  child.stdin.end()
-
-  const startTimeout = setTimeout(() => {
-    child.kill()
-  }, LOGIN_START_TIMEOUT_MS)
-
-  const completionTimeout = setTimeout(() => {
-    child.kill()
-  }, LOGIN_COMPLETION_TIMEOUT_MS)
-
-  const exit = await new Promise<number>((resolve) => {
+  const exit = new Promise<number>((resolve) => {
     child.on("exit", (exitCode) => resolve(exitCode ?? 0))
     child.on("error", () => resolve(1))
   })
 
-  clearTimeout(startTimeout)
-  clearTimeout(completionTimeout)
+  // Arm the start timeout immediately after spawning so a child that hangs
+  // without emitting a URL is killed and cannot stall the start RPC.
+  let settled = false
+  let startTimeout: NodeJS.Timeout | undefined = undefined
+  const url = await new Promise<string | undefined>((resolve) => {
+    const finish = (value: string | undefined) => {
+      if (settled) return
+      settled = true
+      if (startTimeout !== undefined) {
+        clearTimeout(startTimeout)
+      }
+      resolve(value)
+    }
+    startTimeout = setTimeout(() => {
+      child.kill()
+      finish(undefined)
+    }, LOGIN_START_TIMEOUT_MS)
+    const extract = () => {
+      if (settled) return
+      const all = Buffer.concat([...stdoutChunks, ...stderrChunks]).toString("utf8")
+      const found = all.match(SIGN_IN_URL)?.[0]
+      if (found !== undefined) {
+        finish(found)
+      }
+    }
+    child.stdout.on("data", extract)
+    child.stderr.on("data", extract)
+    child.on("exit", () => finish(undefined))
+    child.on("error", () => finish(undefined))
+    extract()
+  })
 
-  const stdout = Buffer.concat(stdoutChunks).toString("utf8")
-  const stderr = Buffer.concat(stderrChunks).toString("utf8")
-  const url = (stdout + stderr).match(SIGN_IN_URL)?.[0]
-
-  return { code: exit, stdout, stderr, url }
+  return { child, exit, url }
 }

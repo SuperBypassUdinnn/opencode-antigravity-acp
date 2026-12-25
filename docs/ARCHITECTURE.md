@@ -87,7 +87,7 @@ src/
     │   ├── command-runner.ts        # runCommand
     │   ├── dotfiles.ts              # dotfile allowlist, buildProfileEnvironment
     │   ├── health.ts                # ProfileHealthService, notice benching
-    │   ├── home.ts                  # prepareNamedProfileHome, inspectProfileOwnership
+    │   ├── home.ts                  # ensureAuxHome, prepareNamedProfileHome, inspectProfileOwnership
     │   ├── quota.ts                 # QuotaService, parseAgyUsageJson
     │   ├── router.ts                # ProfileRequestRouter
     │   ├── runtime-manager.ts       # ProfileRuntimeManager, per-profile stacks
@@ -297,9 +297,31 @@ writes the project file.
 
 `AntigravityDashboardRpc` exposes `status`, `profiles`, `profileCreate`,
 `profileSelect`, `profileSetDefault`, `profileDelete`, `profileRetryAfterReview`,
-`profileLogin`, `profileLoginStatus`, `quotaGet`, `settingsList`, `settingsSave`,
+`profileLoginPrimaryStart`, `profileLoginPrimaryComplete`,
+`profileLoginAuxiliaryStart`, `profileLoginAuxiliaryComplete`,
+`profileLoginStatus`, `quotaGet`, `settingsList`, `settingsSave`,
 `migrate`, and `doctor`. Outputs never include tokens, raw login identity, or
-backup contents.
+backup contents. Missing or unreadable profile homes fail explicitly without
+creating directories, login completion failures return fixed stage-specific
+messages rather than raw stderr, and auxiliary login failures in the TUI offer
+the status recheck follow-up consistently. A start RPC keeps its spawned
+`agy login --no-browser` child alive (one per `<stage>:<profileID>`) and the
+matching complete pastes the authorization code into that same child; a
+complete with no live pending child fails with an explicit "login session
+expired; start again" message instead of spawning a new process. Pending-entry
+cleanup checks entry identity so a superseded complete cannot kill a newer
+start's replacement child. The start timeout is armed immediately after
+spawning, and URL capture settles immediately on child `error`, `exit`, or
+timeout (stopping extraction once settled), so a child that hangs or fails to
+spawn returns a login failure rather than stalling the start RPC.
+
+The `/antigravity` TUI command resolves the active session id from the host
+router when it runs: on a session route the panels act on that session's
+profile, elsewhere on the default profile. The `status` and `profileSelect`
+inputs reject an empty session id, and the profiles panel refuses session
+selection when no session is bound. Login RPC rejections surface
+operation-named alerts with an optional status recheck instead of escaping
+to the host.
 
 End-to-end coverage note: the packaged OpenCode harness
 (`script/test-opencode-package.mjs`) drives the real plugin entrypoint through

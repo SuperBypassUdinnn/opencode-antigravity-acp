@@ -10,6 +10,10 @@ import { showDashboard, type DashboardContext } from "./tui/panels"
  * injected dashboard context from the host (`ctx.client.rpc`, `ctx.ui`,
  * `ctx.location`) and hands it to the panel actions in src/tui/panels.ts,
  * which call dashboard RPC methods only.
+ *
+ * The active session id is resolved from `ctx.ui.router.current()` when the
+ * command runs (TUI dashboard contract C-17): on a session route the panels
+ * operate on that session's profile, elsewhere on the default profile.
  */
 
 export const AntigravityTuiPlugin = {
@@ -17,6 +21,11 @@ export const AntigravityTuiPlugin = {
   setup(ctx) {
     const rpc: RpcClient<typeof AntigravityDashboardRpc> = ctx.client.rpc(AntigravityDashboardRpc)
     const location = ctx.location === undefined ? { directory: "" } : { directory: ctx.location.directory }
+
+    const currentSessionID = () => {
+      const route = ctx.ui.router.current()
+      return route.type === "session" ? route.sessionID : undefined
+    }
 
     ctx.keymap.layer(() => ({
       mode: "global",
@@ -27,7 +36,7 @@ export const AntigravityTuiPlugin = {
         palette: true,
         slash: { name: "antigravity", aliases: ["ag"] },
         run: async () => {
-          const context: DashboardContext = { rpc, ui: ctx.ui, location, currentSessionID: undefined }
+          const context: DashboardContext = { rpc, ui: ctx.ui, location, currentSessionID: currentSessionID() }
           await showDashboard(context)
         },
       }],
