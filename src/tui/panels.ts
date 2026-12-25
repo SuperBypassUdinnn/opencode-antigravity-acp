@@ -153,18 +153,14 @@ async function confirmAction(ui: DashboardContext["ui"], title: string, message:
   return confirmed === true
 }
 
-/** Live dashboard status fed to the Status option description. Pure over the
- * `rpc.status` output shape so it is easy to test. */
-export type DashboardStatus = {
-  activeProfile?: { id: string; home: string; ownership: string; currentDefault?: boolean } | undefined
-  defaultProfile: { id: string; home: string; ownership: string; currentDefault?: boolean }
-  login: { signedIn: boolean; message: string }
-  bench?: { kind: string; message: string; appealUrl?: string } | undefined
-  /** When false the status fetch failed and the rendered description must show
-   * an explicit "state unavailable" marker instead of a plausible-looking
-   * session/login value. */
-  available?: boolean
-}
+type DashboardStatusPayload = Awaited<ReturnType<DashboardContext["rpc"]["status"]>>
+
+/** Live dashboard status fed to the Status option description. Derived from
+ * the `rpc.status` output shape as a discriminated union so a failed fetch
+ * carries no fabricated profile or login values. */
+export type DashboardStatus =
+  | { available: false }
+  | ({ available: true } & DashboardStatusPayload)
 
 /** Formats live dashboard state for the Status option description: the session
  * profile (or the default when no session profile is bound), the global
@@ -172,7 +168,7 @@ export type DashboardStatus = {
  * fetch failed (`available: false`) it returns an explicit "state unavailable"
  * marker instead of a misleading session/login value. Pure over `DashboardStatus`. */
 export function statusDescription(status: DashboardStatus): string {
-  if (status.available === false) return "state unavailable"
+  if (!status.available) return "state unavailable"
   const session = status.activeProfile ?? status.defaultProfile
   const parts: string[] = [
     `session: ${session.id} (${session.home}, ${session.ownership})`,
@@ -206,16 +202,12 @@ export function dashboardMenuOptions(status: DashboardStatus): { title: string; 
 export async function showDashboard(ctx: DashboardContext): Promise<void> {
   const { ui, rpc, currentSessionID } = ctx
   while (true) {
-    let status
+    let status: DashboardStatus
     try {
-      status = await rpc.status({ sessionID: currentSessionID })
+      status = { available: true, ...(await rpc.status({ sessionID: currentSessionID })) }
     } catch (error) {
       await alertFailure(ui, "Fetch dashboard state failed", error)
-      status = {
-        available: false,
-        defaultProfile: { id: "default", home: "", ownership: "builtin" },
-        login: { signedIn: false, message: "state unavailable" },
-      }
+      status = { available: false }
     }
     const choice = await ui.dialog.select({
       title: "Antigravity profile dashboard",
@@ -673,7 +665,7 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
   }
 }
 
-/** Doctor: diagnostics with copy-only commands and links to Settings/Migrate. */
+/** Doctor: diagnostics with copy-only commands and a direct follow-up select (Open Settings, Open Migrate, Close). */
 export async function showDoctor(ctx: DashboardContext): Promise<void> {
   const { rpc, ui } = ctx
   let report: DoctorReport

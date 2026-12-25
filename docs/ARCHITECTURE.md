@@ -315,7 +315,9 @@ per-action boundary, renders the six areas in contracted order plus a trailing
 cancelled. Esc at the main menu exits the dashboard; `Close` exits. A failed
 status fetch alerts `Fetch dashboard state failed` with the error text, keeps the
 menu open, and renders an explicit `state unavailable` marker in the `Status`
-option description. The `Status` option description is live, reporting the
+option description via the `DashboardStatus` discriminated union (`{ available:
+false }`, carrying no fabricated profile or login defaults). The `Status` option
+description is live, reporting the
 session profile (or the default profile when no session profile is bound), the
 global default, the sign-in state, and the bench when present; the other area
 descriptions stay stable.

@@ -235,7 +235,11 @@ describe("Antigravity TUI dashboard", () => {
       rpc: {
         status: vi.fn()
           .mockResolvedValueOnce({ defaultProfile: profile("default"), login: { signedIn: true, message: "ok" } })
-          .mockResolvedValueOnce({ defaultProfile: profile("default"), login: { signedIn: true, message: "ok" } }),
+          .mockResolvedValueOnce({
+            activeProfile: profile("work", { ownership: "plugin" }),
+            defaultProfile: profile("default"),
+            login: { signedIn: false, message: "not signed in" },
+          }),
         doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
       },
     })
@@ -246,6 +250,14 @@ describe("Antigravity TUI dashboard", () => {
     expect(rpc.status).toHaveBeenCalledTimes(2)
     expect(rpc.doctor).toHaveBeenCalledTimes(1)
     expect(ui.dialog.select).toHaveBeenCalledTimes(3)
+    const firstMenu = optionsOf<{ options: { value: string; description: string }[] }>(ui.dialog.select, 0)
+    const secondMenu = optionsOf<{ options: { value: string; description: string }[] }>(ui.dialog.select, 2)
+    const firstStatus = firstMenu.options.find((option) => option.value === "status")?.description
+    const secondStatus = secondMenu.options.find((option) => option.value === "status")?.description
+    expect(firstStatus).toContain("session: default")
+    expect(firstStatus).toContain("login: signed in")
+    expect(secondStatus).toContain("session: work")
+    expect(secondStatus).toContain("login: not signed in")
   })
 
   it("shows live state in the Status option description", async () => {
@@ -321,7 +333,11 @@ describe("Antigravity TUI dashboard", () => {
       rpc: {
         status: vi.fn()
           .mockResolvedValueOnce({ defaultProfile: profile("default"), login: { signedIn: true, message: "ok" } })
-          .mockResolvedValueOnce({ defaultProfile: profile("default"), login: { signedIn: true, message: "ok" } }),
+          .mockResolvedValueOnce({
+            activeProfile: profile("work", { ownership: "plugin" }),
+            defaultProfile: profile("default"),
+            login: { signedIn: false, message: "not signed in" },
+          }),
         settingsList: vi.fn().mockResolvedValueOnce({
           settings: [{ key: "acp_idle_ms", effective: 600000, defaultValue: 600000, provenance: "user", validation: "valid", channel: "spawn-env", applies: "turn", editable: true, risk: "normal", restartPending: false, description: "Idle timeout" }],
           diagnostics: [],
@@ -341,6 +357,14 @@ describe("Antigravity TUI dashboard", () => {
     expect(rpc.status).toHaveBeenCalledTimes(2)
     // The menu re-rendered after the area was cancelled: three selects total.
     expect(ui.dialog.select).toHaveBeenCalledTimes(3)
+    const firstMenu = optionsOf<{ options: { value: string; description: string }[] }>(ui.dialog.select, 0)
+    const secondMenu = optionsOf<{ options: { value: string; description: string }[] }>(ui.dialog.select, 2)
+    const firstStatus = firstMenu.options.find((option) => option.value === "status")?.description
+    const secondStatus = secondMenu.options.find((option) => option.value === "status")?.description
+    expect(firstStatus).toContain("session: default")
+    expect(firstStatus).toContain("login: signed in")
+    expect(secondStatus).toContain("session: work")
+    expect(secondStatus).toContain("login: not signed in")
     // No settings were saved and no area completed.
     expect(rpc.settingsSave).not.toHaveBeenCalled()
   })
@@ -925,7 +949,7 @@ describe("showDoctor", () => {
     expect(rpc.migrate).toHaveBeenCalledTimes(1)
   })
 
-  it("doctor Close or cancel returns without dispatching Settings or Migrate", async () => {
+  it("doctor cancel (Esc) returns without dispatching Settings or Migrate", async () => {
     const { ctx, ui, rpc } = makeContext({
       rpc: {
         doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
