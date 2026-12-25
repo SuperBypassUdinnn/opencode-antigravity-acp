@@ -849,6 +849,7 @@ describe("showQuota", () => {
 
     expect(rpc.quotaGet).toHaveBeenCalledTimes(1)
     expect(rpc.profileSelect).not.toHaveBeenCalled()
+    expect(ui.dialog.confirm).not.toHaveBeenCalled()
   })
 })
 
@@ -933,6 +934,22 @@ describe("showDoctor", () => {
       },
     })
     ui.dialog.select.mockResolvedValueOnce(undefined)
+
+    await showDoctor(ctx)
+
+    expect(rpc.settingsList).not.toHaveBeenCalled()
+    expect(rpc.migrate).not.toHaveBeenCalled()
+  })
+
+  it("doctor Close returns without dispatching Settings or Migrate", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
+        settingsList: vi.fn(),
+        migrate: vi.fn(),
+      },
+    })
+    ui.dialog.select.mockResolvedValueOnce("close")
 
     await showDoctor(ctx)
 

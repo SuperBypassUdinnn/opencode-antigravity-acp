@@ -322,8 +322,9 @@ descriptions stay stable.
 
 No dashboard dialog ends in a dead end. A quota failure offers a direct
 "Switch profile" select of the other profiles; choosing one re-runs `quotaGet`
-for that profile and cancelling returns to the menu, with no automatic profile
-selection and no `profileSelect` call from that path. A spawn-time settings save
+for that profile, and cancelling returns to the dashboard menu without the
+refresh confirm, with no automatic profile selection and no `profileSelect`
+call from that path. A spawn-time settings save
 reports the pending condition factually (the saved key stays pending until the
 profile runtime is recreated) instead of instructing a restart. The doctor
 report keeps its diagnostic alert and follows it with a direct follow-up select

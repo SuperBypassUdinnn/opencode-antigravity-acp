@@ -495,41 +495,49 @@ async function recheckLoginStatus(ctx: DashboardContext, profileID: string): Pro
 
 /** Quota: opens with force:false, refresh with force:true. On failure offers a
  * direct profile switch-and-recheck: choosing another profile re-runs quotaGet
- * for it; cancelling returns to the menu. Never calls profileSelect and never
- * selects automatically. */
+ * for it; cancelling returns to the menu without offering the refresh confirm.
+ * Never calls profileSelect and never selects automatically. */
 export async function showQuota(ctx: DashboardContext): Promise<void> {
   const { rpc, ui, currentSessionID, now } = ctx
   const status = await rpc.status({ sessionID: currentSessionID })
   let profileID = (status.activeProfile ?? status.defaultProfile).id
 
-  const render = async (force: boolean): Promise<void> => {
-    await ui.toast.show({ title: "Quota", message: force ? "Fetching fresh quota..." : "Reading cached quota..." })
-    let result
-    try {
-      result = await rpc.quotaGet({ profileID, force })
-    } catch (error) {
-      await alertFailure(ui, "Quota failed", error)
-      return
-    }
-    const state = formatQuotaCacheState(result.fetchedAt, now ? now() : Date.now())
-    const lines: string[] = [`Quota for profile ${profileID}: ${state.label}`]
-    if (!result.ok) {
-      lines.push(`Error: ${result.error}`)
-    } else {
-      lines.push(...quotaRows(result.buckets))
-    }
-    await ui.dialog.alert({ title: "Quota", message: lines.join("\n") })
-
-    if (!result.ok) {
-      const chosen = await switchProfileAfterQuotaFailure(ctx, profileID)
-      if (chosen !== undefined) {
-        profileID = chosen
-        await render(false)
+  const render = async (force: boolean): Promise<boolean> => {
+    while (true) {
+      await ui.toast.show({ title: "Quota", message: force ? "Fetching fresh quota..." : "Reading cached quota..." })
+      let result
+      try {
+        result = await rpc.quotaGet({ profileID, force })
+      } catch (error) {
+        await alertFailure(ui, "Quota failed", error)
+        return true
       }
+      const state = formatQuotaCacheState(result.fetchedAt, now ? now() : Date.now())
+      const lines: string[] = [`Quota for profile ${profileID}: ${state.label}`]
+      if (!result.ok) {
+        lines.push(`Error: ${result.error}`)
+      } else {
+        lines.push(...quotaRows(result.buckets))
+      }
+      await ui.dialog.alert({ title: "Quota", message: lines.join("\n") })
+
+      if (!result.ok) {
+        const outcome = await switchProfileAfterQuotaFailure(ctx, profileID)
+        if (outcome.kind === "switched") {
+          profileID = outcome.profileID
+          continue
+        }
+        if (outcome.kind === "cancelled") {
+          return false
+        }
+        // no-other-profiles: proceed to the refresh confirm
+      }
+      return true
     }
   }
 
-  await render(false)
+  const proceedToRefresh = await render(false)
+  if (!proceedToRefresh) return
 
   const refresh = await ui.dialog.confirm({
     title: "Refresh quota",
@@ -541,20 +549,28 @@ export async function showQuota(ctx: DashboardContext): Promise<void> {
   }
 }
 
+/** Outcome of offering a profile switch after a quota failure. */
+type QuotaSwitchOutcome =
+  | { kind: "switched"; profileID: string }
+  | { kind: "cancelled" }
+  | { kind: "no-other-profiles" }
+
 /** After a quota failure, offer a direct select of the other profiles to
- * switch-and-recheck. Returns the chosen profile id, or undefined on cancel.
- * Never calls profileSelect and never selects automatically. */
-async function switchProfileAfterQuotaFailure(ctx: DashboardContext, currentProfileID: string): Promise<string | undefined> {
+ * switch-and-recheck. Never calls profileSelect and never selects automatically. */
+async function switchProfileAfterQuotaFailure(
+  ctx: DashboardContext,
+  currentProfileID: string,
+): Promise<QuotaSwitchOutcome> {
   const { rpc, ui } = ctx
   let profiles
   try {
     profiles = (await rpc.profiles({})).profiles
   } catch (error) {
     await alertFailure(ui, "Profiles failed", error)
-    return undefined
+    return { kind: "no-other-profiles" }
   }
   const otherProfiles = profiles.filter((profile) => profile.id !== currentProfileID)
-  if (otherProfiles.length === 0) return undefined
+  if (otherProfiles.length === 0) return { kind: "no-other-profiles" }
   const choice = await ui.dialog.select({
     title: "Switch profile",
     options: otherProfiles.map((profile) => ({
@@ -563,11 +579,12 @@ async function switchProfileAfterQuotaFailure(ctx: DashboardContext, currentProf
       description: `${profile.home} [${profile.ownership}]`,
     })),
   })
-  return choice
+  if (choice === undefined) return { kind: "cancelled" }
+  return { kind: "switched", profileID: choice }
 }
 
-/** Settings editor: list, edit one key, risky-save confirmation, restart
- * pending display, cancel writes nothing. */
+/** Settings editor: list, edit one key, risky-save confirmation, spawn-time
+ * setting pending display, cancel writes nothing. */
 export async function showSettings(ctx: DashboardContext): Promise<void> {
   const { rpc, ui } = ctx
   let settings: SettingView[] = []
