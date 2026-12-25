@@ -87,7 +87,7 @@ src/
     │   ├── command-runner.ts        # runCommand
     │   ├── dotfiles.ts              # dotfile allowlist, buildProfileEnvironment
     │   ├── health.ts                # ProfileHealthService, notice benching
-    │   ├── home.ts                  # prepareNamedProfileHome, inspectProfileOwnership
+    │   ├── home.ts                  # ensureAuxHome, prepareNamedProfileHome, inspectProfileOwnership
     │   ├── quota.ts                 # QuotaService, parseAgyUsageJson
     │   ├── router.ts                # ProfileRequestRouter
     │   ├── runtime-manager.ts       # ProfileRuntimeManager, per-profile stacks
