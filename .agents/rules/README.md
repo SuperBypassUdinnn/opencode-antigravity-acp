@@ -1,6 +1,6 @@
-# Project Rules Catalog — opencode-antigravity-auth
+# Project Rules Catalog — opencode-antigravity-acp
 
-This directory contains the operational and architectural rules enforced for AI agents and human contributors working on opencode-antigravity-auth.
+This directory contains the operational and architectural rules enforced for AI agents and human contributors working on opencode-antigravity-acp.
 
 ## Active Rules Index
 

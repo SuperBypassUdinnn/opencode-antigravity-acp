@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/service.ts covering ProfileService list/create/setDefault/resolveForSession/bindSession/deleteProfile with locked config writes.
+// Data & Logic Flow: vitest suites build a fixture with loadConfigState/writeUserConfig stubs and assert profile lifecycle behavior, id validation, max_profiles limits, stale binding removal, and home ownership.
+// Key Components: ProfileService, ProfileServiceDeps, ProfileInfo, createFixture
+
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

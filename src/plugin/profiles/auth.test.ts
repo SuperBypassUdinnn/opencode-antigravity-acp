@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/auth.ts covering AgyAuthService status and login behavior with mocked command execution.
+// Data & Logic Flow: vitest suites call createAgyAuthService with stubbed run/getProfile and assert signed-in state, manual command output, env HOME, and file-token-storage pinning.
+// Key Components: createAgyAuthService, AgyAuthService, makeDeps, profile
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"

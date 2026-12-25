@@ -1,3 +1,7 @@
+// Purpose: Single source of truth for the v2 configuration Zod schema, per-key defaults, channel/risk/scope metadata, and DEFAULT_CONFIG, exported for schema, docs, and asset generation.
+// Data & Logic Flow: AntigravityConfigSchema assembles per-key Zod schemas; SETTINGS defines each key's schema, default, channel, scope, risk, and description; DEFAULT_CONFIG is built from defaultValue entries and settingDefinition looks up keys by name.
+// Key Components: AntigravityConfigSchema, AntigravityConfig, SettingKey, SETTINGS, DEFAULT_CONFIG, settingDefinition
+
 /**
  * Setting registry for the v2 configuration schema.
  *

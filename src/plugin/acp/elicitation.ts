@@ -1,3 +1,7 @@
+// Purpose: Map agy elicitation schemas to OpenCode form fields and map submitted answers back to elicitation content.
+// Data & Logic Flow: mapElicitationSchema maps properties: oneOf to string select, array.anyOf to multiselect, string to plain.
+// Key Components: AcpFormField interface, mapElicitationSchema, mapProperty, mapConstOption, mapFormAnswer.
+
 export interface AcpFormField {
   key: string
   type: "string" | "multiselect"

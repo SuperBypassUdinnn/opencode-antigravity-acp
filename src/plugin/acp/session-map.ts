@@ -1,3 +1,7 @@
+// Purpose: Bounded handoff primitives and the AcpSessionMap planning delta/fork/replayFresh turns and committing session state.
+// Data & Logic Flow: boundedPrefixBlocks trims blocks newest-to-oldest within the budget; planTurn computes the fingerprint LCP and returns a plan.
+// Key Components: BOUNDED_HANDOFF_BUDGET_BYTES, CHECKPOINT_CARVE_OUT_CHARS, blockBytes, utf8TrimToBytes, boundedPrefixBlocks, TurnPlan, AcpSessionMap.
+
 import type { AcpContentBlock } from "./types"
 
 /**

@@ -1,4 +1,4 @@
-# Architecture & Coding Rules — opencode-antigravity-auth
+# Architecture & Coding Rules — opencode-antigravity-acp
 
 Canonical system rules for code quality, architectural consistency, and agent discipline.
 

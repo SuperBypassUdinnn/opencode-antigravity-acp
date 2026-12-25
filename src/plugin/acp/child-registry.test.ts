@@ -1,3 +1,7 @@
+// Purpose: Tests ChildRegistry, a concurrency cap limiting simultaneous agy children with FIFO-queued acquirers.
+// Data & Logic Flow: acquire reserves a slot or queues; release frees a slot idempotently and drains waiters; setLimit lowers the cap without revoking active slots.
+// Key Components: ChildRegistry, acquire/release, setLimit, module-global childRegistry (limit 4), fake timers.
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ChildRegistry, childRegistry } from "./child-registry"
 

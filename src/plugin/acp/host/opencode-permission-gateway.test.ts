@@ -1,3 +1,7 @@
+// Purpose: Tests createOpencodePermissionGateway: agy permission requests through OpenCode ctx.permission.assert, returning ACP decisions.
+// Data & Logic Flow: asserted targets resolve allow; denial-marker errors yield deny; other failures apply the configured fallback with a diagnostic; no options means cancel; secrets are never logged.
+// Key Components: createOpencodePermissionGateway, DENIAL_MARKERS, acp_permission_fallback, mapPermissionRequest.
+
 import { describe, expect, it, vi } from "vitest"
 import type { AcpPermissionDecision } from "../ports"
 import type { AcpPermissionOption } from "../types"

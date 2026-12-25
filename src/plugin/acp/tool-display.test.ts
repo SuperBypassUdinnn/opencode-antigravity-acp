@@ -1,3 +1,7 @@
+// Purpose: Tests selectToolDisplay, mapToolForDisplay, redactInput, normalizeTodoStatus, extractDiffs, toolEventMetadata for the ACP tool display layer.
+// Data & Logic Flow: host tool-part capability selects native mode, otherwise narration applies; agy names map to native specs with allowlisted input fields; redacted input and diffs feed host transcript metadata.
+// Key Components: selectToolDisplay, mapToolForDisplay, redactInput, normalizeTodoStatus, extractDiffs, toolEventMetadata, NativeToolSpec.
+
 import { describe, expect, it } from "vitest"
 import {
   extractDiffs,

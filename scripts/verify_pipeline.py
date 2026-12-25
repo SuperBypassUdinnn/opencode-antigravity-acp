@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
+import json
+import os
 import shutil
 import subprocess
 import sys
@@ -183,6 +187,159 @@ def run_e2e_checks(root: Path, fast: bool) -> None:
         print("[INFO] No E2E suite detected; skipping.")
 
 
+def repo_paths() -> tuple[Path | None, Path | None]:
+    """Resolve the git repository root and the verify-cache.json path."""
+    try:
+        root = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        cache_rel = subprocess.run(
+            ["git", "rev-parse", "--git-path", "verify-cache.json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if root.returncode != 0 or cache_rel.returncode != 0:
+            return (None, None)
+        return (Path(root.stdout.strip()), Path(cache_rel.stdout.strip()))
+    except OSError:
+        return (None, None)
+
+
+def untracked_files(root: Path) -> list[str]:
+    """List untracked, non-ignored paths in the repository."""
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z"],
+            capture_output=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            return []
+        return [p for p in os.fsdecode(res.stdout).split(chr(0)) if p]
+    except OSError:
+        return []
+
+
+def working_tree_fingerprint(root: Path) -> str:
+    """SHA-256 fingerprint of the working tree state.
+
+    Hashes `git diff --binary HEAD` plus every untracked path and its
+    content. On an unborn branch (no HEAD) every tracked/untracked path is
+    hashed with its content instead of the diff.
+    """
+    h = hashlib.sha256()
+    head_verify = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if head_verify.returncode == 0:
+        diff_res = subprocess.run(
+            ["git", "-C", str(root), "diff", "--binary", "HEAD"],
+            capture_output=True,
+            check=False,
+        )
+        h.update(diff_res.stdout)
+        for path in untracked_files(root):
+            h.update(os.fsencode(path))
+            try:
+                h.update(hashlib.sha256((root / path).read_bytes()).digest())
+            except OSError:
+                pass
+    else:
+        res = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            capture_output=True,
+            check=False,
+        )
+        for path in (p for p in os.fsdecode(res.stdout).split(chr(0)) if p):
+            h.update(os.fsencode(path))
+            try:
+                h.update(hashlib.sha256((root / path).read_bytes()).digest())
+            except OSError:
+                pass
+    return h.hexdigest()
+
+
+def cache_key(head: str, fingerprint: str, fast_mode: bool, skip_vuln: bool) -> str:
+    """Canonical cache key for a verification input set."""
+    payload = {
+        "version": 1,
+        "head": head,
+        "tree": fingerprint,
+        "mode": {"fast": fast_mode, "skip_vuln": skip_vuln},
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _cache_load(cache_path: Path | None) -> dict:
+    """Read and validate the cache payload; warn and return empty on error."""
+    try:
+        data = (
+            json.loads(cache_path.read_text(encoding="utf-8"))
+            if cache_path is not None and cache_path.exists()
+            else {"entries": {}}
+        )
+    except (OSError, ValueError) as exc:
+        print(f"[WARN] cache read failed: {exc}", file=sys.stderr)
+        return {"entries": {}}
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
+        return {"entries": {}}
+    return data
+
+
+def cache_lookup(cache_path: Path | None, key: str) -> dict | None:
+    """Return the cache entry for `key`, or None when absent or unreadable."""
+    entry = _cache_load(cache_path)["entries"].get(key)
+    return entry if isinstance(entry, dict) else None
+
+
+def cache_forget(cache_path: Path | None, key: str) -> None:
+    """Remove `key` from the cache when present."""
+    if cache_path is None:
+        return
+    data = _cache_load(cache_path)
+    entries = data["entries"]
+    if key not in entries:
+        return
+    del entries[key]
+    _cache_write(cache_path, data)
+
+
+def cache_store(cache_path: Path | None, key: str, mode_label: str) -> None:
+    """Store a cache entry for `key`, keeping the 8 newest by `created`."""
+    if cache_path is None:
+        return
+    data = _cache_load(cache_path)
+    entries = data["entries"]
+    entries[key] = {
+        "created": datetime.datetime.now(datetime.UTC).isoformat(),
+        "mode": mode_label,
+    }
+    ordered = sorted(entries.items(), key=lambda kv: kv[1].get("created", ""), reverse=True)
+    data["entries"] = dict(ordered[:8])
+    _cache_write(cache_path, data)
+
+
+def _cache_write(cache_path: Path, data: dict) -> None:
+    """Atomically write the cache payload; warn and return on error."""
+    tmp = cache_path.with_name(f"{cache_path.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, cache_path)
+    except OSError as exc:
+        print(f"[WARN] cache write failed: {exc}", file=sys.stderr)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Automated quality verification pipeline."
@@ -193,8 +350,39 @@ def main() -> int:
     parser.add_argument(
         "--skip-vuln", action="store_true", help="Skip vulnerability scanning"
     )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Force a real verification run and ignore the verify-once cache.",
+    )
     args = parser.parse_args()
     fast_mode = args.fast
+
+    repo, cache_path = repo_paths()
+    cache_enabled = repo is not None and not args.no_cache
+    key = ""
+    if cache_enabled:
+        head_proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if head_proc.returncode == 0:
+            key = cache_key(
+                head_proc.stdout.strip(),
+                working_tree_fingerprint(repo),
+                fast_mode,
+                args.skip_vuln,
+            )
+            cached = cache_lookup(cache_path, key)
+            if cached is not None:
+                print(
+                    f"[PASS] Cached verification result (inputs unchanged): {key[:8]}"
+                )
+                return 0
+        else:
+            cache_enabled = False
 
     # TypeScript / Node checks
     pkg_files = [
@@ -267,8 +455,12 @@ def main() -> int:
     run_e2e_checks(Path("."), fast_mode)
 
     if failures > 0:
+        if cache_enabled:
+            cache_forget(cache_path, key)
         print(f"\nVerification FAILED with {failures} error(s).", file=sys.stderr)
         return 1
+    if cache_enabled:
+        cache_store(cache_path, key, "fast" if fast_mode else "full")
     print("\nAll verification checks PASSED successfully.")
     return 0
 

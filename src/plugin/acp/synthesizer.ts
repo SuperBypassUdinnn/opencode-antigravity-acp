@@ -1,6 +1,10 @@
 /**
  * Incremental SSE frame synthesis for ACP turns.
  *
+ * Purpose: Convert AcpUpdate notifications and turn results into native generativelanguage SSE frames, delivered progressively.
+ * Data & Logic Flow: onUpdate enqueues frames; onTurnDone closes with STOP frame; fail emits error frame then closes.
+ * Key Components: SseSynthesizer class; start/onUpdate/onTurnDone/fail/stream/chunks; frame buffer; stream controller.
+ *
  * Purpose:
  *     Convert AcpUpdate notifications and the AcpTurnResult into native
  *     generativelanguage SSE `data: ...` frames (@ai-sdk/google parses

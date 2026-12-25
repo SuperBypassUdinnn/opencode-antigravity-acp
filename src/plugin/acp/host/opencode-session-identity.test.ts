@@ -1,3 +1,7 @@
+// Purpose: Tests createOpencodeSessionIdentity and requestKindFromHeader: OpenCode session and header input mapped to namespaced ACP session keys.
+// Data & Logic Flow: primary requests become primary keys; title, compaction, and generate become aux keys; missing session ids yield synthetic unknown:<timestamp> ids; other headers default to primary.
+// Key Components: createOpencodeSessionIdentity, requestKindFromHeader, AcpSessionKey, AcpRequestKind.
+
 import { describe, expect, it } from "vitest"
 import { createOpencodeSessionIdentity } from "./opencode-session-identity"
 

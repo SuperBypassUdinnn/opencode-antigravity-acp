@@ -1,3 +1,7 @@
+// Purpose: Tests mapPermissionRequest and selectPermissionOption: agy tool calls to OpenCode permission targets, choosing single-use options.
+// Data & Logic Flow: names and kinds map to bash, read, write, mcp, or acp targets; selectPermissionOption picks allow_once or reject_once only, never the always variants.
+// Key Components: mapPermissionRequest, selectPermissionOption, AcpPermissionDecision, single-use option restriction.
+
 import { describe, expect, it } from "vitest"
 import type { AcpPermissionDecision } from "./ports"
 import { mapPermissionRequest, selectPermissionOption } from "./permission-map"

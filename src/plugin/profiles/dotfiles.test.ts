@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/dotfiles.ts covering the empty S1 allowlist, blocked env variables, dotfile linking rules, and profile environment construction.
+// Data & Logic Flow: vitest suites create temp real/profile homes, call linkProfileDotfiles and buildProfileEnvironment, and assert linked/skipped paths, env mutations, and token-storage pinning.
+// Key Components: SAFE_DOTFILE_ALLOWLIST, S1_BLOCKED_ENV_VARIABLES, linkProfileDotfiles, buildProfileEnvironment, DotfileLinkSpec
+
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

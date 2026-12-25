@@ -1,3 +1,7 @@
+// Purpose: Unit tests for runStartup covering invalid-config cleanup skipping, invalid-json diagnostics, cleanup invocation on valid config, failure preservation, non-blocking probe behavior, rejection reporting, and successful probe doctor report population.
+// Data & Logic Flow: Vitest suites mock cleanupLegacyAccounts, drive runStartup with temp dirs and fake probes (never-resolving, rejecting, succeeding), and assert loaded.usable, cleanup call args, onDiagnostic report fields (reachable, version, acp.available, incidents), and that startup resolves before a never-resolving probe times out.
+// Key Components: runStartup, baseInput, cleanupLegacyAccounts
+
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"

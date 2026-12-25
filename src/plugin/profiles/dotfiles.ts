@@ -1,3 +1,7 @@
+// Purpose: Safe dotfile linking and profile child-environment construction with an empty S1-approved allowlist and credential-path exclusion.
+// Data & Logic Flow: linkProfileDotfiles links allowlisted regular files/dirs without symlinks or copies; buildProfileEnvironment sets HOME to the profile home, removes blocked variables, and pins file-token storage for named profiles.
+// Key Components: SAFE_DOTFILE_ALLOWLIST, S1_BLOCKED_ENV_VARIABLES, EXCLUDED_DOTFILE_PATHS, linkProfileDotfiles, buildProfileEnvironment, DotfileLinkSpec
+
 /**
  * Safe dotfile linking and profile child environment construction.
  *

@@ -1,3 +1,7 @@
+// Purpose: Map agy permission requests to OpenCode targets and select single-use allow/deny options for decisions.
+// Data & Logic Flow: mapPermissionRequest matches name then kind; selectPermissionOption maps allow/deny/cancel to allow_once/reject_once/undefined.
+// Key Components: AcpPermissionTarget interface, mapPermissionRequest, selectPermissionOption.
+
 import type { AcpPermissionDecision, AcpPermissionRequest } from "./ports"
 import type { AcpPermissionOption } from "./types"
 

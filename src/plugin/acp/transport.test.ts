@@ -1,3 +1,7 @@
+// Purpose: Tests AcpTransport: fetch-level ACP client lifecycle, idle and respawn, gemini-dir scopes, permissions, notices, model variants, SSE and JSON responses.
+// Data & Logic Flow: fetch uses lazy ensureConnection spawn with profile env and flags; turns run newSession with meta and mcpServers, set_model, prompt; tosDisabled persists across respawn and rejects later turns.
+// Key Components: AcpTransport, composeAcpModelId, resolveAcpMode, resolveAcpThinkingTier, resolveAcpThoughtLevel, synthesizerDisplayMode, validateSystemPromptAppend, child-monitor.
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { mkdtempSync, rmSync, accessSync, constants } from "node:fs"
 import { join } from "node:path"

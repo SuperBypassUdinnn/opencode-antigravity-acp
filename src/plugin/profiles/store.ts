@@ -1,3 +1,7 @@
+// Purpose: Persistent session-to-profile binding store versioned under profile/session-bindings in the OpenCode session store.
+// Data & Logic Flow: createSessionProfileStore serializes read-modify-write cycles, versions the bindings payload, falls back to an empty map on malformed data, and supports per-profile binding removal.
+// Key Components: SessionProfileStore, createSessionProfileStore, BINDINGS_KEY, BINDINGS_VERSION, BindingsPayload
+
 /**
  * Persistent session -> profile bindings.
  *

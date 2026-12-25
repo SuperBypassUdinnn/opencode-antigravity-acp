@@ -1,3 +1,7 @@
+// Purpose: Core ACP types shared across the transport: content blocks, model info, session info, usage tokens, turn results.
+// Data & Logic Flow: Types imported by connection, session-map, runtime, transport, ports, and others form the shared ACP vocabulary.
+// Key Components: AcpContentBlock, AcpModelInfo, AcpSessionInfo, AcpUsageTokens, AcpTurnResult, AcpPermissionOption, AcpServerRequest.
+
 export type AcpContentBlock =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string }

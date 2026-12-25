@@ -1,6 +1,10 @@
 /**
  * Verified per-model context windows (spec 7.1.1, adopted C1).
  *
+ * Purpose: Record usage_update context occupancy per model and persist verified windows under per-model storage keys.
+ * Data & Logic Flow: per-model store at acp/verified-window/<namespace>/<modelId>; write stores, read returns, peaks merge by max.
+ * Key Components: VerifiedWindow, VerifiedWindowStore, createVerifiedWindowStore.
+ *
  * Purpose:
  *     `usage_update` carries context occupancy (`used`, `size`) against the
  *     model window. The plugin records occupancy against the model window for

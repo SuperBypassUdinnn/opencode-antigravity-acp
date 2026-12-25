@@ -1,3 +1,7 @@
+// Purpose: Tests createOpencodeToolPartGateway: agy tool_call notifications reflected to OpenCode tool-part start, complete, fail, with narration fallback.
+// Data & Logic Flow: reflect dispatches by status: failures call fail, completed calls start then complete with output, other statuses call start with raw input; host failure resolves false and the caller narrates.
+// Key Components: createOpencodeToolPartGateway, AcpToolPartAPI, reflect, FAILURE_STATUSES, outputText, displayName helpers.
+
 import { describe, expect, it } from "vitest"
 import { createOpencodeToolPartGateway, type AcpToolPartAPI } from "./opencode-tool-part-gateway"
 import type { AcpToolCallObservation } from "../ports"

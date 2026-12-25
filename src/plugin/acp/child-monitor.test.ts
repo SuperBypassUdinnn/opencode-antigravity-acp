@@ -1,3 +1,7 @@
+// Purpose: Tests countDescendants, which counts live descendant processes of a pid by scanning /proc on Linux.
+// Data & Logic Flow: spawned roots spawn children; countDescendants walks /proc/*/stat parent pointers and never throws on malformed or vanished entries.
+// Key Components: countDescendants, /proc process-tree scanning, spawn/kill helpers, process-group cleanup.
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { spawn } from "node:child_process"
 import * as fs from "node:fs"

@@ -1,3 +1,7 @@
+// Purpose: Removes the legacy antigravity-accounts.json only after a verified private backup (mode 0600 in mode 0700 legacy-backups/), never parsing or logging account contents, and never deleting backups.
+// Data & Logic Flow: cleanupLegacyAccounts returns absent when no accounts file exists; otherwise takes withPluginLock, re-checks under lock, backs up via backupPrivateFile, unlinks the original, fsyncs the config dir, and returns purged; any failure returns preserved with the original left intact.
+// Key Components: cleanupLegacyAccounts, LegacyAccountsResult, LEGACY_ACCOUNTS_FILE
+
 /**
  * Legacy native account cleanup.
  *

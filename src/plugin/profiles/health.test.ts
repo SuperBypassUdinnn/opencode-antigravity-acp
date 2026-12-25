@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/health.ts covering createProfileHealthStore bench/get/clear behavior, persistence, malformed payload fallback, and write serialization.
+// Data & Logic Flow: vitest suites use an in-memory OpencodeStorage and assert benches are stored under profile/health, cleared on clearBench, survive store recreation, and serialize concurrent writes.
+// Key Components: createProfileHealthStore, ProfileHealthStore, BenchRecord, makeStorage, benchRecord
+
 import { afterEach, describe, expect, it } from "vitest"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"

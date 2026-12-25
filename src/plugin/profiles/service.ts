@@ -1,3 +1,7 @@
+// Purpose: Profile lifecycle service for list, create, default selection, session binding/resolution, and deletion of opencode-antigravity-acp profiles.
+// Data & Logic Flow: ProfileService re-reads config per call, wraps mutations in withPluginLock, writes only profiles.<id>.home or default_profile, and treats the built-in default profile as undeletable and exempt from max_profiles.
+// Key Components: ProfileService, ProfileServiceDeps, ProfileInfo, PROFILE_ID_REGEX, RESERVED_PROFILE_ID, list, create, setDefault, resolveForSession, bindSession, deleteProfile
+
 /**
  * Profile lifecycle service: list, create, default selection, session binding
  * and resolution, and deletion for opencode-antigravity-acp profiles.

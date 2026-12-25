@@ -1,3 +1,7 @@
+// Purpose: Dashboard panel helpers and action flows for the /antigravity TUI that run pure logic over an injected context and call dashboard RPC methods only.
+// Data & Logic Flow: each panel action (status, profiles, quota, settings, doctor, migrate, login) reads rpc/ui/location from the context, invokes AntigravityDashboardRpc methods, and renders results through host dialogs and toasts.
+// Key Components: DashboardContext, DashboardArea, DASHBOARD_AREAS, showDashboard, showStatus, showProfiles, showLogin, showQuota, showSettings, showDoctor, showMigrate, quotaRows, formatSettingProvenance
+
 /**
  * Dashboard panel helpers and action flows for the `/antigravity` TUI.
  *

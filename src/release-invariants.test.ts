@@ -1,3 +1,7 @@
+// Purpose: Release invariants guarding the shipping opencode-antigravity-acp source: no native inference path, no OAuth material, no obsolete config keys, extensionless imports, and static ACP catalog parity.
+// Data & Logic Flow: vitest suites read source files and built assets and assert absence of forbidden imports/literals, provider ids, catalog model ids, package identity, and index.ts surface constraints.
+// Key Components: AntigravityV2Plugin, AntigravityTuiPlugin, ACP_STATIC_CATALOG, package.json, assets/antigravity.schema.json, docs/SETTINGS.md
+
 import { describe, expect, it } from "vitest"
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"

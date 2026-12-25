@@ -1,6 +1,10 @@
 /**
  * Family grouping for the ACP model catalog.
  *
+ * Purpose: Collapse tiered agy model ids into one OpenCode model per family with native variants.
+ * Data & Logic Flow: groupAcpModelFamilies parses tier grammar; 2+ tier families collapse into one registration; other ids pass through unchanged.
+ * Key Components: AcpRegistrationModel, groupAcpModelFamilies, acpVariantSettings, acpRepresentativeWireId.
+ *
  * Purpose:
  *     Collapse the tiered model ids agy advertises (`gemini-4-neon-high`,
  *     `gemini-4-neon-low`, ...) into one OpenCode model per family with

@@ -1,3 +1,7 @@
+// Purpose: Cap concurrent agy acp child processes across host locations, handing out slots FIFO and queuing requests at the cap.
+// Data & Logic Flow: acquire grants a slot or enqueues FIFO; release frees one slot idempotently; setLimit adjusts the cap.
+// Key Components: ChildRegistry class, Slot class, childRegistry singleton.
+
 /**
  * Process-global admission control for `agy acp` child processes.
  *

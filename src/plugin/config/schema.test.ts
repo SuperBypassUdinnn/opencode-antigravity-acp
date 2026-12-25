@@ -1,3 +1,7 @@
+// Purpose: Unit tests for the v2 config schema and managedGeminiDir covering defaults, transport/MCP compaction/thought/narration config, max_profiles bounds, profiles validation, JSON schema parity, and managed Gemini dir resolution.
+// Data & Logic Flow: Vitest suites assert AntigravityConfigSchema.parse({}) equals DEFAULT_CONFIG, validates key bounds and enums, verifies docs and JSON schema parity with the registry, and checks managedGeminiDir against XDG_DATA_HOME and the ~/.local/share fallback.
+// Key Components: AntigravityConfigSchema, DEFAULT_CONFIG, SETTINGS, managedGeminiDir
+
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";

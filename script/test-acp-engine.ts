@@ -1,3 +1,7 @@
+// Purpose: Live ACP engine smoke suite that drives the real agy binary through AcpTransport and asserts observable outcomes per check.
+// Data & Logic Flow: each check spawns agy acp, runs a turn or raw JSON-RPC session, parses SSE frames, and reports PASS/FAIL/NOT PERFORMED with evidence paths.
+// Key Components: checkPermissionAllowGrantsExecution, checkSessionReuse, checkMcpMirror, checkQuestionBridge, checkThinking, checkStreaming, checkUsageCacheFrame, checkClientFsNotUsed, main
+
 /**
  * Live engine smoke suite for the ACP transport.
  *

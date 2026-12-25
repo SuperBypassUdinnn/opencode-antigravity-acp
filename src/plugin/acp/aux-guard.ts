@@ -1,3 +1,7 @@
+// Purpose: Auxiliary tool guard enforcing no workspace tools in aux agy sessions via a deny-all settings file.
+// Data & Logic Flow: The guard derives the aux gemini dir and prepare() idempotently writes deny-all settings on every aux prompt.
+// Key Components: AUX_PERMISSIONS_DENY, AuxiliaryToolGuard, CreateAuxiliaryToolGuardOptions, createAuxiliaryToolGuard.
+
 /**
  * Auxiliary tool guard: enforces that auxiliary agy sessions (`title`,
  * `compaction`, `generate`) execute no workspace tools.

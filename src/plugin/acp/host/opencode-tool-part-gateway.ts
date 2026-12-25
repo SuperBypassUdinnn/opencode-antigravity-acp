@@ -1,30 +1,34 @@
-/**
- * OpenCode adapter of the `ToolPartGateway` port: maps agy ACP tool call
- * notifications onto the host's display-only tool-part API.
- *
- * Purpose:
- *     Reflect every agy `tool_call` / `tool_call_update` notification into
- *     the OpenCode transcript as a display-only tool part through
- *     `ctx.session.toolPart` (start/complete/fail), so tool calls render as
- *     native parts on cores that expose the API. Hosts without it never
- *     construct this gateway (feature detection) and the synthesizer keeps
- *     the F-004 text narration.
- *
- * Data & Logic Flow:
- *     reflect(observation, meta) -> status dispatch: failed/cancelled
- *     statuses call `fail` with the joined content text (or a derived
- *     message); `completed` calls `start` then `complete` with the joined
- *     output; every other status (pending/in_progress and unknowns) calls
- *     `start` with the raw input. Each host call is idempotent per tool call
- *     id, so repeated agy status snapshots collapse in the host. Any host
- *     failure resolves `false` and is logged as a debug diagnostic; the
- *     gateway never throws, and the caller falls back to narration.
- *
- * Key Components:
- *     AcpToolPartAPI (feature-detected host surface),
- *     createOpencodeToolPartGateway (the adapter), detectToolPartAPI
- *     (runtime feature detection), outputText/displayName helpers.
- */
+// Purpose: Map agy tool_call notifications to OpenCode tool-part start, complete, fail calls so tools render as native parts; hosts without it keep narration.
+// Data & Logic Flow: reflect dispatches by status: failed or cancelled call fail with joined content, completed calls start then complete with joined output, other statuses call start with raw input; host failure resolves false and falls back to narration.
+// Key Components: AcpToolPartAPI, createOpencodeToolPartGateway, detectToolPartAPI, outputText, displayName helpers.
+//
+// OpenCode adapter of the `ToolPartGateway` port: maps agy ACP tool call
+// notifications onto the host's display-only tool-part API.
+//
+// Purpose:
+//     Reflect every agy `tool_call` / `tool_call_update` notification into
+//     the OpenCode transcript as a display-only tool part through
+//     `ctx.session.toolPart` (start/complete/fail), so tool calls render as
+//     native parts on cores that expose the API. Hosts without it never
+//     construct this gateway (feature detection) and the synthesizer keeps
+//     the F-004 text narration.
+//
+// Data & Logic Flow:
+//     reflect(observation, meta) -> status dispatch: failed/cancelled
+//     statuses call `fail` with the joined content text (or a derived
+//     message); `completed` calls `start` then `complete` with the joined
+//     output; every other status (pending/in_progress and unknowns) calls
+//     `start` with the raw input. Each host call is idempotent per tool call
+//     id, so repeated agy status snapshots collapse in the host. Any host
+//     failure resolves `false` and is logged as a debug diagnostic; the
+//     gateway never throws, and the caller falls back to narration.
+//
+// Key Components:
+//     AcpToolPartAPI (feature-detected host surface),
+//     createOpencodeToolPartGateway (the adapter), detectToolPartAPI
+//     (runtime feature detection), outputText/displayName helpers.
+//
+//
 import type { AcpToolCallObservation, ToolPartGateway } from "../ports"
 import { mapToolForDisplay, redactInput } from "../tool-display"
 

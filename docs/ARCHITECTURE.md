@@ -8,6 +8,11 @@ transformation, account rotation, and `google_search` are removed.
 
 ## Overview
 
+Every source and test file opens with the standardized architecture header
+(`Purpose`, `Data & Logic Flow`, `Key Components`) required by the scaffold
+governance audit; the per-module responsibilities documented below remain the
+canonical map.
+
 The OpenCode host loads `opencode-antigravity-acp` (`src/v2.ts`, entrypoint
 `index.ts`). On setup the plugin registers the `antigravity-acp` provider with
 ACP model hooks, a context hook, an ACP SDK hook, tool-part capability

@@ -1,3 +1,7 @@
+// Purpose: Tests the ACP dialect: notice classification, tool narration/formatting, failure status detection, account-identity signals.
+// Data & Logic Flow: notice text classifies by kind; tool statuses map to narration lines or failure markings; TOS and auth signals bench the profile.
+// Key Components: classifyNoticeText, formatToolNarration, toolFailureStatus, formatToolFailure, isAccountIdentitySignal.
+
 import { describe, expect, it } from "vitest"
 import {
   classifyNoticeText,

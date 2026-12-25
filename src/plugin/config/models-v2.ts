@@ -1,3 +1,7 @@
+// Purpose: Builds the pre-discovery V2 fallback model catalog from the central registry in models.ts, deriving tier-suffix families, chat-model filters, limits, and modalities.
+// Data & Logic Flow: fallbackModels maps V2_FALLBACK_MODEL_IDS to definitions; isChatModel filters retired/image/orchestrator/disabled models; collapsibleFamilies groups per-tier-only IDs; limitsOf and modalitiesOf merge catalog values with registry fallbacks.
+// Key Components: TIER_ORDER, CatalogTier, CATALOG_TIER_SUFFIX, TIER_LABEL, fallbackModels, PRE_DISCOVERY_GATED_MODEL_BASES, isChatModel, collapsibleFamilies, limitsOf, modalitiesOf
+
 import {
   OPENCODE_MODEL_DEFINITIONS,
   PRO_TIER_MODEL_BASES,

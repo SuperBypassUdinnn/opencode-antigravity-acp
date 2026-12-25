@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/quota.ts covering parseAgyUsageJson structured/text parsing and QuotaService caching, TTL, force refetch, invalidate, and no-polling.
+// Data & Logic Flow: vitest suites feed structured and text agy usage outputs, assert bucket parsing and source selection, and assert QuotaService caches within TTL and never polls.
+// Key Components: parseAgyUsageJson, QuotaService, QuotaBucket, ParsedQuota, QuotaServiceDeps, QUOTA_CACHE_TTL_MS
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"

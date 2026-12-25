@@ -1,3 +1,7 @@
+// Purpose: Build script that writes docs/SETTINGS.md settings reference from the setting registry.
+// Data & Logic Flow: reads SETTINGS, renders a markdown table of keys/defaults/channels/scopes plus obsolete keys, and writes docs/SETTINGS.md.
+// Key Components: SETTINGS, writeFileSync, console.log
+
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/command-runner.ts covering runCommand success, failure, args-with-spaces, stdin ignoring, timeout kill, no-logging, and spawn failure.
+// Data & Logic Flow: vitest suites run runCommand with Node as the command and assert exit codes, stdout/stderr, argument passing, timeout behavior, and that no output is logged.
+// Key Components: runCommand, CommandRunInput, CommandResult, input, makeRoot
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { tmpdir } from "node:os"
 import { join } from "node:path"

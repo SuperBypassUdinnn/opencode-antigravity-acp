@@ -1,3 +1,7 @@
+// Purpose: Tests createVerifiedWindowStore: per-model verified context windows persisted under namespaced storage keys.
+// Data & Logic Flow: write stores used and size under acp/verified-window/<namespace>/<modelId>; read returns it or undefined for missing or garbage values; models and namespaces are isolated.
+// Key Components: createVerifiedWindowStore, VerifiedWindowStore, VerifiedWindow, namespace isolation.
+
 import { describe, expect, it } from "vitest"
 import type { OpencodeStorage } from "./host/opencode-session-store"
 import { createVerifiedWindowStore, type VerifiedWindow, type VerifiedWindowStore } from "./verified-window"

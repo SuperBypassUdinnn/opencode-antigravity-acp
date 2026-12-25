@@ -1,3 +1,7 @@
+// Purpose: Tests mapElicitationSchema and mapFormAnswer, translating agy elicitation schemas into OpenCode form fields and back again.
+// Data & Logic Flow: string or array properties map to select, multiselect, or string fields, or report an unsupported-schema error; answers map back, dropping unknown keys.
+// Key Components: mapElicitationSchema, mapFormAnswer, AcpFormField, oneOf const options, multiselect arrays.
+
 import { describe, expect, it } from "vitest"
 import type { AcpFormField } from "./elicitation"
 import { mapElicitationSchema, mapFormAnswer } from "./elicitation"

@@ -1,3 +1,7 @@
+// Purpose: Request router that dispatches ACP fetch calls to the selected profile's isolated runtime stack based on x-opencode-session-id.
+// Data & Logic Flow: fetch reads the session header, binds unmapped sessions to the default profile, rejects benched profiles, resolves the model's stack, and dispatches to that profile's stack only.
+// Key Components: ProfileRequestRouter, ProfileRequestRouterOptions, ProfileSelectResult, DEFAULT_PROFILE_ID, modelIdFromUrl
+
 /**
  * Request router that dispatches ACP fetch calls to the selected profile's
  * isolated runtime stack.

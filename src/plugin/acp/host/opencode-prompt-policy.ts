@@ -1,3 +1,7 @@
+// Purpose: Adapts OpenCode system parts into flat ACP system parts; applies the prompt policy in place preserving surviving part object identity.
+// Data & Logic Flow: toAcpSystemParts reads experimental.instructions key or text fallback; applyPromptPolicy trims via policy.systemParts, keeps survivors by reference, appends added parts as fresh objects.
+// Key Components: toAcpSystemParts, applyPromptPolicy, instructionMeta, SystemPart, AcpSystemPart.
+
 import type { SystemPart } from "@opencode/ai"
 import type { AcpSystemPart, PromptPolicy } from "../ports"
 

@@ -1,3 +1,7 @@
+// Purpose: Tests SseSynthesizer: ACP updates to SSE frames: deltas, tool narration, usage frames, tool-part gateway integration.
+// Data & Logic Flow: updates dedupe into SSE data frames; turnDone emits finish with usageMetadata; tool calls narrate once per id unless the host tool-part API claims them.
+// Key Components: SseSynthesizer, onUpdate, onTurnDone, fail, stream, chunks, narration modes, occupancy tracking, @ai-sdk/google parsing.
+
 import { describe, expect, it } from "vitest"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { SseSynthesizer } from "./synthesizer"

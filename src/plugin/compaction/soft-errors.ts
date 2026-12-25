@@ -1,3 +1,7 @@
+// Purpose: Detects known agy soft-failure patterns in assistant text and surfaces them as plugin/agy errors.
+// Data & Logic Flow: detectSoftFailure(text) tests each registered pattern and returns the first match as { kind, message } or undefined when none match.
+// Key Components: SOFT_FAILURE_REGISTRY_VERSION, SOFT_FAILURE_PATTERNS, SoftFailurePattern, detectSoftFailure.
+
 /**
  * Detection of agy soft failures returned as assistant text.
  *
