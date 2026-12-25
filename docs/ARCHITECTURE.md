@@ -301,6 +301,14 @@ writes the project file.
 `migrate`, and `doctor`. Outputs never include tokens, raw login identity, or
 backup contents.
 
+The `/antigravity` TUI command resolves the active session id from the host
+router when it runs: on a session route the panels act on that session's
+profile, elsewhere on the default profile. The `status` and `profileSelect`
+inputs reject an empty session id, and the profiles panel refuses session
+selection when no session is bound. Login RPC rejections surface
+operation-named alerts with an optional status recheck instead of escaping
+to the host.
+
 End-to-end coverage note: the packaged OpenCode harness
 (`script/test-opencode-package.mjs`) drives the real plugin entrypoint through
 concurrent permission requests and the 429 degrade-retry with the synthetic

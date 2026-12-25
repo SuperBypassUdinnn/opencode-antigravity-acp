@@ -317,7 +317,14 @@ export async function showProfiles(ctx: DashboardContext): Promise<void> {
 
   switch (action) {
     case "select": {
-      const result = await rpc.profileSelect({ sessionID: currentSessionID ?? "", profileID: profile.id })
+      if (currentSessionID === undefined) {
+        await ui.dialog.alert({
+          title: "Profile selection refused",
+          message: "No active session is bound to this dashboard view, so no session profile can be selected. Open the dashboard from a session, or set a global default instead.",
+        })
+        break
+      }
+      const result = await rpc.profileSelect({ sessionID: currentSessionID, profileID: profile.id })
       if ("ok" in result && result.ok === true) {
         await ui.toast.show({ title: "Profile selected", message: `Session now uses profile ${profile.id}.` })
       } else {
@@ -356,13 +363,22 @@ export async function showProfiles(ctx: DashboardContext): Promise<void> {
   }
 }
 
-/** Login: progress, extracted URL, pasted code, status poll, manual fallback. */
+/** Login: progress, extracted URL, pasted code, status poll, manual fallback.
+ * Every awaited RPC sits in a targeted error boundary (contract C-14): a
+ * rejection surfaces an operation-named alert instead of escaping to the host. */
 export async function showLogin(ctx: DashboardContext, profileID: string): Promise<void> {
   const { rpc, ui } = ctx
+  type LoginResult = Awaited<ReturnType<typeof rpc.profileLogin>>
 
   await ui.toast.show({ title: "Signing in", message: `Starting sign-in for profile ${profileID}...` })
 
-  const started = await rpc.profileLogin({ profileID })
+  let started: LoginResult
+  try {
+    started = await rpc.profileLogin({ profileID })
+  } catch (error) {
+    await alertFailure(ui, `Sign-in failed for ${profileID}`, error)
+    return
+  }
   if (started.url !== undefined && started.url !== "") {
     await ui.dialog.alert({
       title: `Sign in to profile ${profileID}`,
@@ -376,7 +392,14 @@ export async function showLogin(ctx: DashboardContext, profileID: string): Promi
   })
   if (code === undefined || code === "") return
 
-  const result = await rpc.profileLogin({ profileID, code })
+  let result: LoginResult
+  try {
+    result = await rpc.profileLogin({ profileID, code })
+  } catch (error) {
+    await alertFailure(ui, `Sign-in failed for ${profileID}`, error)
+    await recheckLoginStatus(ctx, profileID)
+    return
+  }
   if (result.ok === true || result.signedIn === true) {
     await ui.toast.show({ title: "Signed in", message: `Signed in to profile ${profileID}.` })
     return
@@ -388,14 +411,23 @@ export async function showLogin(ctx: DashboardContext, profileID: string): Promi
     message: `${result.message ?? "login did not complete"}\n\nManual fallback:\n  ${manual}`,
   })
 
+  await recheckLoginStatus(ctx, profileID)
+}
+
+/** Optional post-failure poll: confirm, then surface the status verbatim. */
+async function recheckLoginStatus(ctx: DashboardContext, profileID: string): Promise<void> {
+  const { rpc, ui } = ctx
   const recheck = await ui.dialog.confirm({
     title: "Recheck login status",
     message: `Recheck whether profile ${profileID} is now signed in?`,
     label: { confirm: "Recheck", cancel: "Cancel" },
   })
-  if (recheck === true) {
+  if (recheck !== true) return
+  try {
     const status = await rpc.profileLoginStatus({ profileID })
     await ui.dialog.alert({ title: "Login status", message: `${status.signedIn ? "signed in" : "not signed in"} — ${status.message}` })
+  } catch (error) {
+    await alertFailure(ui, "Login status failed", error)
   }
 }
 

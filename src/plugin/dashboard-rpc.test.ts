@@ -531,3 +531,18 @@ describe("registerDashboardRpc routing", () => {
     expect("token" in result).toBe(false)
   })
 })
+
+describe("session id schema guard (contract C-17)", () => {
+  it("profileSelect rejects an empty session id and accepts a real one", () => {
+    const schema = AntigravityDashboardRpc.methods.profileSelect.input
+    expect(schema.safeParse({ sessionID: "", profileID: "work" }).success).toBe(false)
+    expect(schema.safeParse({ sessionID: "sess-1", profileID: "work" }).success).toBe(true)
+  })
+
+  it("status rejects an empty session id, accepts a real one and absence", () => {
+    const schema = AntigravityDashboardRpc.methods.status.input
+    expect(schema.safeParse({ sessionID: "" }).success).toBe(false)
+    expect(schema.safeParse({ sessionID: "sess-1" }).success).toBe(true)
+    expect(schema.safeParse({}).success).toBe(true)
+  })
+})

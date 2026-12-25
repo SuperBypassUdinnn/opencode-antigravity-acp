@@ -9,8 +9,9 @@
  * save with confirmation, cancel writes nothing, restart-pending display,
  * quota force:false open / force:true refresh and the advisory switch that
  * never selects automatically, doctor diagnostics, migrate confirmation and
- * report, and the login flow: URL, pasted code, status poll, manual command
- * fallback without printing raw identity.
+ * report, the login flow: URL, pasted code, status poll, manual command
+ * fallback without printing raw identity, the session-id resolution from the
+ * router route (contract C-17), and the login RPC error boundaries (C-14).
  */
 
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
@@ -89,6 +90,7 @@ interface MockUi {
     prompt: Mock
   }
   toast: { show: Mock }
+  router: { current: Mock<() => { type: "home" } | { type: "session"; sessionID: string }> }
 }
 
 function uiHost(): MockUi {
@@ -100,6 +102,7 @@ function uiHost(): MockUi {
       prompt: vi.fn(),
     },
     toast: { show: vi.fn() },
+    router: { current: vi.fn((): { type: "home" } | { type: "session"; sessionID: string } => ({ type: "home" })) },
   }
 }
 
@@ -134,9 +137,10 @@ function makeContext(overrides: {
   return { ctx: context, ui, rpc }
 }
 
-function host(overrides: { rpc?: Partial<RpcClient<typeof AntigravityDashboardRpc>> } = {}) {
+function host(overrides: { rpc?: Partial<RpcClient<typeof AntigravityDashboardRpc>>; route?: { type: "home" } | { type: "session"; sessionID: string } } = {}) {
   const rpc = rpcClient(overrides.rpc)
   const ui = uiHost()
+  if (overrides.route !== undefined) ui.router.current.mockReturnValue(overrides.route)
   let layer: KeymapLayer | undefined
   const ctx = {
     client: { rpc: () => rpc } as unknown as Plugin.Context["client"],
@@ -208,6 +212,29 @@ describe("Antigravity TUI dashboard", () => {
       "Status", "Profiles", "Quota", "Settings", "Doctor", "Migrate",
     ])
     expect(ctx.rpc.doctor).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("session resolution from the router route (contract C-17)", () => {
+  it("passes the router session id into panel RPCs on a session route", async () => {
+    const { command, rpc, ui } = host({
+      route: { type: "session", sessionID: "sess-9" },
+      rpc: { status: vi.fn().mockResolvedValueOnce({ defaultProfile: profile("default"), login: { signedIn: true, message: "ok" } }) },
+    })
+    ui.dialog.select.mockResolvedValueOnce("status")
+    await command.run!()
+    const call = (rpc.status as Mock).mock.calls[0]?.[0] as { sessionID?: string } | undefined
+    expect(call?.sessionID).toBe("sess-9")
+  })
+
+  it("passes an undefined session id outside a session route", async () => {
+    const { command, rpc, ui } = host({
+      rpc: { status: vi.fn().mockResolvedValueOnce({ defaultProfile: profile("default"), login: { signedIn: true, message: "ok" } }) },
+    })
+    ui.dialog.select.mockResolvedValueOnce("status")
+    await command.run!()
+    const call = (rpc.status as Mock).mock.calls[0]?.[0] as { sessionID?: string } | undefined
+    expect(call?.sessionID).toBeUndefined()
   })
 })
 
@@ -403,6 +430,24 @@ describe("showProfiles", () => {
     expect(rpc.profileCreate).toHaveBeenCalledWith({ id: "new-profile" })
     const toast = ui.toast.show.mock.calls.some((call: unknown[]) => (call[0] as { message?: string })?.message?.includes("new-profile") ?? false)
     expect(toast).toBe(true)
+  })
+
+  it("refuses session selection when no session is bound instead of sending an empty id", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("work"), profile("default")] }),
+        profileSelect: vi.fn(),
+      },
+    })
+    ctx.currentSessionID = undefined
+    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select")
+
+    await showProfiles(ctx)
+
+    expect(rpc.profileSelect).not.toHaveBeenCalled()
+    const refused = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Profile selection refused")
+    expect(refused).toBeDefined()
+    expect((refused as { message: string }).message).toContain("No active session")
   })
 
   it("sets the global default profile", async () => {
@@ -767,5 +812,58 @@ describe("showLogin", () => {
     const rendered = JSON.stringify({ alert: ui.dialog.alert.mock.calls, toast: ui.toast.show.mock.calls })
     expect(rendered).not.toContain("raw identity")
     expect(rendered).not.toMatch(/@/)
+  })
+
+  it("a rejected sign-in start surfaces an operation-named alert instead of throwing (contract C-14)", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: { profileLogin: vi.fn().mockRejectedValueOnce(new Error("agy spawn failed")) },
+    })
+
+    await expect(showLogin(ctx, "work")).resolves.toBeUndefined()
+
+    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Sign-in failed for work")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("agy spawn failed")
+    expect(ui.dialog.prompt).not.toHaveBeenCalled()
+  })
+
+  it("a rejected code exchange alerts and offers the status recheck instead of throwing", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        profileLogin: vi.fn()
+          .mockResolvedValueOnce({ ok: false, message: "sign-in required", url: "https://accounts.google.com/o/oauth2/auth?challenge=abc" })
+          .mockRejectedValueOnce(new Error("rpc channel closed")),
+        profileLoginStatus: vi.fn(),
+      },
+    })
+    ui.dialog.prompt.mockResolvedValueOnce("the-pasted-code")
+    ui.dialog.confirm.mockResolvedValueOnce(false)
+
+    await expect(showLogin(ctx, "work")).resolves.toBeUndefined()
+
+    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Sign-in failed for work")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("rpc channel closed")
+    expect(ui.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect(rpc.profileLoginStatus).not.toHaveBeenCalled()
+  })
+
+  it("a rejected status poll surfaces a login-status alert instead of throwing", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        profileLogin: vi.fn()
+          .mockResolvedValueOnce({ ok: false, message: "sign-in required", manualCommand: 'HOME="/tmp/work-home" agy login --no-browser' })
+          .mockResolvedValueOnce({ ok: false, message: "code rejected" }),
+        profileLoginStatus: vi.fn().mockRejectedValueOnce(new Error("status probe down")),
+      },
+    })
+    ui.dialog.prompt.mockResolvedValueOnce("bad-code")
+    ui.dialog.confirm.mockResolvedValueOnce(true)
+
+    await expect(showLogin(ctx, "work")).resolves.toBeUndefined()
+
+    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Login status failed")
+    expect(alert).toBeDefined()
+    expect((alert as { message: string }).message).toContain("status probe down")
   })
 })

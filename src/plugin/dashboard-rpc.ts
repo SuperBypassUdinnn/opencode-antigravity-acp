@@ -59,7 +59,9 @@ export const AntigravityDashboardRpc = Rpc.define({
   events: {},
   methods: {
     status: {
-      input: z.object({ sessionID: z.string().optional() }),
+      // An empty session id is meaningless: the schema rejects it (contract
+      // C-17) so callers cannot silently resolve the default profile with "".
+      input: z.object({ sessionID: z.string().min(1).optional() }),
       output: z.object({
         activeProfile: Profile.optional(),
         defaultProfile: Profile,
@@ -76,7 +78,9 @@ export const AntigravityDashboardRpc = Rpc.define({
       output: z.object({ profile: Profile }),
     },
     profileSelect: {
-      input: z.object({ sessionID: z.string(), profileID: z.string() }),
+      // A session binding requires a real session id; an empty string would
+      // bind the empty key (contract C-17).
+      input: z.object({ sessionID: z.string().min(1), profileID: z.string() }),
       output: z.union([
         z.object({ ok: z.literal(true), previous: z.string().optional() }),
         z.object({ ok: z.literal(false), code: z.enum(["replay-required", "profile-not-found"]), message: z.string() }),
