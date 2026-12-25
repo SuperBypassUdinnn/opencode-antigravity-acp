@@ -43,6 +43,7 @@ The auxiliary stage also reuses the authorization code captured for the primary 
 | D4 | Destructive behavior | Login failure never removes a profile home or auxiliary home. Home removal stays limited to explicit profile deletion. |
 | D5 | Failure UX | When a login stage produces no URL, the dashboard shows an explicit failure alert with the manual command instead of the code prompt. |
 | D6 | Verification | Each completion stage verifies the corresponding signed-in state through the existing primary or auxiliary status path. |
+| D7 | Login child lifetime | A start RPC keeps its `agy login --no-browser` child alive; the matching complete RPC writes the code to that same child. Live acceptance proved that a fresh process cannot exchange a code printed by a different process. |
 
 ## 5. RPC surface
 
@@ -104,7 +105,7 @@ profileLoginAuxiliaryComplete: {
 2. It checks the primary signed-in state. If already signed in, it returns `ok: true` with `alreadySignedIn: true` and does not spawn `agy`.
 3. Otherwise it spawns `agy login --no-browser` under the profile environment, captures bounded output, extracts the sign-in URL, and returns it.
 4. The dashboard shows the URL and asks for the primary authorization code.
-5. `profileLoginPrimaryComplete` pastes that code into a fresh `agy login --no-browser` process and verifies the primary signed-in state.
+5. `profileLoginPrimaryComplete` pastes that code into the still-running `agy login --no-browser` child from the start RPC and verifies the primary signed-in state.
 6. On success it returns `ok: true`. On failure it returns `ok: false`, the failure message, and the primary manual command.
 
 ### 6.2 Auxiliary stage
@@ -113,7 +114,7 @@ profileLoginAuxiliaryComplete: {
 2. It checks the auxiliary signed-in state under that directory. If already signed in, it returns `ok: true` with `alreadySignedIn: true` and does not spawn `agy`.
 3. Otherwise it spawns `agy login --no-browser` with `HOME` pointed at `aux-home`, captures bounded output, and returns the auxiliary sign-in URL.
 4. The dashboard shows the auxiliary URL and asks for a separate auxiliary authorization code.
-5. `profileLoginAuxiliaryComplete` pastes that code into a fresh auxiliary `agy login --no-browser` process and verifies the auxiliary signed-in state.
+5. `profileLoginAuxiliaryComplete` pastes that code into the still-running auxiliary `agy login --no-browser` child from the start RPC and verifies the auxiliary signed-in state.
 6. On success it returns `ok: true`. On failure it returns `ok: false`, the failure message, and the auxiliary manual command.
 
 ### 6.3 Dashboard sequencing

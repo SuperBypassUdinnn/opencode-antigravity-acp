@@ -304,7 +304,11 @@ writes the project file.
 backup contents. Missing or unreadable profile homes fail explicitly without
 creating directories, login completion failures return fixed stage-specific
 messages rather than raw stderr, and auxiliary login failures in the TUI offer
-the status recheck follow-up consistently.
+the status recheck follow-up consistently. A start RPC keeps its spawned
+`agy login --no-browser` child alive (one per `<stage>:<profileID>`) and the
+matching complete pastes the authorization code into that same child; a
+complete with no live pending child fails with an explicit "login session
+expired; start again" message instead of spawning a new process.
 
 The `/antigravity` TUI command resolves the active session id from the host
 router when it runs: on a session route the panels act on that session's

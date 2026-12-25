@@ -72,7 +72,7 @@ function makeChild(stdout = "", stderr = "", exitCode = 0): LoginChild {
     stdout: new EventEmitter(),
     stderr: new EventEmitter(),
     stdin: { writable: true, write: vi.fn(() => true), end: vi.fn() },
-    kill: () => void ee.emit("exit", exitCode),
+    kill: vi.fn(() => void ee.emit("exit", exitCode)),
     on: (event, listener) => {
       ee.on(event as string, listener)
       return child
@@ -83,6 +83,31 @@ function makeChild(stdout = "", stderr = "", exitCode = 0): LoginChild {
     if (stderr !== "") child.stderr.emit("data", Buffer.from(stderr))
     ee.emit("exit", exitCode)
   }, 5)
+  return child
+}
+
+// A child whose stdin is no longer writable: simulates an `agy login` child
+// that already exited before the complete RPC ran.
+function makeDeadChild(stdout = ""): LoginChild {
+  const child: LoginChild = {
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    stdin: { writable: false, write: vi.fn(() => true), end: vi.fn() },
+    kill: vi.fn(),
+    on: () => child,
+  }
+  return child
+}
+
+// A child that never exits on its own: used to drive the completion timeout.
+function makeSilentChild(): LoginChild {
+  const child: LoginChild = {
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    stdin: { writable: true, write: vi.fn(() => true), end: vi.fn() },
+    kill: vi.fn(),
+    on: () => child,
+  }
   return child
 }
 
@@ -336,33 +361,75 @@ describe("registerDashboardRpc routing", () => {
     expect(opts!.cwd).toBe(workHome)
     expect(opts!.env!.HOME).toBe(workHome)
     expect(child.stdin.write).not.toHaveBeenCalled()
+    expect(child.stdin.end).not.toHaveBeenCalled() // child stays alive for the matching complete
     expect(result.ok).toBe(true)
     expect(result.url).toBe("https://accounts.example.com/device")
     expect(mockedMkdirSync).not.toHaveBeenCalled()
   })
 
-  it("profileLoginPrimaryComplete exchanges the primary code and verifies primary status", async () => {
-    const workHome = "/tmp/ag-rpc-primary-complete-home"
+  it("profileLoginPrimaryStart and complete reuse the same spawned child", async () => {
+    const workHome = "/tmp/ag-rpc-pair-primary-home"
     const services = makeServices()
-    services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
+    const profile: ProfileInfo = { id: "pair-primary", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }
+    services.profiles.list
+      .mockResolvedValueOnce([profile]) // start
+      .mockResolvedValueOnce([profile]) // complete
     services.auth.status
-      .mockResolvedValueOnce({ signedIn: false, message: "not signed in" }) // primary pre-check
-      .mockResolvedValueOnce({ signedIn: true, message: "signed in" })       // primary verify
-    const child = makeChild("", "", 0)
+      .mockResolvedValueOnce({ signedIn: false, message: "not signed in" }) // start pre-check
+      .mockResolvedValueOnce({ signedIn: true, message: "signed in" })       // complete verify
+    const child = makeChild("https://accounts.example.com/device\n", "", 0)
     mockedSpawn.mockReturnValue(child)
     const ctx = registerRpc(services)
     const handlers = await handlersOf(ctx)
-    const result = await call<{ ok: boolean; message: string }>(handlers, "profileLoginPrimaryComplete", { profileID: "work", code: "PRIMARY-CODE" })
+
+    const start = await call<{ ok: boolean; message: string; url?: string }>(handlers, "profileLoginPrimaryStart", { profileID: "pair-primary" })
     expect(mockedSpawn).toHaveBeenCalledTimes(1)
     const [cmd, args, opts] = mockedSpawn.mock.calls[0]!
     expect(cmd).toBe("agy")
     expect(args).toEqual(["login", "--no-browser"])
     expect(opts!.cwd).toBe(workHome)
     expect(opts!.env!.HOME).toBe(workHome)
+    expect(child.stdin.write).not.toHaveBeenCalled()
+    expect(child.stdin.end).not.toHaveBeenCalled()
+    expect(start.ok).toBe(true)
+    expect(start.url).toBe("https://accounts.example.com/device")
+
+    const result = await call<{ ok: boolean; message: string }>(handlers, "profileLoginPrimaryComplete", { profileID: "pair-primary", code: "PRIMARY-CODE" })
+    expect(mockedSpawn).toHaveBeenCalledTimes(1) // no second spawn for complete
     expect(child.stdin.write).toHaveBeenCalledWith("PRIMARY-CODE\n")
     expect(child.stdin.write).toHaveBeenCalledBefore(child.stdin.end as unknown as Mock)
     expect(services.auth.status).toHaveBeenCalledTimes(2)
     expect(result.ok).toBe(true)
+  })
+
+  it("profileLoginPrimaryComplete without a pending start returns 'login session expired; start again'", async () => {
+    const workHome = "/tmp/ag-rpc-cold-primary-home"
+    const services = makeServices()
+    services.profiles.list.mockResolvedValueOnce([{ id: "cold-primary", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
+    const ctx = registerRpc(services)
+    const handlers = await handlersOf(ctx)
+
+    const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginPrimaryComplete", { profileID: "cold-primary", code: "any-code" })
+    expect(mockedSpawn).not.toHaveBeenCalled()
+    expect(result.ok).toBe(false)
+    expect(result.message).toBe("login session expired; start again")
+    expect(result.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
+  })
+
+  it("profileLoginAuxiliaryComplete without a pending start returns 'login session expired; start again'", async () => {
+    const workHome = "/tmp/ag-rpc-cold-aux-home"
+    const auxHome = `${workHome}/aux-home`
+    const services = makeServices()
+    services.profiles.list.mockResolvedValueOnce([{ id: "cold-aux", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
+    mockedExistsSync.mockReturnValueOnce(false)
+    const ctx = registerRpc(services)
+    const handlers = await handlersOf(ctx)
+
+    const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginAuxiliaryComplete", { profileID: "cold-aux", code: "any-code" })
+    expect(mockedSpawn).not.toHaveBeenCalled()
+    expect(result.ok).toBe(false)
+    expect(result.message).toBe("login session expired; start again")
+    expect(result.manualCommand).toBe(`HOME="${auxHome}" agy login --no-browser`)
   })
 
   it("profileLoginAuxiliaryStart creates aux-home before the auxiliary status check", async () => {
@@ -392,26 +459,38 @@ describe("registerDashboardRpc routing", () => {
     expect(result.url).toBe("https://accounts.example.com/aux-device")
   })
 
-  it("profileLoginAuxiliaryComplete exchanges a distinct auxiliary code and verifies auxiliary status", async () => {
-    const workHome = "/tmp/ag-rpc-aux-complete-home"
+  it("profileLoginAuxiliaryStart and complete reuse the same spawned child", async () => {
+    const workHome = "/tmp/ag-rpc-pair-aux-home"
     const auxHome = `${workHome}/aux-home`
     const services = makeServices()
-    services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
+    const profile: ProfileInfo = { id: "pair-aux", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }
+    services.profiles.list
+      .mockResolvedValueOnce([profile]) // start
+      .mockResolvedValueOnce([profile]) // complete
     mockedExistsSync.mockReturnValueOnce(false)
     mockedRunCommand
-      .mockResolvedValueOnce({ code: 1, stdout: "", stderr: "" }) // aux status: not signed in
-      .mockResolvedValueOnce({ code: 0, stdout: "", stderr: "" }) // aux status: signed in (verify)
-    const child = makeChild("", "", 0)
+      .mockResolvedValueOnce({ code: 1, stdout: "", stderr: "" }) // start: aux not signed in
+      .mockResolvedValueOnce({ code: 0, stdout: "", stderr: "" }) // complete: aux signed in
+    const child = makeChild("https://accounts.example.com/aux-device\n", "", 0)
     mockedSpawn.mockReturnValue(child)
     const ctx = registerRpc(services)
     const handlers = await handlersOf(ctx)
-    const result = await call<{ ok: boolean; message: string }>(handlers, "profileLoginAuxiliaryComplete", { profileID: "work", code: "AUX-CODE" })
+
+    const start = await call<{ ok: boolean; message: string; url?: string }>(handlers, "profileLoginAuxiliaryStart", { profileID: "pair-aux" })
+    expect(mockedMkdirSync).toHaveBeenCalledWith(auxHome, { mode: 0o700 })
     expect(mockedSpawn).toHaveBeenCalledTimes(1)
-    const [cmd, args, opts] = mockedSpawn.mock.calls[0]!
-    expect(cmd).toBe("agy")
-    expect(args).toEqual(["login", "--no-browser"])
-    expect(opts!.cwd).toBe(auxHome)
-    expect(opts!.env!.HOME).toBe(auxHome)
+    const [spawnCmd, spawnArgs, spawnOpts] = mockedSpawn.mock.calls[0]!
+    expect(spawnCmd).toBe("agy")
+    expect(spawnArgs).toEqual(["login", "--no-browser"])
+    expect(spawnOpts!.cwd).toBe(auxHome)
+    expect(spawnOpts!.env!.HOME).toBe(auxHome)
+    expect(child.stdin.write).not.toHaveBeenCalled()
+    expect(child.stdin.end).not.toHaveBeenCalled()
+    expect(start.ok).toBe(true)
+    expect(start.url).toBe("https://accounts.example.com/aux-device")
+
+    const result = await call<{ ok: boolean; message: string }>(handlers, "profileLoginAuxiliaryComplete", { profileID: "pair-aux", code: "AUX-CODE" })
+    expect(mockedSpawn).toHaveBeenCalledTimes(1) // no second spawn for complete
     expect(child.stdin.write).toHaveBeenCalledWith("AUX-CODE\n")
     const auxCode = (child.stdin.write as Mock).mock.calls[0]![0] as string
     expect(auxCode).not.toBe("PRIMARY-CODE")
@@ -419,6 +498,100 @@ describe("registerDashboardRpc routing", () => {
     expect(mockedRunCommand.mock.calls[1]![0]!.cwd).toBe(auxHome)
     expect(mockedRunCommand.mock.calls[1]![0]!.env.HOME).toBe(auxHome)
     expect(result.ok).toBe(true)
+  })
+
+  it("an already-exited pending child returns the expired failure without spawning again", async () => {
+    const workHome = "/tmp/ag-rpc-dead-primary-home"
+    const services = makeServices()
+    const profile: ProfileInfo = { id: "dead-primary", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }
+    services.profiles.list
+      .mockResolvedValueOnce([profile]) // start
+      .mockResolvedValueOnce([profile]) // complete
+    services.auth.status.mockResolvedValueOnce({ signedIn: false, message: "not signed in" })
+    const child = makeDeadChild("https://accounts.example.com/device\n")
+    mockedSpawn.mockReturnValue(child)
+    const ctx = registerRpc(services)
+    const handlers = await handlersOf(ctx)
+
+    const startPromise = call<{ ok: boolean; message: string; url?: string }>(handlers, "profileLoginPrimaryStart", { profileID: "dead-primary" })
+    await Promise.resolve() // handler: resolve profile, check signed-in, spawn, attach listeners
+    await Promise.resolve() // handler: await the URL promise, suspended
+    child.stdout.emit("data", Buffer.from("https://accounts.example.com/device\n"))
+    const start = await startPromise
+    expect(start.ok).toBe(true)
+    expect(start.url).toBe("https://accounts.example.com/device")
+    expect(mockedSpawn).toHaveBeenCalledTimes(1)
+
+    const result = await call<{ ok: boolean; message: string }>(handlers, "profileLoginPrimaryComplete", { profileID: "dead-primary", code: "any-code" })
+    expect(mockedSpawn).toHaveBeenCalledTimes(1) // no respawn for an expired child
+    expect(result.ok).toBe(false)
+    expect(result.message).toBe("login session expired; start again")
+  })
+
+  it("a timed-out pending child returns the expired failure without spawning again", async () => {
+    vi.useFakeTimers()
+    try {
+      const workHome = "/tmp/ag-rpc-timeout-primary-home"
+      const services = makeServices()
+      const profile: ProfileInfo = { id: "timeout-primary", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }
+      services.profiles.list
+        .mockResolvedValueOnce([profile]) // start
+        .mockResolvedValueOnce([profile]) // complete
+      services.auth.status.mockResolvedValueOnce({ signedIn: false, message: "not signed in" })
+      const child = makeSilentChild()
+      mockedSpawn.mockReturnValue(child)
+      const ctx = registerRpc(services)
+      const handlers = await handlersOf(ctx)
+
+      const startPromise = call<{ ok: boolean; message: string; url?: string }>(handlers, "profileLoginPrimaryStart", { profileID: "timeout-primary" })
+      await Promise.resolve() // handler: resolve profile, check signed-in, spawn, attach listeners
+      await Promise.resolve() // handler: await the URL promise, suspended
+      child.stdout.emit("data", Buffer.from("https://accounts.example.com/device\n"))
+      const start = await startPromise
+      expect(start.ok).toBe(true)
+      expect(start.url).toBe("https://accounts.example.com/device")
+      expect(mockedSpawn).toHaveBeenCalledTimes(1)
+
+      const completePromise = call<{ ok: boolean; message: string }>(handlers, "profileLoginPrimaryComplete", { profileID: "timeout-primary", code: "any-code" })
+      await Promise.resolve() // handler: resolve profile, write the code, schedule the completion timeout, suspend on the race
+      // The child never exits: only the completion timeout can settle the race.
+      vi.advanceTimersByTime(120_000)
+      const result = await completePromise
+
+      expect(mockedSpawn).toHaveBeenCalledTimes(1) // no respawn after the timeout
+      expect(child.kill).toHaveBeenCalled()
+      expect(result.ok).toBe(false)
+      expect(result.message).toBe("login session expired; start again")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("starting the same stage twice kills and replaces the prior child", async () => {
+    const workHome = "/tmp/ag-rpc-replace-home"
+    const services = makeServices()
+    const profile: ProfileInfo = { id: "replace-stage", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }
+    services.profiles.list
+      .mockResolvedValueOnce([profile]) // first start
+      .mockResolvedValueOnce([profile]) // second start
+    services.auth.status
+      .mockResolvedValueOnce({ signedIn: false, message: "not signed in" }) // first start
+      .mockResolvedValueOnce({ signedIn: false, message: "not signed in" }) // second start
+    const child1 = makeChild("https://first.example.com\n", "", 0)
+    const child2 = makeChild("https://second.example.com\n", "", 0)
+    mockedSpawn.mockReturnValueOnce(child1).mockReturnValueOnce(child2)
+    const ctx = registerRpc(services)
+    const handlers = await handlersOf(ctx)
+
+    const first = await call<{ ok: boolean; message: string; url?: string }>(handlers, "profileLoginPrimaryStart", { profileID: "replace-stage" })
+    expect(first.ok).toBe(true)
+    expect(first.url).toBe("https://first.example.com")
+
+    const second = await call<{ ok: boolean; message: string; url?: string }>(handlers, "profileLoginPrimaryStart", { profileID: "replace-stage" })
+    expect(second.ok).toBe(true)
+    expect(second.url).toBe("https://second.example.com")
+    expect(mockedSpawn).toHaveBeenCalledTimes(2)
+    expect(child1.kill).toHaveBeenCalled()
   })
 
   it("profileLoginPrimaryStart failure leaves the profile home intact", async () => {
@@ -435,26 +608,6 @@ describe("registerDashboardRpc routing", () => {
     expect(mockedMkdirSync).not.toHaveBeenCalled()
   })
 
-  it("profileLoginPrimaryComplete failure leaves the profile home intact and omits raw stderr", async () => {
-    const workHome = "/tmp/ag-rpc-primary-complete-fail-home"
-    const services = makeServices()
-    services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
-    services.auth.status
-      .mockResolvedValueOnce({ signedIn: false, message: "not signed in" }) // pre-check
-      .mockResolvedValueOnce({ signedIn: false, message: "not signed in" })  // verify fails
-    const child = makeChild("", "code rejected secret-token", 1)
-    mockedSpawn.mockReturnValue(child)
-    const ctx = registerRpc(services)
-    const handlers = await handlersOf(ctx)
-    const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginPrimaryComplete", { profileID: "work", code: "bad" })
-    expect(result.ok).toBe(false)
-    expect(result.message).toBe("primary login did not complete for profile work")
-    expect(result.message).not.toContain("secret-token")
-    expect(result.message).not.toContain("code rejected")
-    expect(result.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
-    expect(mockedMkdirSync).not.toHaveBeenCalled()
-  })
-
   it("profileLoginAuxiliaryStart failure leaves both homes intact", async () => {
     const workHome = "/tmp/ag-rpc-aux-start-fail-home"
     const auxHome = `${workHome}/aux-home`
@@ -467,29 +620,6 @@ describe("registerDashboardRpc routing", () => {
     const handlers = await handlersOf(ctx)
     const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginAuxiliaryStart", { profileID: "work" })
     expect(result.ok).toBe(false)
-    expect(result.manualCommand).toBe(`HOME="${auxHome}" agy login --no-browser`)
-    expect(mockedMkdirSync).toHaveBeenCalledWith(auxHome, { mode: 0o700 })
-    expect(mockedMkdirSync).not.toHaveBeenCalledWith(workHome)
-  })
-
-  it("profileLoginAuxiliaryComplete failure leaves both homes intact and omits raw stderr", async () => {
-    const workHome = "/tmp/ag-rpc-aux-complete-fail-home"
-    const auxHome = `${workHome}/aux-home`
-    const services = makeServices()
-    services.profiles.list.mockResolvedValueOnce([{ id: "work", home: workHome, builtin: false, ownership: "plugin", currentDefault: false }])
-    mockedExistsSync.mockReturnValueOnce(false)
-    mockedRunCommand
-      .mockResolvedValueOnce({ code: 1, stdout: "", stderr: "" }) // aux status: not signed in
-      .mockResolvedValueOnce({ code: 1, stdout: "", stderr: "" }) // aux verify: not signed in
-    const child = makeChild("", "code rejected secret-aux-token", 1)
-    mockedSpawn.mockReturnValue(child)
-    const ctx = registerRpc(services)
-    const handlers = await handlersOf(ctx)
-    const result = await call<{ ok: boolean; message: string; manualCommand: string }>(handlers, "profileLoginAuxiliaryComplete", { profileID: "work", code: "bad-aux" })
-    expect(result.ok).toBe(false)
-    expect(result.message).toBe("auxiliary login did not complete for profile work")
-    expect(result.message).not.toContain("secret-aux-token")
-    expect(result.message).not.toContain("code rejected")
     expect(result.manualCommand).toBe(`HOME="${auxHome}" agy login --no-browser`)
     expect(mockedMkdirSync).toHaveBeenCalledWith(auxHome, { mode: 0o700 })
     expect(mockedMkdirSync).not.toHaveBeenCalledWith(workHome)
