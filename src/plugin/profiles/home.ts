@@ -281,3 +281,15 @@ export async function removeProfileHome(home: string, profileID: string): Promis
   rmSync(home, { recursive: true, force: true })
   return "removed"
 }
+
+/**
+ * Create only the leaf `aux-home` directory under an existing profile home,
+ * with mode `0700`, without touching the parent profile home.
+ */
+export async function ensureAuxHome(profileHome: string): Promise<string> {
+  const auxHome = join(profileHome, "aux-home")
+  if (!existsSync(auxHome)) {
+    mkdirSync(auxHome, { mode: 0o700 })
+  }
+  return auxHome
+}
