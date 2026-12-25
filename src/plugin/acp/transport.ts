@@ -2,6 +2,10 @@
  * HTTP fetch interceptor for ACP model requests: request parsing, SSE/JSON
  * assembly, and early response return.
  *
+ * Purpose: Parse ACP fetch requests, resolve session key from headers, delegate to AcpRuntime.startTurn, stream the response.
+ * Data & Logic Flow: fetch parses path/body/headers, resolves identity, builds SseSynthesizer, starts turn, returns stream.
+ * Key Components: AcpTransport, AcpTransportConfig, fetch, systemPromptText, createMemorySessionStore.
+ *
  * Purpose:
  *     Parse an incoming `models/<id>:streamGenerateContent` (or
  *     `:generateContent`) request, resolve the OpenCode session key from the

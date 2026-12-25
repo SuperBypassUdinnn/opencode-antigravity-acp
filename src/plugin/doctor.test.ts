@@ -1,3 +1,8 @@
+// Purpose: Unit tests for collectDoctorReport and listLegacyArtifacts: artifacts, diagnostics, and probe reporting.
+// Key Components: listLegacyArtifacts and collectDoctorReport suites over temp-dir inputs with mocked probes.
+// Data & Logic Flow: Vitest suites build temp-dir inputs with mocked probeAgy/session bindings/health store/host, call collectDoctorReport, and assert report fields (agy, acp, activeProfile, benches, config, migrationBackups, legacyArtifacts, staleSessionMappings, incidents) and that no files are written during collection.
+// Key Components: collectDoctorReport, listLegacyArtifacts, baseInput, makeSessionBindings, makeHealthStore, baseProbeAgy
+
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"

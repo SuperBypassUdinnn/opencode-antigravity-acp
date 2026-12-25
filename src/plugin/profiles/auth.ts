@@ -1,3 +1,7 @@
+// Purpose: Profile-scoped agy auth service that checks signed-in status and runs interactive login via agy login under the profile child environment.
+// Data & Logic Flow: status/login resolve the profile, build a profile-scoped env, run agy login [--status], recheck status after login, and return a manual HOME-quoted command on failure.
+// Key Components: AgyAuthService, AgyAuthServiceDeps, createAgyAuthService, profileEnv, manualLoginCommand
+
 /**
  * Profile-scoped agy auth: signed-in status and interactive login via
  * `agy login --status` and `agy login` under the profile child environment.

@@ -1,3 +1,7 @@
+// Purpose: Unit tests for the dashboard RPC surface verifying method routing to fake services, replay-required refusal pass-through, login start/complete child reuse, timeout/expiry behavior, child replacement, secret redaction, and missing-home handling.
+// Data & Logic Flow: Vitest suites mock node:child_process, node:fs, command-runner, and home modules, register the RPC with fake services, and invoke handlers to assert calls, returned URLs, stdin writes, kill behavior, and that raw stderr/secrets never appear in outputs.
+// Key Components: registerDashboardRpc, AntigravityDashboardRpc, makeServices, makeChild, handlersOf, call
+
 /**
  * Dashboard RPC tests (Task 13).
  *

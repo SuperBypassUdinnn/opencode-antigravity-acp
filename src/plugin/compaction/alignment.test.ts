@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/compaction/alignment.ts covering the S3 alignment constants and deriveCompactionPlan invariants.
+// Data & Logic Flow: vitest suites import constants and deriveCompactionPlan from ./alignment and assert triggerTokens <= advertisedWindow <= modelWindow, fallback behavior, clamping, and the CompactionPlan type shape.
+// Key Components: AGY_DEFAULT_COMPACTION_TOKENS, AGY_DEFAULT_COMPACTION_MARGIN_TOKENS, OPENCODE_COMPACTION_RATIO, OVERRIDE_CHANGES_THRESHOLD, CompactionPlan, deriveCompactionPlan, PlanShape
+
 import { describe, expect, it } from "vitest"
 import {
   AGY_DEFAULT_COMPACTION_MARGIN_TOKENS,

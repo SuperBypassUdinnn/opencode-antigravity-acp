@@ -1,3 +1,7 @@
+// Purpose: Implements SessionStore over OpencodeStorage, namespacing ACP session records under acp/session/<namespace>/<keyID> with legacy unkeyed-record migration.
+// Data & Logic Flow: save, load, and readRecord key by keyID under the namespace prefix; load falls back to the legacy unkeyed path, re-saves keyed, removes the legacy path; invalid versions are ignored.
+// Key Components: createOpencodeSessionStore, OpencodeStorage, AcpSessionRecord, decodeRecord, legacy migration, ACP_SESSION_STORAGE_PREFIX.
+
 import type { AcpSessionRecord, SessionStore } from "../ports"
 
 /**

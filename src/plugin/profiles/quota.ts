@@ -1,3 +1,7 @@
+// Purpose: On-demand, cached quota advisory for a profile via agy usage --json, parsed from structured buckets or a defensive text fallback, never polled.
+// Data & Logic Flow: QuotaService.get returns a cached ParsedQuota within the 60s TTL or runs agy usage --json under the profile env and parses structured buckets first, then text, returning an error shape on failure.
+// Key Components: QuotaService, parseAgyUsageJson, QuotaBucket, ParsedQuota, QUOTA_CACHE_TTL_MS, QUOTA_COMMAND_TIMEOUT_MS
+
 /**
  * On-demand, cached quota advisory for a profile via `agy usage --json`.
  *

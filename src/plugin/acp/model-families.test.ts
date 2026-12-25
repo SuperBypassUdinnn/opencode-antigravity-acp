@@ -1,3 +1,7 @@
+// Purpose: Tests groupAcpModelFamilies, acpVariantSettings, acpRepresentativeWireId: grouping tiered ACP models into variant families.
+// Data & Logic Flow: tier-suffixed ids group into families; xhigh uses the budget sentinel, other tiers use thinkingLevel; the wire id picks high or the first tier.
+// Key Components: groupAcpModelFamilies, acpVariantSettings, acpRepresentativeWireId, XHIGH_TIER_BUDGET, TIER_ORDER.
+
 import { describe, expect, it } from "vitest"
 import { ACP_STATIC_CATALOG } from "./catalog"
 import { acpRepresentativeWireId, acpVariantSettings, groupAcpModelFamilies } from "./model-families"

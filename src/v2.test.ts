@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/v2.ts covering AntigravityV2Plugin ACP-only setup, provider registration, model limits, tool/narration selection, and dashboard RPC wiring.
+// Data & Logic Flow: vitest suites mock config, runtime, service, router, and settings modules, call AntigravityV2Plugin.setup, and assert no native google provider, no tool transform, and correct rpcRegister/dispose calls.
+// Key Components: AntigravityV2Plugin, getDoctorReport, host, baseModel, ACP_STATIC_CATALOG, deriveCompactionPlan, AGY_DEFAULT_COMPACTION_TOKENS
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Model, Provider, type Plugin } from "@opencode/plugin"
 import type { ProviderEditor } from "@opencode/plugin/promise/provider"

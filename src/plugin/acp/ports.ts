@@ -1,3 +1,7 @@
+// Purpose: Define ACP port interfaces: session keys/records/stores, permission/elicitation types, MCP catalog, form/tool-part gateways.
+// Data & Logic Flow: Ports declare contracts used by the router, runtime, and transport; sessionKeyId and isPrimaryKey classify keys.
+// Key Components: AcpSessionKey, AcpSessionRecord, SessionStore, PermissionGateway, FormGateway, ToolPartGateway, McpCatalog.
+
 import type { AcpPermissionOption } from "./types"
 import type { GeminiContent } from "./session-map"
 

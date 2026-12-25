@@ -1,3 +1,7 @@
+// Purpose: PermissionGateway for OpenCode: agy permission requests evaluated via ctx.permission.assert, outcomes translated to the ACP decision schema.
+// Data & Logic Flow: no options yields cancel; mapped targets resolve allow; denial-marker errors yield deny; other failures apply acp_permission_fallback with a diagnostic, never logging secrets or prompt bodies.
+// Key Components: createOpencodePermissionGateway, DENIAL_MARKERS, mapPermissionRequest, AcpPermissionDecision.
+
 import type { AcpPermissionDecision, AcpPermissionRequest, PermissionGateway } from "../ports"
 import { mapPermissionRequest } from "../permission-map"
 

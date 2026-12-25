@@ -1,3 +1,7 @@
+// Purpose: Unit tests for the v2 setting registry covering key count/coverage, defaults, profiles/max_profiles validation, compaction/thought-level validation, classification metadata, and docs/schema parity.
+// Data & Logic Flow: Vitest suites assert SETTINGS has exactly 20 unique verified keys, DEFAULT_CONFIG matches defaults, AntigravityConfigSchema validates/invalidates inputs per key, and docs/SETTINGS.md plus assets/antigravity.schema.json contain every registry key and no obsolete native key.
+// Key Components: SETTINGS, DEFAULT_CONFIG, AntigravityConfigSchema, settingDefinition
+
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 

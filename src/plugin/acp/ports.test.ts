@@ -1,3 +1,7 @@
+// Purpose: Tests sessionKeyId and isPrimaryKey: namespaced ACP session keys for primary and auxiliary requests.
+// Data & Logic Flow: sessionKeyId renders primary:ses_1 or aux:ses_1:<kind>; isPrimaryKey distinguishes primary keys from aux keys.
+// Key Components: sessionKeyId, isPrimaryKey, AcpSessionKey, key namespaces.
+
 import { describe, expect, it } from "vitest"
 import { isPrimaryKey, sessionKeyId } from "./ports"
 

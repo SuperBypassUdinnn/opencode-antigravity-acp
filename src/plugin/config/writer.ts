@@ -1,3 +1,7 @@
+// Purpose: Atomically writes the user config with mode 0600, verified private backups for legacy/unknown content, obsolete-key removal, unknown-key preservation, and plugin-lock serialization.
+// Data & Logic Flow: writeUserConfig merges DEFAULT_CONFIG with existing and updates, drops obsolete keys, validates against AntigravityConfigSchema, takes withPluginLock on the config path, backs up legacy/unknown content to legacy-backups/ with SHA-256 verification, then writes via temp file, fsync, and atomic rename.
+// Key Components: writeUserConfig, OBSOLETE_CONFIG_KEYS, withPluginLock, backupPrivateFile, BackupInfo, WriteUserConfigResult, fsyncDirectory
+
 /**
  * Atomic config writes, verified private backups, and the obsolete-key set.
  *

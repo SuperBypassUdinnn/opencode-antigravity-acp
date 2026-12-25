@@ -1,3 +1,7 @@
+// Purpose: Build script that writes assets/antigravity.schema.json from the plugin's Zod config schema.
+// Data & Logic Flow: reads AntigravityConfigSchema and SETTINGS, converts the schema to JSON Schema, strips required, injects descriptions, and writes the file.
+// Key Components: AntigravityConfigSchema, SETTINGS, writeFileSync, console.log
+
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

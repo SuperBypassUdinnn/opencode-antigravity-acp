@@ -1,3 +1,7 @@
+// Purpose: Tests AcpRuntime: turn orchestration against one agy child: sessions, permissions, elicitation, config options, record persistence.
+// Data & Logic Flow: startTurn resolves mapped sessions, applies thought_level and system prompt, handles permission and elicitation requests, persists records, retries once on exhaustion.
+// Key Components: AcpRuntime, startTurn, forgetSession, recordVerifiedWindow, permission and form gateways, verified window store, fake agy scenarios.
+
 import { describe, expect, it, vi } from "vitest"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
 import { join } from "node:path"

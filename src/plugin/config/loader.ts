@@ -1,3 +1,7 @@
+// Purpose: Loads and merges v2 configuration from user and project files, parsing each key against the registry schema with per-key diagnostics.
+// Data & Logic Flow: reads user/project config JSON, applies schema parsing in defaults->user->project order, ignores user-only keys from project config, then runs cross-field profile validation and returns config with provenance.
+// Key Components: loadConfigState, loadConfig, getUserConfigPath, getProjectConfigPath, ConfigDiagnostic, LoadedConfig
+
 /**
  * Provenance-aware v2 configuration loader.
  *

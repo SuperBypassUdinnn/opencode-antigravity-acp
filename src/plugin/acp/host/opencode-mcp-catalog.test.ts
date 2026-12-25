@@ -1,3 +1,7 @@
+// Purpose: Tests createOpencodeMcpCatalog: mirroring OpenCode MCP server configurations into the agy ACP MCP server list.
+// Data & Logic Flow: entries are filtered by status, disabled servers excluded, then include and exclude, then mapped; skipped servers warn without leaking env values or headers; signature returns mcpSignature.
+// Key Components: createOpencodeMcpCatalog, OpencodeMcpConfig mapping, disabled and header skipping, include and exclude precedence.
+
 import { describe, expect, it, vi } from "vitest"
 import { mcpSignature, toAcpMcpServers } from "../mcp-mirror"
 import { createOpencodeMcpCatalog } from "./opencode-mcp-catalog"

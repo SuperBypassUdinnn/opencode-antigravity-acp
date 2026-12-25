@@ -1,3 +1,7 @@
+// Purpose: Tests AcpConnection: agy spawn, handshake with version gate, session/prompt/model/config/permission requests over ndjson.
+// Data & Logic Flow: agy spawns with profile env and flags; handshake plus version gate; turns drive session/prompt/model/config/permission requests over ndjson frames.
+// Key Components: AcpConnection, AcpProcess, createProcessTerminator, SETUP_TIMEOUT_MS, handshake/authenticate/version-gate, fake agy scenarios.
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { PassThrough } from "node:stream"
 import { AcpConnection, createProcessTerminator, type AcpProcess, SETUP_TIMEOUT_MS } from "./connection"

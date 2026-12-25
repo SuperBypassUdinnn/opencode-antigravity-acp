@@ -1,3 +1,7 @@
+// Purpose: Unit tests for the model registry verifying OPENCODE_MODEL_DEFINITIONS contents, per-model variants and tiers, retirement removal from derived views, quota overrides, and tier classification.
+// Data & Logic Flow: Vitest suites assert the exact model list, variant definitions, buildModelRegistryViews outputs under retirement toggling, resolveQuotaGroupForModel routing, and isProTierModelId/isFreeTierModelId/isRetiredModelId classifications.
+// Key Components: OPENCODE_MODEL_DEFINITIONS, buildModelRegistryViews, resolveQuotaGroupForModel, resolveModelFamilyForRouting, isProTierModelId, isFreeTierModelId, isRetiredModelId
+
 import { describe, expect, it } from "vitest";
 
 import {

@@ -1,3 +1,7 @@
+// Purpose: Tests AcpSessionMap turn planning plus bounded-handoff helpers: fingerprints, block mapping, the 32,000-byte prefix budget.
+// Data & Logic Flow: planTurn classifies delta, forkAndContinue, or replayFresh via longest-common-prefix; commits advance fingerprints; boundedPrefixBlocks keeps newest blocks within budget without splitting UTF-8 surrogates.
+// Key Components: AcpSessionMap, planTurn, commitFresh, commitDelta, contentFingerprint, geminiPartsToAcpBlocks, boundedPrefixBlocks, utf8TrimToBytes.
+
 import { describe, expect, it } from "vitest"
 import {
   AcpSessionMap,

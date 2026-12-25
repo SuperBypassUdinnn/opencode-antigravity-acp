@@ -1,3 +1,7 @@
+// Purpose: Tests toAcpMcpServers, filterMcpServers, mcpSignature: OpenCode MCP servers mapped to the agy stdio/http ACP shape.
+// Data & Logic Flow: local servers map to command, args, env; remotes to http type; header-bearing remotes skip with a reason; include/exclude filter; signature ignores env values.
+// Key Components: toAcpMcpServers, filterMcpServers, mcpSignature, skipped-server reasons.
+
 import { describe, expect, it } from "vitest"
 import { filterMcpServers, mcpSignature, toAcpMcpServers } from "./mcp-mirror"
 

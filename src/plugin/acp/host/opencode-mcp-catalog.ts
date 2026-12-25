@@ -1,3 +1,7 @@
+// Purpose: Builds an McpCatalog mirroring OpenCode's enabled MCP servers into the agy ACP shape for a profile location.
+// Data & Logic Flow: transform.list entries are filtered by ctx.mcp.list status, disabled servers excluded, then include and exclude, then mapped via toAcpMcpServers; skips warn via onDiagnostic without logging env values, headers, or URLs.
+// Key Components: createOpencodeMcpCatalog, filterMcpServers, toAcpMcpServers, mcpSignature, onDiagnostic.
+
 import type { AcpMcpServer, McpCatalog } from "../ports"
 import { filterMcpServers, mcpSignature, toAcpMcpServers, type OpencodeMcpConfig } from "../mcp-mirror"
 

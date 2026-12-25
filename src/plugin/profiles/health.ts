@@ -1,3 +1,7 @@
+// Purpose: Persistent per-profile health store that benches a profile until explicit retry after review, backed by the OpenCode session store.
+// Data & Logic Flow: createProfileHealthStore serializes read-modify-write cycles under profile/health, versions the payload, falls back to empty on malformed data, and ProfileHealthService clears benches plus session records on retryAfterReview.
+// Key Components: BenchRecord, ProfileHealthStore, ProfileHealthService, createProfileHealthStore, HEALTH_KEY, HEALTH_VERSION
+
 /**
  * Persistent per-profile health state: notice benches that stop a profile from
  * being used until an explicit retry after review.

@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/store.ts covering createSessionProfileStore get/set/remove/bindings/removeProfileBindings, persistence, malformed fallback, and write serialization.
+// Data & Logic Flow: vitest suites use in-memory OpencodeStorage and assert bindings persist across instances, serialize concurrent writes/removes, fall back to empty on malformed values, and clear per-profile bindings.
+// Key Components: createSessionProfileStore, SessionProfileStore, inMemoryStorage, rawBindings
+
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { OpencodeStorage } from "../acp/host/opencode-session-store";

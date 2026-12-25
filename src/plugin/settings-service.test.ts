@@ -1,3 +1,8 @@
+// Purpose: Unit tests for SettingsService list, save, and migrate: provenance, backups, and key migration.
+// Key Components: SettingsService list/save/migrate suites with OPENCODE_CONFIG_DIR pinned to temp dirs.
+// Data & Logic Flow: Vitest suites use isolated temp dirs with OPENCODE_CONFIG_DIR pinned, exercise list/save/migrate through a real SettingsService with writeUserConfig writing to disk, and assert settings views, result codes, written config contents, backup counts, and restart-pending keys.
+// Key Components: SettingsService, createFixture, SettingsService.list/save/migrate
+
 /**
  * Settings service tests (Task 13).
  *

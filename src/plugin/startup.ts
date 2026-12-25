@@ -1,3 +1,7 @@
+// Purpose: Runs startup wiring: loads effective config, conditionally runs legacy account cleanup only when usable, and fires a fire-and-forget agy capability probe whose result is reported through onDiagnostic without blocking startup.
+// Data & Logic Flow: runStartup calls loadConfigState, runs cleanupLegacyAccounts only if loaded.usable, then voids probe() with success/failure handlers that build and deliver a DoctorReport via onDiagnostic; probe errors never block or fail startup, and the returned result carries loaded config and legacy accounts status.
+// Key Components: runStartup, RunStartupInput, RunStartupResult
+
 /**
  * Startup wiring for opencode-antigravity-acp.
  *

@@ -1,3 +1,7 @@
+// Purpose: Probe the agy CLI for ACP model availability and cache results keyed by binary path and mtime.
+// Data & Logic Flow: Binary lookup, version parse, minimum comparison, and mtime-keyed caching of the agy presence result.
+// Key Components: AgentPresence interface, resetAgentPresenceCache, parseVersion, resolveCommand, defaultSpawnVersion, probeAgentPresence, cache.
+
 import { access, stat } from "node:fs/promises"
 import { spawn } from "node:child_process"
 import { delimiter, isAbsolute, join } from "node:path"

@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/paths.ts covering resolvePluginPaths state/config/backups/profiles/user-config resolution and env non-mutation.
+// Data & Logic Flow: vitest suites call resolvePluginPaths with injected env/home and assert each PluginPaths field and that process.env.HOME is never mutated.
+// Key Components: resolvePluginPaths, PluginPaths, injectedEnv, makeRoot
+
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

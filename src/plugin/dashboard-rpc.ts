@@ -1,3 +1,7 @@
+// Purpose: Defines the antigravity.dashboard RPC (status, profiles, login, quota, settings, doctor) and registers handlers routing to backing services while never leaking tokens, identity, or backup contents.
+// Data & Logic Flow: registerDashboardRpc wires methods to profiles/list/create/delete, router.selectSessionProfile, health, quota, auth, settings, and doctor; login stages hold one agy login child per stage/profile in pendingLogins and paste the code into the same child on complete, with timeouts and no respawn after expiry.
+// Key Components: AntigravityDashboardRpc, registerDashboardRpc, DashboardRpcServices, PendingLogin, pendingLogins, startAgyLogin, loginFailure
+
 /**
  * Dashboard RPC surface for opencode-antigravity-acp.
  *

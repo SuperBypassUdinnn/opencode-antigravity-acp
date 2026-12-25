@@ -1,3 +1,7 @@
+// Purpose: Updates the OpenCode user config file (opencode.json/jsonc) to register the antigravity plugin and, for V1, write its model definitions into provider.google.models.
+// Data & Logic Flow: reads existing opencode.json/jsonc (stripping comments/trailing commas), ensures plugin entries with antigravity-auth deduplication, V2 keeps native provider sections and converts legacy plugin tuples, V1 replaces google models with OPENCODE_MODEL_DEFINITIONS, then writes back with 2-space formatting.
+// Key Components: updateOpencodeConfig, UpdateConfigResult, UpdateConfigOptions, PLUGIN_NAME, isAntigravityEntry
+
 /**
  * OpenCode configuration file updater.
  *

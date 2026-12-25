@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/compaction/override.ts covering parseCompactionOverride and validateCompactionOverride syntax, ranges, floors, and window bounds.
+// Data & Logic Flow: vitest suites feed raw override strings to the parser and validator and assert ParseResult/ValidateResult shapes (ok, value, envValue, reason, code, message).
+// Key Components: parseCompactionOverride, validateCompactionOverride, ParsedOverride, ParseResult, ValidateResult
+
 import { describe, expect, it } from "vitest"
 import { parseCompactionOverride, validateCompactionOverride, type ParsedOverride } from "./override"
 

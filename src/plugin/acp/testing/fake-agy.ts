@@ -1,3 +1,7 @@
+// Purpose: Provides createFakeAgy, an in-process agy test double speaking the ACP ndjson protocol across many scenarios for plugin tests.
+// Data & Logic Flow: createFakeAgy handles initialize, authenticate, session/new, session/prompt, session/fork, session/load, session/set_model, session/set_config_option, and session/update, emitting scenario-specific notifications and replies while recording calls for assertions.
+// Key Components: createFakeAgy, FakeAgy type, FakeAgyScenario, FakeOpts, releasePrompt, recorded calls and results.
+
 import { PassThrough } from "node:stream"
 import type { AcpModelInfo } from "../types"
 import type { AcpProcess } from "../connection"

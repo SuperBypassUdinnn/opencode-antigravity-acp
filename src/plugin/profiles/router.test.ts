@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/router.ts covering ProfileRequestRouter session binding, profile dispatch, bench guard, replay-required refusal, and retryAfterReview isolation.
+// Data & Logic Flow: vitest suites build a fixture with fake agy and mocked transports, call router.fetch/selectSessionProfile, and assert the bound profile's stack is dispatched and benched profiles are rejected.
+// Key Components: ProfileRequestRouter, ProfileSelectResult, makeFixture, postInput
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"

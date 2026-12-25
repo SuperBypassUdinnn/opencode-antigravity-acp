@@ -1,3 +1,7 @@
+// Purpose: Translate agy tool names/kinds into native OpenCode display specs with redacted input; select native or narration mode.
+// Data & Logic Flow: mapToolForDisplay consults AGY_TO_NATIVE/KIND_TO_NATIVE; redactInput keeps allowlisted fields; selectToolDisplay picks native when available.
+// Key Components: NativeToolSpec, TodoStatus, ToolEventSpec, ToolDisplayMode, mapToolForDisplay, redactInput, selectToolDisplay.
+
 /**
  * Tool display adapter: the pure L2 mapping table that translates agy tool
  * names and kinds into native OpenCode display names and input fields, plus

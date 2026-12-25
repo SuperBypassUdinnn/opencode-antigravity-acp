@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/constants.ts covering Hub User-Agent format, header getters, endpoint fallbacks, and Claude tool-hardening constants.
+// Data & Logic Flow: vitest suites import constants and getters from ./constants and assert User-Agent format, header contents, endpoint fallbacks, and constant values.
+// Key Components: getRandomizedHeaders, getAntigravityUserAgent, getAntigravityHeaders, getEndpointFallbacks, HeaderSet, HeaderStyle, CLAUDE_TOOL_SYSTEM_INSTRUCTION, CLAUDE_DESCRIPTION_PROMPT
+
 import { describe, it, expect } from "vitest"
 import {
   ANTIGRAVITY_ENDPOINT,
