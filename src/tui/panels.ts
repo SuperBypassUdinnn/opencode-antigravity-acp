@@ -493,12 +493,14 @@ async function recheckLoginStatus(ctx: DashboardContext, profileID: string): Pro
   }
 }
 
-/** Quota: opens with force:false, refresh with force:true. An advisory
- * profile switch requires confirmation and never selects automatically. */
+/** Quota: opens with force:false, refresh with force:true. On failure offers a
+ * direct profile switch-and-recheck: choosing another profile re-runs quotaGet
+ * for it; cancelling returns to the menu. Never calls profileSelect and never
+ * selects automatically. */
 export async function showQuota(ctx: DashboardContext): Promise<void> {
   const { rpc, ui, currentSessionID, now } = ctx
   const status = await rpc.status({ sessionID: currentSessionID })
-  const profileID = (status.activeProfile ?? status.defaultProfile).id
+  let profileID = (status.activeProfile ?? status.defaultProfile).id
 
   const render = async (force: boolean): Promise<void> => {
     await ui.toast.show({ title: "Quota", message: force ? "Fetching fresh quota..." : "Reading cached quota..." })
@@ -519,13 +521,10 @@ export async function showQuota(ctx: DashboardContext): Promise<void> {
     await ui.dialog.alert({ title: "Quota", message: lines.join("\n") })
 
     if (!result.ok) {
-      const switchProfile = await ui.dialog.confirm({
-        title: "Switch profile?",
-        message: "Quota is unavailable for this profile. Switch to another profile to check its quota? This requires explicit confirmation and never selects a profile automatically.",
-        label: { confirm: "Switch", cancel: "Cancel" },
-      })
-      if (switchProfile === true) {
-        await ui.toast.show({ title: "Profile switch", message: "Open Profiles from the dashboard to select a profile manually. No automatic selection was made." })
+      const chosen = await switchProfileAfterQuotaFailure(ctx, profileID)
+      if (chosen !== undefined) {
+        profileID = chosen
+        await render(false)
       }
     }
   }
@@ -540,6 +539,31 @@ export async function showQuota(ctx: DashboardContext): Promise<void> {
   if (refresh === true) {
     await render(true)
   }
+}
+
+/** After a quota failure, offer a direct select of the other profiles to
+ * switch-and-recheck. Returns the chosen profile id, or undefined on cancel.
+ * Never calls profileSelect and never selects automatically. */
+async function switchProfileAfterQuotaFailure(ctx: DashboardContext, currentProfileID: string): Promise<string | undefined> {
+  const { rpc, ui } = ctx
+  let profiles
+  try {
+    profiles = (await rpc.profiles({})).profiles
+  } catch (error) {
+    await alertFailure(ui, "Profiles failed", error)
+    return undefined
+  }
+  const otherProfiles = profiles.filter((profile) => profile.id !== currentProfileID)
+  if (otherProfiles.length === 0) return undefined
+  const choice = await ui.dialog.select({
+    title: "Switch profile",
+    options: otherProfiles.map((profile) => ({
+      title: profile.id,
+      value: profile.id,
+      description: `${profile.home} [${profile.ownership}]`,
+    })),
+  })
+  return choice
 }
 
 /** Settings editor: list, edit one key, risky-save confirmation, restart
@@ -626,8 +650,8 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
   await ui.toast.show({ title: "Settings saved", message: `Saved ${view.key} to ${value.path}.` })
   if (view.applies === "spawn") {
     await ui.dialog.alert({
-      title: "Restart pending",
-      message: `${view.key} is a spawn-time setting; it takes effect on the next agy spawn. Restart the profile runtime to apply.`,
+      title: "Spawn-time setting pending",
+      message: `${view.key} is a spawn-time setting; the saved value stays pending until the profile runtime is recreated.`,
     })
   }
 }
@@ -667,8 +691,25 @@ export async function showDoctor(ctx: DashboardContext): Promise<void> {
     lines.push(`Incident (${incident.scope}): ${incident.message}${incident.appealUrl ? ` appeal: ${incident.appealUrl}` : ""}`)
   }
   lines.push("")
-  lines.push("All commands above are copy-only: run them manually. Doctor never repairs state silently. Use Settings or Migrate from the dashboard menu to fix configuration.")
+  lines.push("All commands above are copy-only: run them manually. Doctor never repairs state silently.")
   await ui.dialog.alert({ title: "Antigravity doctor", message: lines.join("\n") })
+
+  const choice = await ui.dialog.select({
+    title: "Doctor",
+    options: [
+      { title: "Open Settings", value: "settings" },
+      { title: "Open Migrate", value: "migrate" },
+      { title: "Close", value: "close" },
+    ],
+  })
+  if (choice === "settings") {
+    await showSettings(ctx)
+    return
+  }
+  if (choice === "migrate") {
+    await showMigrate(ctx)
+    return
+  }
 }
 
 /** Migrate: explicit confirmation, then reports backup path, removed keys,

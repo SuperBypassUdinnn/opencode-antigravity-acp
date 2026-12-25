@@ -183,10 +183,10 @@ describe("Antigravity TUI dashboard", () => {
         doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
       },
     })
-    ui.dialog.select.mockResolvedValueOnce("doctor")
+    ui.dialog.select.mockResolvedValueOnce("doctor").mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
     await command.run!()
 
-    expect(ui.dialog.select).toHaveBeenCalledTimes(2)
+    expect(ui.dialog.select).toHaveBeenCalledTimes(3)
     const selectCall = optionsOf<{ title: string; options: { title: string; value: string }[] }>(ui.dialog.select)
     expect(selectCall.title).toContain("Antigravity")
     expect(selectCall.options.map((option) => option.title)).toEqual([
@@ -239,13 +239,13 @@ describe("Antigravity TUI dashboard", () => {
         doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
       },
     })
-    ui.dialog.select.mockResolvedValueOnce("doctor").mockResolvedValueOnce("__close__")
+    ui.dialog.select.mockResolvedValueOnce("doctor").mockResolvedValueOnce(undefined).mockResolvedValueOnce("__close__")
 
     await showDashboard(ctx)
 
     expect(rpc.status).toHaveBeenCalledTimes(2)
     expect(rpc.doctor).toHaveBeenCalledTimes(1)
-    expect(ui.dialog.select).toHaveBeenCalledTimes(2)
+    expect(ui.dialog.select).toHaveBeenCalledTimes(3)
   })
 
   it("shows live state in the Status option description", async () => {
@@ -770,10 +770,11 @@ describe("showSettings", () => {
     await showSettings(ctx)
 
     expect(rpc.settingsSave).toHaveBeenCalledWith({ updates: { acp_auto_approve: true }, confirmRisky: true })
-    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Restart pending")
+    const alert = findCall(ui.dialog.alert, (options) => (options as { title?: string }).title === "Spawn-time setting pending")
     expect(alert).toBeDefined()
-    expect((alert as { title: string; message: string }).title).toBe("Restart pending")
-    expect((alert as { message: string }).message).toContain("spawn")
+    expect((alert as { title: string; message: string }).title).toBe("Spawn-time setting pending")
+    expect((alert as { message: string }).message).toContain("stays pending")
+    expect((alert as { message: string }).message).not.toContain("Restart the profile runtime to apply")
   })
 })
 
@@ -800,7 +801,36 @@ describe("showQuota", () => {
     expect(firstMessage).toContain("6-hour")
   })
 
-  it("quota advisory switch requires confirmation and never selects automatically", async () => {
+  it("quota failure offers a profile select and re-queries the chosen profile", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        status: vi.fn().mockResolvedValueOnce({
+          defaultProfile: profile("default"),
+          login: { signedIn: false, message: "not signed in" },
+        }),
+        quotaGet: vi.fn()
+          .mockResolvedValueOnce({ ok: false, profileID: "default", buckets: [], fetchedAt: now, error: "not signed in" })
+          .mockResolvedValueOnce({ ok: true, profileID: "work", buckets: [{ label: "6-hour", remainingPercent: 60, window: "6-hour" }], fetchedAt: now }),
+        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("default"), profile("work")] }),
+      },
+      now: () => now,
+    })
+    ui.dialog.select.mockResolvedValueOnce("work")
+
+    await showQuota(ctx)
+
+    expect(rpc.quotaGet).toHaveBeenNthCalledWith(1, { profileID: "default", force: false })
+    expect(rpc.quotaGet).toHaveBeenNthCalledWith(2, { profileID: "work", force: false })
+    expect(rpc.profileSelect).not.toHaveBeenCalled()
+    const switchSelect = findCall(ui.dialog.select, (o) => (o as { title?: string }).title === "Switch profile")
+    expect(switchSelect).toBeDefined()
+    expect((switchSelect as { options: { title: string }[] }).options.map((o) => o.title)).toEqual(["work"])
+    const quotaAlert = findCall(ui.dialog.alert, (o) => (o as { message?: string }).message?.includes("work") ?? false)
+    expect(quotaAlert).toBeDefined()
+    expect((quotaAlert as { message: string }).message).toContain("work")
+  })
+
+  it("quota failure cancelled returns to the menu without selecting or re-querying", async () => {
     const { ctx, ui, rpc } = makeContext({
       rpc: {
         status: vi.fn().mockResolvedValueOnce({
@@ -808,18 +838,17 @@ describe("showQuota", () => {
           login: { signedIn: false, message: "not signed in" },
         }),
         quotaGet: vi.fn().mockResolvedValueOnce({ ok: false, profileID: "default", buckets: [], fetchedAt: now, error: "not signed in" }),
+        profiles: vi.fn().mockResolvedValueOnce({ profiles: [profile("default"), profile("work")] }),
         profileSelect: vi.fn(),
       },
       now: () => now,
     })
-    ui.dialog.confirm.mockResolvedValueOnce(true)
+    ui.dialog.select.mockResolvedValueOnce(undefined)
 
     await showQuota(ctx)
 
-    expect(rpc.quotaGet).toHaveBeenCalledWith({ profileID: "default", force: false })
+    expect(rpc.quotaGet).toHaveBeenCalledTimes(1)
     expect(rpc.profileSelect).not.toHaveBeenCalled()
-    const confirmMessage = optionsOf<{ message: string }>(ui.dialog.confirm).message
-    expect(confirmMessage).toContain("automatically")
   })
 })
 
@@ -856,11 +885,59 @@ describe("showDoctor", () => {
     expect(message).toContain("license rejected")
     expect(message).toContain("https://example.com/appeal")
     expect(message).toContain("obsolete native key")
-    expect(message).toContain("Settings")
-    expect(message).toContain("Migrate")
     expect(message).toContain("copy-only")
     expect(message).not.toContain("sk-antigravity-secret-12345")
     expect(message).not.toContain("not signed in")
+    expect(message).not.toContain("Use Settings or Migrate from the dashboard menu")
+  })
+
+  it("doctor offers a direct follow-up select and dispatches Settings", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
+        settingsList: vi.fn().mockResolvedValueOnce({ settings: [], diagnostics: [], ignoredKeys: [] }),
+      },
+    })
+    ui.dialog.select.mockResolvedValueOnce("settings")
+
+    await showDoctor(ctx)
+
+    expect(ui.dialog.select).toHaveBeenCalledTimes(1)
+    const selectCall = optionsOf<{ title: string; options: { title: string; value: string }[] }>(ui.dialog.select)
+    expect(selectCall.title).toBe("Doctor")
+    expect(selectCall.options.map((o) => o.title)).toEqual(["Open Settings", "Open Migrate", "Close"])
+    expect(rpc.settingsList).toHaveBeenCalledTimes(1)
+  })
+
+  it("doctor dispatches Migrate when chosen", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
+        migrate: vi.fn().mockResolvedValueOnce({ ok: true, value: { path: "/tmp/cfg/antigravity.json", removedKeys: [], preservedUnknownKeys: [] } }),
+      },
+    })
+    ui.dialog.confirm.mockResolvedValueOnce(true)
+    ui.dialog.select.mockResolvedValueOnce("migrate")
+
+    await showDoctor(ctx)
+
+    expect(rpc.migrate).toHaveBeenCalledTimes(1)
+  })
+
+  it("doctor Close or cancel returns without dispatching Settings or Migrate", async () => {
+    const { ctx, ui, rpc } = makeContext({
+      rpc: {
+        doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
+        settingsList: vi.fn(),
+        migrate: vi.fn(),
+      },
+    })
+    ui.dialog.select.mockResolvedValueOnce(undefined)
+
+    await showDoctor(ctx)
+
+    expect(rpc.settingsList).not.toHaveBeenCalled()
+    expect(rpc.migrate).not.toHaveBeenCalled()
   })
 })
 

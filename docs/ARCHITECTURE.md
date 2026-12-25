@@ -320,6 +320,16 @@ session profile (or the default profile when no session profile is bound), the
 global default, the sign-in state, and the bench when present; the other area
 descriptions stay stable.
 
+No dashboard dialog ends in a dead end. A quota failure offers a direct
+"Switch profile" select of the other profiles; choosing one re-runs `quotaGet`
+for that profile and cancelling returns to the menu, with no automatic profile
+selection and no `profileSelect` call from that path. A spawn-time settings save
+reports the pending condition factually (the saved key stays pending until the
+profile runtime is recreated) instead of instructing a restart. The doctor
+report keeps its diagnostic alert and follows it with a direct follow-up select
+offering "Open Settings", "Open Migrate", and "Close", dispatching the chosen
+action directly.
+
 End-to-end coverage note: the packaged OpenCode harness
 (`script/test-opencode-package.mjs`) drives the real plugin entrypoint through
 concurrent permission requests and the 429 degrade-retry with the synthetic
@@ -417,9 +427,11 @@ relative imports, and `import type` for type-only imports.
   CLI/user-facing output.
 - Doctor report (`/antigravity` -> Doctor) surfaces config diagnostics, stale
   mappings, benches, legacy artifacts, and tool-part mode without secrets. The
-  on-demand collection omits optional fields whose value is undefined, since
-  the RPC JSON encoder rejects explicitly-undefined keys. Every dashboard RPC
-  handler output passes through the same JSON round-trip at registration, so
-  no handler can emit an explicitly-undefined key.
-  mappings, benches, legacy artifacts, and tool-part mode without secrets.
+  diagnostic alert no longer closes with a menu instruction; instead it is
+  followed by a direct follow-up select offering "Open Settings", "Open Migrate",
+  and "Close", dispatching the chosen action directly. The on-demand collection
+  omits optional fields whose value is undefined, since the RPC JSON encoder
+  rejects explicitly-undefined keys. Every dashboard RPC handler output passes
+  through the same JSON round-trip at registration, so no handler can emit an
+  explicitly-undefined key.
 - `settings doctor` and `settings migrate` are available through the dashboard.
