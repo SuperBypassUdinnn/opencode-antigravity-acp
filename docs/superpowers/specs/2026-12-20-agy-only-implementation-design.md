@@ -25,7 +25,7 @@ Explicit non-goals:
 - No native provider, OAuth flow, token storage, request rewrite, synthetic device identity, or quota-triggered rotation.
 - No automatic profile failover on quota exhaustion (P4) and no P3 technical failover in the initial release. P3 is a separate proposal after S1 and S6 results.
 - No credential export, import, copying, or pooling. Each profile is added only through agy's own login.
-- No forwarding of OpenCode tool definitions into agy, and no use of agy as a raw model proxy for an external loop.
+- No use of agy as a raw model proxy for an external loop. OpenCode tool exposure is governed by `docs/superpowers/specs/2026-12-25-acp-tool-exposure-boundary-design.md`.
 - No implementation of the upstream plugin host API in OpenCode core. This project only detects and consumes the API when present.
 - No integration through `opencode auth login google`; core owns the `google` integration and agy owns its own sign-in.
 - No arbitrary pass-through for undocumented agy environment variables or safety-filter overrides.
@@ -48,7 +48,7 @@ The codebase is organized by responsibility, not by technical layer:
 
 | Component | Responsibility | Boundary |
 | --- | --- | --- |
-| ACP core (`src/plugin/acp/**`) | ACP transport, runtime, model catalog, session mapping, permission gateway, forms, MCP mirror, narration, tool-part gateway | Keeps agy's loop intact; does not expose OpenCode tools to agy |
+| ACP core (`src/plugin/acp/**`) | ACP transport, runtime, model catalog, session mapping, permission gateway, forms, MCP mirror, narration, tool-part gateway | Keeps agy's loop intact; tool exposure boundaries follow `docs/superpowers/specs/2026-12-25-acp-tool-exposure-boundary-design.md` |
 | Plugin entry (`src/v2.ts` and small registration modules) | Register provider `antigravity-acp`, SDK hook, session hooks, commands, disposal | No native provider, OAuth method, native model transform, or `google_search` |
 | Setting registry and config (`src/plugin/config/**`) | Single source for schema, defaults, validation, provenance, generated JSON schema and docs table | Loads user and project files; only user config may own profile settings |
 | Profiles (`src/plugin/profiles/**`) | Profile registry, HOME path ownership and validation, dotfile allowlist, profile state, runtime/health management | Owns per-profile runtime managers and persistent health state |
@@ -179,14 +179,14 @@ All other native keys are obsolete in v2, including account rotation, account se
 
 ### 7.1 ACP loop invariants
 
-- agy executes its own model loop and its own tools. OpenCode tool definitions are never forwarded to agy.
+- agy executes its own model loop and its own tools. OpenCode tool exposure is governed by `docs/superpowers/specs/2026-12-25-acp-tool-exposure-boundary-design.md`; no implementation exposes OpenCode tools until its spike gates pass.
 - The existing ACP features stay: transport, model catalog, session mapping, permission gateway, form bridge, MCP mirror, child registry, and narration. Profiles add a runtime manager per profile while the child registry remains the single global concurrency boundary.
 - Provider id `antigravity-acp`, model ids, and variant mapping stay unchanged. Only the package name and plugin id change.
 - Provider startup never launches an agy child only to populate the catalog. Catalog refresh remains deferred to the first ACP model request and never blocks that request.
 
 ### 7.1.1 Adopted hardening patterns
 
-Owner-approved consolidation on 2026-12-20 from the `acp-full-support` branch analysis (`~/.local/state/opencode-report/agy-only-implementation/pr-68406-acp-full-support-analysis.md`) and review of the `system1970/opencode-antigravity-acp` plugin. These invariants add hardening; none of them relaxes Section 7.1 or any delivery constraint, and no OpenCode tool definitions are ever forwarded to agy.
+Owner-approved consolidation on 2026-12-20 from the `acp-full-support` branch analysis (`~/.local/state/opencode-report/agy-only-implementation/pr-68406-acp-full-support-analysis.md`) and review of the `system1970/opencode-antigravity-acp` plugin. These invariants add hardening; none of them relaxes Section 7.1 or any delivery constraint; tool exposure follows the 2026-12-25 boundary spec and remains unimplemented until its spike gates pass.
 
 - **Commit-only-on-success session mapping.** The ACP session map may record content as delivered to an agy session only after the corresponding `session/prompt` settled successfully. Establishment paths (fork, replay, respawned load) commit only the delivered prefix; the current user message is committed in the post-prompt bookkeeping on success. Any prompt failure leaves the mapping unchanged or invalidated, never advanced, so a failed prompt is re-sent on the next turn.
 - **Single-use permission replies.** The plugin answers `session/request_permission` only with `allow_once` or `reject_once` options; `allow_always`/`reject_always` are never selected. Host-persistent policy stays in OpenCode's permission rules; a decision with no single-use option is answered `cancelled`.
@@ -198,7 +198,7 @@ Owner-approved consolidation on 2026-12-20 from the `acp-full-support` branch an
 - **Usage occupancy and attribution.** `usage_update` carries context occupancy (`used`, `size`), not token counters: the plugin records occupancy against the model window for alignment (Section 7.3), stores verified per-model windows under per-model storage keys, and attributes a `usage_update` to a turn only after that turn's `session/prompt` was written and the turn produced output. Token counters come from the prompt result, and interrupts preserve the usage collected so far. The advertised catalog window is never sourced from `usage_update` (S3).
 - **Bounded handoff.** A replay or fresh-establishment prompt is bounded to a 32,000-byte budget with newest-message preservation and UTF-8-safe trimming, reserving a 16,000-character carve-out for compaction checkpoints (Task 10), so downstream truncation cannot cut the current user request.
 - **Interactive profile login (dashboard).** Dashboard login runs `agy login --no-browser` under the profile environment, captures the sign-in URL with bounded output, accepts the pasted code, verifies with `agy login --status` before committing, and removes an uncommitted profile directory on failure or cancel; the exact manual command remains the degraded fallback (S1).
-- **Tool display mapping.** A pure mapping table translates agy tool names and kinds to native display names and input fields for tool parts and narration; it changes display only and never forwards OpenCode tool definitions (Section 7.1).
+- **Tool display mapping.** A pure mapping table translates agy tool names and kinds to native display names and input fields for tool parts and narration; it changes display only and does not implement tool exposure (see the 2026-12-25 boundary spec).
 - **Package identity.** The plugin and provider id stay `opencode-antigravity-acp` locally. The npm name is taken by an unrelated plugin; any future publish uses a scoped name decided at Task 16, and the two plugins must not be installed together.
 
 ### 7.2 Auxiliary request routing
