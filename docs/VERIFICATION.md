@@ -30,7 +30,8 @@ before opening a pull request, and again after review-driven changes. Full mode
 adds the package test suite (`npm test`, bounded at 900 s), turns knip findings
 blocking, and auto-runs any detected E2E suite; suites under `tests/e2e/`,
 `playwright.config.*`, and `scripts/e2e_test.sh` are detected but skipped under
-`--fast`.
+`--fast`. CI (`.github/workflows/ci.yml`) runs this same full pipeline on every
+push and pull request to `main`, so knip findings block in CI as well.
 
 ## Pipeline Gates
 
