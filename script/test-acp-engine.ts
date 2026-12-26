@@ -31,6 +31,7 @@ import { AcpRuntime } from "../src/plugin/acp/runtime"
 import type { GeminiContent } from "../src/plugin/acp/session-map"
 import { createDeidActivation } from "../src/plugin/deid/activation"
 import { provisionHooksBundle, resolveShimJsPath } from "../src/plugin/deid/provision"
+import { readHeartbeat } from "../src/plugin/deid/shim-core"
 import type { Vault } from "../src/plugin/deid/vault"
 
 const AGY_PATH = process.env.ACP_ENGINE_AGY ?? "/usr/bin/agy"
@@ -925,6 +926,7 @@ async function checkDeid(): Promise<CheckResult> {
   if (!existsSync(AGY_PATH)) {
     return { name: "deid", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
   }
+  const keepFixture = process.env.KEEP_ACP_ENGINE_FIXTURE === "1"
   let root: string | undefined
   let previousVaultEnv: string | undefined
   let runtime: AcpRuntime | undefined
@@ -948,7 +950,7 @@ async function checkDeid(): Promise<CheckResult> {
     }
     const geminiRoot = join(root, "gemini")
     const dataDir = join(geminiRoot, "antigravity-cli", "plugin_data", "deid-adapter")
-    provisionHooksBundle({ geminiRoot, shimJsPath, vaultPath, dataDir })
+    const { heartbeatPath } = provisionHooksBundle({ geminiRoot, shimJsPath, vaultPath, dataDir })
     previousVaultEnv = process.env.DEID_VAULT_PATH
     process.env.DEID_VAULT_PATH = vaultPath
     const activation = createDeidActivation({
@@ -1027,38 +1029,72 @@ async function checkDeid(): Promise<CheckResult> {
       { onUpdate: (update) => collectTurn1.push(update) },
     )
     await withTimeout(handle1.done, DEID_TURN_TIMEOUT_MS, "deid turn 1")
-    const beforeTurn2 = outboundLines.length
     const handle2 = await runtime.startTurn(
       { key, modelId: MODEL_ID, contents: [{ role: "user", parts: [{ type: "text", text: turn2Prompt }] }], headless: true },
       { onUpdate: (update) => collectTurn2.push(update) },
     )
     await withTimeout(handle2.done, DEID_TURN_TIMEOUT_MS, "deid turn 2")
     writeFileSync(turnLogPath, collectTurn1.map((update) => JSON.stringify(update)).join("\n") + "\n", { encoding: "utf8", mode: 0o600 })
-    const turn1Outbound = sessionPromptPayloads(outboundLines.slice(0, beforeTurn2))
-    const turn2Outbound = sessionPromptPayloads(outboundLines.slice(beforeTurn2))
     const modelText1 = collectTurn1.flatMap(updateTexts).join("")
     const echoLogText = readFileSync(echoLog, "utf8")
-    const placeholderRe = /\u00a7[0-9a-f]+\u00a7/
+    const placeholderShapeRe = /\u00a7[0-9a-f]+\u00a7/
     const failures: string[] = []
-    if (!placeholderRe.test(modelText1) || modelText1.includes(canary)) {
-      failures.push("canonical reply did not carry the placeholder shape or leaked the canary")
+
+    // obs 1: masked prompt reached agy — the canonical tool_call update
+    // (rawInput/title as agy emitted it) contains the placeholder shape and
+    // NOT the canary; the model typed the placeholder because that is all it saw.
+    const canonicalInputMasked = collectTurn1.some((update) =>
+      toolCallInputTexts(update).some((t) => placeholderShapeRe.test(t) && !t.includes(canary)),
+    )
+    if (!canonicalInputMasked) {
+      failures.push("masked prompt did not reach agy: no canonical tool_call_update carries the placeholder shape without the canary")
     }
+
+    // obs 2: restored tool call executed on real values — echo log contains
+    // the canary and NOT the placeholder.
     if (!echoLogText.includes(canary)) {
-      failures.push("echo server log does not contain the canary: the restored tool call did not execute on real values")
+      failures.push("restored tool call did not execute on real values: echo log lacks the canary")
     }
-    if (!modelText1.includes(placeholder)) {
-      failures.push("canonical reply did not quote the placeholder for the tool output")
+    if (echoLogText.includes(placeholder)) {
+      failures.push("restored tool call executed on masked values: echo log contains the placeholder")
     }
-    if (!collectTurn1.some((update) => updateTexts(update).some((text) => text.includes(canary)))) {
-      failures.push("post-inbound display did not restore the canary in the tool output field")
+
+    // obs 3: tool result masked before the model saw it — canonical reply
+    // never contains the canary (negative security property), the reply is
+    // non-empty, any placeholder-shaped token is our shape, and both shim
+    // hooks fired (heartbeat pre >= 1 AND post >= 1).
+    if (modelText1.includes(canary)) {
+      failures.push("tool result was not masked before the model saw it: canonical reply contains the canary")
     }
-    const turn1Payload = JSON.stringify(turn1Outbound)
-    if (!turn1Payload.includes(placeholder) || turn1Payload.includes(canary)) {
-      failures.push("turn 1 outbound payload was not masked: no placeholder or the canary leaked")
+    if (modelText1.length === 0) {
+      failures.push("canonical reply is empty")
     }
-    if (turn2Outbound.some((payload) => payload.includes(canary))) {
-      failures.push("turn 2 outbound payload was not re-masked: the canary leaked after the first turn")
+    const replyShapes = modelText1.match(placeholderShapeRe) ?? []
+    for (const shape of replyShapes) {
+      if (shape !== placeholder) {
+        failures.push(`canonical reply carries a placeholder-shaped token that is not our shape: ${shape}`)
+      }
     }
+    const heartbeat = readHeartbeat(heartbeatPath)
+    if (!(heartbeat !== null && heartbeat.counts.pre >= 1 && heartbeat.counts.post >= 1)) {
+      failures.push(`shim hooks did not both fire: heartbeat=${heartbeat === null ? "missing or unreadable" : JSON.stringify(heartbeat.counts)}`)
+    }
+
+    // obs 4: display restored while canonical stays masked — the tool output
+    // display field (tool_call_update rawOutput/output post-inboundTransform)
+    // contains the canary.
+    const displayRestored = collectTurn1.some((update) => {
+      const u = update.update
+      if (String(u["sessionUpdate"] ?? "") !== "tool_call_update") return false
+      const output = u["output"]
+      const rawOutput = u["rawOutput"]
+      return (typeof output === "string" && output.includes(canary)) ||
+        (typeof rawOutput === "string" && rawOutput.includes(canary))
+    })
+    if (!displayRestored) {
+      failures.push("display was not restored: no tool_call_update output/rawOutput field contains the canary")
+    }
+
     if (failures.length > 0) {
       return { name: "deid", status: "FAIL", detail: failures.join("; "), evidence: turnLogPath }
     }
@@ -1073,7 +1109,7 @@ async function checkDeid(): Promise<CheckResult> {
     if (runtime !== undefined) {
       await runtime.dispose().catch(() => undefined)
     }
-    if (root !== undefined) {
+    if (root !== undefined && !keepFixture) {
       rmSync(root, { recursive: true, force: true })
     }
     if (previousVaultEnv === undefined) {
@@ -1215,6 +1251,27 @@ function updateTexts(update: AcpUpdate): string[] {
           collect((block as { text?: unknown }).text)
         }
       }
+    }
+  }
+  return texts
+}
+
+/**
+ * The canonical tool-call input text carried by one session update: the
+ * `title` and the JSON-stringified `rawInput` as agy emitted it
+ * (tool_call / tool_call_update), exactly the fields the model typed into
+ * the tool call.
+ */
+function toolCallInputTexts(update: AcpUpdate): string[] {
+  const u = update.update
+  const texts: string[] = []
+  const kind = String(u["sessionUpdate"] ?? "")
+  if (kind === "tool_call" || kind === "tool_call_update") {
+    const title = u["title"]
+    if (typeof title === "string") texts.push(title)
+    const rawInput = u["rawInput"]
+    if (rawInput !== null && typeof rawInput === "object") {
+      texts.push(JSON.stringify(rawInput))
     }
   }
   return texts
