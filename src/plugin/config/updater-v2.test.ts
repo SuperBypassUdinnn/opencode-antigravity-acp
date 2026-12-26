@@ -1,3 +1,7 @@
+// Purpose: Unit tests for V2 configuration handling in updateOpencodeConfig: plural plugin keys, legacy migration idempotence, option-tuple conversion, provider section preservation, and local package manifest recognition.
+// Data & Logic Flow: Vitest suites feed V2 configs to updateOpencodeConfig with version: 2 and assert plugin is written to plugins (not plugin), legacy plugin entries migrate once, ordered enable/disable entries are preserved, both provider and providers sections survive, and a local package.json manifest is recognized as the antigravity plugin.
+// Key Components: updateOpencodeConfig (V2 path)
+
 import { afterEach, describe, expect, it } from "vitest"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"

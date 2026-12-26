@@ -1,3 +1,7 @@
+// Purpose: Declares active and sunset Antigravity/Gemini model definitions, the quota bucket registry, and derived runtime model views plus quota-family resolution helpers.
+// Data & Logic Flow: buildModelRegistryViews folds ACTIVE_MANAGED_MODELS and SUNSET_MANAGED_MODELS with RETIRED_MODEL_BASES into definitions, tier families, advertised IDs, aliases, and quota-group maps; resolvers route models to buckets via overrides or registry matchers.
+// Key Components: ACTIVE_MANAGED_MODELS, SUNSET_MANAGED_MODELS, QUOTA_BUCKET_REGISTRY, buildModelRegistryViews, OPENCODE_MODEL_DEFINITIONS, PRO_TIER_MODEL_BASES, FREE_TIER_MODEL_BASES, RETIRED_MODEL_IDS, resolveQuotaGroupForModel, isProTierModelId, isRetiredModelId
+
 interface ProviderModel {
   limit: { context: number; output: number };
 }

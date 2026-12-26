@@ -1,3 +1,7 @@
+// Purpose: Tests acpModelLimits: advertises the compaction plan window as context limit plus a model-specific output limit.
+// Data & Logic Flow: acpModelLimits reads the plan advertisedWindow as context and the base-window output (64k fallback), never advertising context above the plan window.
+// Key Components: acpModelLimits, AcpModelLimits, per-model output defaults, fallback window.
+
 import { describe, expect, it } from "vitest"
 import { acpModelLimits, type AcpModelLimits } from "./model-limits"
 

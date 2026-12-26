@@ -1,3 +1,7 @@
+// Purpose: Drive an agy child speaking ACP over stdio: initialize handshake, version gating, requests, responses, session lifecycle.
+// Data & Logic Flow: Spawn starts the child, runs initialize with a 60s cap, then handles requests, notifications, sessions, and prompts.
+// Key Components: AcpProcess interface, AcpConnection class, SETUP_TIMEOUT_MS, MAX_NDJSON_LINE_BYTES, versionGte.
+
 import { spawn } from "node:child_process"
 import type { AcpMcpServer } from "./ports"
 import type {

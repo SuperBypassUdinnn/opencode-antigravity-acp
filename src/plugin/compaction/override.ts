@@ -1,3 +1,7 @@
+// Purpose: Parses and validates the acp_auto_compact_override config value as a 50-95% or >=128K token count.
+// Data & Logic Flow: parseCompactionOverride -> ParsedOverride or syntax/percent-range/token-floor rejection; validateCompactionOverride adds above-window rejection and yields envValue.
+// Key Components: ParsedOverride, parseCompactionOverride, validateCompactionOverride.
+
 /**
  * Parsing and validation of the `acp_auto_compact_override` config value.
  *

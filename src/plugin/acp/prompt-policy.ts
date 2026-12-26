@@ -1,3 +1,7 @@
+// Purpose: Build a PromptPolicy trimming OpenCode-only keys, filtering reasoning parts, fingerprinting filtered contents for agy.
+// Data & Logic Flow: trimSystemParts drops keyed instructions; filterReasoningParts drops thought parts; fingerprintContents hashes filtered content.
+// Key Components: ACP_DROPPED_INSTRUCTION_KEYS, trimSystemParts, filterReasoningParts, fingerprintContents, createPromptPolicy.
+
 import { createHash } from "node:crypto"
 import type { AcpSystemPart, PromptPolicy } from "./ports"
 import { contentFingerprint, type GeminiContent } from "./session-map"

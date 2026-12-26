@@ -1,3 +1,7 @@
+// Purpose: Tests createOpencodeSessionStore: AcpSessionRecords persisted under acp/session/<namespace>/<keyID> with legacy unkeyed-path migration.
+// Data & Logic Flow: save, load, and remove key records by keyID; load migrates legacy acp/session/<namespace>/<sessionID> records, re-saves keyed, removes the legacy path; bad versions surface as errors.
+// Key Components: createOpencodeSessionStore, OpencodeStorage, AcpSessionRecord, decodeRecord, legacy migration, namespaces.
+
 import { describe, expect, it } from "vitest"
 import type { AcpSessionRecord } from "../ports"
 import { createOpencodeSessionStore } from "./opencode-session-store"

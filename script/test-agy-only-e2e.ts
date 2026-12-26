@@ -1,3 +1,7 @@
+// Purpose: agy-only end-to-end acceptance harness exercising the plugin entrypoint against isolated config/state/profile dirs per spec Section 12 criteria 1-13.
+// Data & Logic Flow: builds an isolated config tree, starts opencode serve, runs acceptance checks 1-13 plus a remote-serve probe, and reports PASS/FAIL/NOT PERFORMED per check.
+// Key Components: runAcceptanceCheck, buildConfigTree, startServer, probeProfileSpawn, criterion1..criterion13, checkRemoteServe, main
+
 /**
  * agy-only end-to-end acceptance harness (spec Section 12, criteria 1-13).
  *

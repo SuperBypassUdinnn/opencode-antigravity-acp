@@ -1,3 +1,7 @@
+// Purpose: Re-exports the v2 config schema surface from registry.ts for existing imports and provides managedGeminiDir() for the managed agy Gemini root path.
+// Data & Logic Flow: re-exports AntigravityConfigSchema, AntigravityConfig, DEFAULT_CONFIG, SETTINGS, settingDefinition, and SettingKey; managedGeminiDir resolves XDG_DATA_HOME/opencode/antigravity-acp/gemini with a ~/.local/share fallback.
+// Key Components: managedGeminiDir, AntigravityConfigSchema, DEFAULT_CONFIG, SETTINGS, settingDefinition
+
 /**
  * Configuration schema for opencode-antigravity-auth plugin (v2).
  *

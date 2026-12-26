@@ -1,3 +1,7 @@
+// Purpose: Map OpenCode MCP server configs to the agy ACP mcpServers shape and compute a stable signature.
+// Data & Logic Flow: filterMcpServers applies include/exclude rules; toAcpMcpServers maps servers; mcpSignature hashes the server list.
+// Key Components: OpencodeMcpConfig, McpMirrorResult interfaces, filterMcpServers, toAcpMcpServers, mcpSignature.
+
 import { createHash } from "node:crypto"
 import type { AcpMcpServer } from "./ports"
 

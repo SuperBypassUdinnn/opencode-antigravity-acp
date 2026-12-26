@@ -1,3 +1,7 @@
+// Purpose: Resolves plugin state/config paths (configDir, stateDir, backupsDir, profilesDir, userConfigPath) from injected env/home with XDG fallbacks, never mutating inputs so tests can isolate temp directories.
+// Data & Logic Flow: resolvePluginPaths reads HOME/XDG_STATE_HOME/XDG_CONFIG_HOME/OPENCODE_CONFIG_DIR from env (with homedir fallback) and composes stateDir under XDG_STATE_HOME/opencode-antigravity-acp and configDir under the OpenCode config dir, returning a PluginPaths object.
+// Key Components: PluginPaths, resolvePluginPaths, resolveHome
+
 /**
  * Plugin state and config path resolution for opencode-antigravity-acp.
  *

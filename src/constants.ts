@@ -1,3 +1,7 @@
+// Purpose: Defines Antigravity Hub endpoint, version, changelist, platform, and User-Agent constants plus Claude tool-hardening system instructions.
+// Data & Logic Flow: module-level constants feed getter functions that build Hub request headers at call time, keeping the daily host and no legacy Gemini CLI fallback.
+// Key Components: ANTIGRAVITY_ENDPOINT, ANTIGRAVITY_MINIMUM_VERSION, ANTIGRAVITY_VERSION_FALLBACK, ANTIGRAVITY_HUB_CHANGELISTS, getEndpointFallbacks, getAntigravityUserAgent, getAntigravityHeaders, getRandomizedHeaders, HeaderSet, HeaderStyle
+
 /**
  * Constants for Antigravity Hub request headers, versioning, and user-agent.
  */

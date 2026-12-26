@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/compaction/soft-errors.ts covering detectSoftFailure matching and the soft-failure pattern registry.
+// Data & Logic Flow: vitest suites call detectSoftFailure with assistant text and assert the first matching pattern or undefined, plus registry versioning and pattern shape.
+// Key Components: detectSoftFailure, SOFT_FAILURE_REGISTRY_VERSION, SOFT_FAILURE_PATTERNS, SoftFailurePattern
+
 import { describe, expect, it } from "vitest"
 import { detectSoftFailure, SOFT_FAILURE_REGISTRY_VERSION, type SoftFailurePattern } from "./soft-errors"
 

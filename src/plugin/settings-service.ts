@@ -1,3 +1,7 @@
+// Purpose: Stateless dashboard service for listing, saving, and migrating v2 configuration; re-reads config on every call, writes only the user config via writeUserConfig, and blocks profile lifecycle keys from settings saves.
+// Data & Logic Flow: list builds SettingView for every registry key with effective value, provenance, validation status, editable flag, and risk; save validates unknown/not-editable/risky keys, requires confirmation for risky writes, then calls writeUserConfig and marks restart pending for changed spawn keys; migrate refuses invalid JSON and otherwise writes with reason explicit-migration.
+// Key Components: SettingsService, SettingView, SaveResult, MigrateResult, SettingsServiceDeps, PROFILE_LIFECYCLE_KEYS
+
 /**
  * Settings service for the dashboard: list, save, and explicit migration of
  * the v2 configuration.

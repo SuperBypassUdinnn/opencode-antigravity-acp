@@ -1,3 +1,7 @@
+// Purpose: /antigravity (alias /ag) TUI plugin that builds the dashboard context from the host and dispatches to panel actions in src/tui/panels.ts.
+// Data & Logic Flow: AntigravityTuiPlugin.setup registers a global keymap command whose handler resolves the session id from ctx.ui.router.current and runs showDashboard over the injected DashboardContext.
+// Key Components: AntigravityTuiPlugin, DashboardContext, AntigravityDashboardRpc, showDashboard
+
 import type { Plugin } from "@opencode/plugin/tui"
 import type { RpcClient } from "@opencode/client"
 import { AntigravityDashboardRpc } from "./plugin/dashboard-rpc"

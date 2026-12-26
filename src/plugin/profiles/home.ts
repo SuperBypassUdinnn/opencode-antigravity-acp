@@ -1,3 +1,7 @@
+// Purpose: Profile HOME validation, ownership markers, and home removal for opencode-antigravity-acp named profiles.
+// Data & Logic Flow: prepareNamedProfileHome creates plugin-owned managed homes or accepts user-owned custom homes; validateCustomHome rejects reserved/system/symlink/duplicate/nested paths; removeProfileHome deletes only plugin-owned marked homes.
+// Key Components: prepareNamedProfileHome, validateCustomHome, inspectProfileOwnership, removeProfileHome, ensureAuxHome, PreparedProfileHomeResult, OWNER_MARKER_FILENAME
+
 /**
  * Profile HOME validation, ownership markers, and home removal for the
  * opencode-antigravity-acp plugin.

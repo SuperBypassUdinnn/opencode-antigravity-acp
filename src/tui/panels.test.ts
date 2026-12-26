@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/tui/panels.ts covering the six dashboard areas, quota cache contract, setting provenance formatting, and manual login instruction quoting.
+// Data & Logic Flow: vitest suites import pure exports from ./panels and assert DASHBOARD_AREAS order/labels, formatQuotaCacheState freshness, formatResetStamp stamps, quotaRows grouping, formatSettingProvenance segments, and login instruction quoting/escaping.
+// Key Components: DASHBOARD_AREAS, formatQuotaCacheState, formatResetStamp, quotaRows, formatSettingProvenance, buildManualLoginInstructions, CLOSE_ITEM, dashboardMenuOptions, statusDescription
+
 /**
  * Panel helper tests (Task 14, Step 1).
  *

@@ -1,3 +1,7 @@
+// Purpose: Collects a read-only Doctor report of agy/ACP/profile/config/legacy/backup/session state for the dashboard, never writing or repairing anything and excluding all secrets from the report.
+// Data & Logic Flow: collectDoctorReport loads config via loadConfigState, calls probeAgy once, feature-detects the tool-part API, then collects active profile, benches, stale session mappings, legacy artifacts, migration backups, and compaction diagnostics into a DoctorReport.
+// Key Components: collectDoctorReport, DoctorReport, CollectDoctorReportInput, listLegacyArtifacts, LEGACY_ARTIFACT_NAMES
+
 /**
  * Doctor diagnostics for opencode-antigravity-acp.
  *

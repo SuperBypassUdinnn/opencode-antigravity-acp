@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/runtime-manager.ts covering lazy stack creation, profile spawn env, child registry limits, session/profile clearing, and compaction override stack recreation.
+// Data & Logic Flow: vitest suites use fake agy and assert one stack per profile, HOME/profile env, blocked variable removal, registry concurrency, stored record clearing on override change, and per-profile isolation.
+// Key Components: ProfileRuntimeManager, ProfileStack, makeManager, stackInfo
+
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"

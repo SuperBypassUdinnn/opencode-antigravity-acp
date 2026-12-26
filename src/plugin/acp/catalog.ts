@@ -1,3 +1,7 @@
+// Purpose: Hold the static ACP model catalog and merge cached, discovered, and static catalog entries into one list.
+// Data & Logic Flow: mergeCatalog returns discovered entries when present, otherwise cached entries, otherwise ACP_STATIC_CATALOG.
+// Key Components: ACP_STATIC_CATALOG constant, mergeCatalog function.
+
 import type { AcpModelInfo } from "./types"
 
 export const ACP_STATIC_CATALOG: AcpModelInfo[] = [

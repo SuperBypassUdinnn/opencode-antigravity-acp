@@ -1,3 +1,7 @@
+// Purpose: Tests createAuxiliaryToolGuard: deny-all agy permission settings written into the auxiliary gemini dir.
+// Data & Logic Flow: prepare writes deny-all settings to settings.json under the aux gemini dir; idempotent re-prepare, re-write on tamper, dir derived from profile.home.
+// Key Components: createAuxiliaryToolGuard, AUX_PERMISSIONS_DENY, settings.json writes, profile-home dir derivation.
+
 import { afterEach, describe, expect, it } from "vitest"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
 import { join } from "node:path"

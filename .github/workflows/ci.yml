@@ -50,14 +50,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Governance verification (fast pipeline)
-        run: python3 scripts/verify_pipeline.py --fast
-
-      - name: Run type check
-        run: npm run typecheck
-
-      - name: Run tests
-        run: npm test
+      - name: Governance verification (full pipeline)
+        run: python3 scripts/verify_pipeline.py
 
       - name: Build
         run: npm run build

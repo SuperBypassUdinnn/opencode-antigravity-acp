@@ -88,6 +88,7 @@ function buildGateway(overrides: {
   }
   stream: AsyncIterable<FormEvent>
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  formWaitTimeoutMs?: number
 }): {
   gateway: FormGateway
   createSpy: ReturnType<typeof vi.fn>
@@ -106,11 +107,42 @@ function buildGateway(overrides: {
     events: overrides.stream,
     assert: overrides.assert ?? assertSpy,
     onDiagnostic: overrides.onDiagnostic ?? (() => {}),
+    formWaitTimeoutMs: overrides.formWaitTimeoutMs,
   })
   return { gateway: g, createSpy, assertSpy }
 }
 
 describe("createOpencodeFormGateway", () => {
+  it("times out a form that never settles, cancels it, and answers an elicitation error", async () => {
+    // The stream never emits and never ends: models a client that received
+    // form.created but can neither render nor settle it.
+    const { stream } = eventStream()
+    const cancelSpy = vi.fn(
+      async (_input: { sessionID: string; formID: string; message?: string }) => undefined,
+    )
+    const { gateway } = buildGateway({
+      stream,
+      formWaitTimeoutMs: 25,
+      form: {
+        create: async () => ({ id: "frm_1" }),
+        get: async () => ({ state: { status: "pending" } }),
+        cancel: cancelSpy,
+      },
+    })
+    const { request, meta } = elicitationRequest()
+
+    const result = await gateway.request(request, meta)
+
+    expect(result.action).toBe("error")
+    if (result.action === "error") {
+      expect(result.message).toContain("timed out")
+    }
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(cancelSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionID: "ses_1", formID: "frm_1" }),
+    )
+  })
+
   it("creates a form and returns the accepted content", async () => {
     const { stream, emit } = eventStream()
     const { gateway, createSpy, assertSpy } = buildGateway({ stream })

@@ -1,3 +1,7 @@
+// Purpose: Tests the prompt policy: dropping OpenCode instruction parts, filtering reasoning parts, fingerprinting contents, composing PromptPolicy.
+// Data & Logic Flow: trimSystemParts drops known keys and appends the agy overlay once; filterReasoningParts removes thought or signed parts; fingerprint ignores reasoning-only differences.
+// Key Components: ACP_DROPPED_INSTRUCTION_KEYS, trimSystemParts, filterReasoningParts, fingerprintContents, createPromptPolicy.
+
 import { describe, expect, it } from "vitest"
 import { AGY_OVERLAY_TEXT } from "./agy-overlay"
 import {

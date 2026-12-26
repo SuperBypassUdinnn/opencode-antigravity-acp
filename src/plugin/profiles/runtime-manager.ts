@@ -1,3 +1,7 @@
+// Purpose: Per-profile ACP runtime management creating one lazy ProfileStack (transport + runtime) per profile with a profile-specific child env.
+// Data & Logic Flow: getStackForModel derives a compaction plan, recreates the stack when the override env changes, clears stored records for that profile, and applies AGY_CLI_AUTO_COMPACT_OVERRIDE only through the stack spawn env.
+// Key Components: ProfileRuntimeManager, ProfileStack, ProfileRuntimeManagerOptions, getStack, getStackForModel, createStack, setCompactionOverride
+
 /**
  * Per-profile ACP runtime management.
  *

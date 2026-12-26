@@ -1,3 +1,7 @@
+// Purpose: Tests ACP_STATIC_CATALOG and mergeCatalog: 23 probe-observed models, discovered preferred over cached over static.
+// Data & Logic Flow: the catalog asserts the exact probe model id set; mergeCatalog returns discovered, falls back to cached, then static, then empty.
+// Key Components: ACP_STATIC_CATALOG, mergeCatalog, model-id assertions.
+
 import { describe, expect, it } from "vitest"
 
 import { ACP_STATIC_CATALOG, mergeCatalog } from "./catalog"

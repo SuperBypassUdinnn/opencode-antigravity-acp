@@ -1,3 +1,8 @@
+// Purpose: Unit tests for the atomic config writer: v2 saves, legacy backups, concurrency, and output hygiene.
+// Key Components: writeUserConfig and backupPrivateFile suites over temp dirs with a fake fs.
+// Data & Logic Flow: Vitest suites exercise writeUserConfig and backupPrivateFile with temp dirs and fake fs, asserting backup size/SHA-256/mode, removed and preserved keys, single-backup behavior, concurrent-write serialization with distinct timestamps, and that emails/tokens never appear in results.
+// Key Components: writeUserConfig, backupPrivateFile, OBSOLETE_CONFIG_KEYS
+
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";

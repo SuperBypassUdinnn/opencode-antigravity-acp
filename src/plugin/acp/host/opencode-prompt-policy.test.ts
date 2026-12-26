@@ -1,3 +1,7 @@
+// Purpose: Tests toAcpSystemParts and applyPromptPolicy: OpenCode system parts adapted to flat ACP system parts, policy applied in place.
+// Data & Logic Flow: toAcpSystemParts reads experimental.instructions key or text fallback; applyPromptPolicy trims via the policy, keeps surviving part objects by reference, appends the agy overlay once.
+// Key Components: toAcpSystemParts, applyPromptPolicy, SystemPart, AcpSystemPart, AGY_OVERLAY_TEXT.
+
 import { describe, expect, it } from "vitest"
 import type { SystemPart } from "@opencode/ai"
 import { AGY_OVERLAY_TEXT } from "../agy-overlay"

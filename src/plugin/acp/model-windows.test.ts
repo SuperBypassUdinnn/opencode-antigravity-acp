@@ -1,3 +1,7 @@
+// Purpose: Tests acpBaseModelWindow and acpModelLimits: per-family base windows capped by the compaction plan window.
+// Data & Logic Flow: acpBaseModelWindow returns gemini-4 (1M/256k), helium (1M/64k), claude (200k/64k) windows or undefined; acpModelLimits caps context at the plan window with family output.
+// Key Components: acpBaseModelWindow, acpModelLimits, AcpModelWindow, AcpModelLimits, fallback output.
+
 import { describe, expect, it } from "vitest"
 import { acpModelLimits, type AcpModelLimits, acpBaseModelWindow, type AcpModelWindow } from "./model-windows"
 

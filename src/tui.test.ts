@@ -1,3 +1,7 @@
+// Purpose: TUI flow tests covering the six-area dashboard menu, profile and settings actions, quota/doctor/migrate flows, login stages, error boundaries, and contract C-14/C-17 behavior.
+// Data & Logic Flow: vitest suites use a fake RPC client and injected host dialogs/toasts to assert panel actions dispatch the right RPC calls and surface alerts instead of throwing.
+// Key Components: AntigravityTuiPlugin, showDashboard, showDoctor, showLogin, showMigrate, showProfiles, showQuota, showSettings, showStatus, rpcClient, uiHost, makeContext
+
 /**
  * TUI flow tests (Task 14, Step 2).
  *

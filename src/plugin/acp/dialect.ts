@@ -1,3 +1,7 @@
+// Purpose: Classify agy notice text into account states and format tool-call narration for the transcript.
+// Data & Logic Flow: classifyNoticeText matches notices by priority; narration helpers format strings; identity signals flag bench-worthy.
+// Key Components: AcpNoticeKind, AcpNotice, classifyNoticeText, toolNarrationLabel, formatToolNarration, formatToolFailure.
+
 export type AcpNoticeKind =
   | "tos_disabled"
   | "verification_required"

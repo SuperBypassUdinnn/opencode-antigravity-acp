@@ -1,3 +1,7 @@
+// Purpose: On-demand subprocess runner for agy admin commands (agy usage --json, agy login --status, agy login) with bounded timeout and captured streams.
+// Data & Logic Flow: runCommand spawns the child with ignored stdin and piped streams, kills on timeout, and returns a CommandResult (code, stdout, stderr) instead of throwing.
+// Key Components: runCommand, CommandRunInput, CommandResult, KILLED_CODE
+
 /**
  * On-demand subprocess runner for agy admin commands (`agy usage --json`,
  * `agy login --status`, `agy login`).

@@ -1,3 +1,7 @@
+// Purpose: Unit tests for updateOpencodeConfig covering new config creation, google model replacement, preservation of non-google providers and top-level keys, plugin deduplication, JSON formatting, invalid-JSON errors, and jsonc parsing.
+// Data & Logic Flow: Vitest suites call updateOpencodeConfig with temp-dir configs, assert written file structure ($schema, plugin list, provider.google.models), verify preservation of other providers/settings, confirm jsonc preference, and check error results on malformed input.
+// Key Components: updateOpencodeConfig, OPENCODE_MODEL_DEFINITIONS
+
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";

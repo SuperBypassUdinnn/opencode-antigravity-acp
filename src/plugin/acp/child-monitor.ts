@@ -1,3 +1,7 @@
+// Purpose: Count descendant processes of a root PID by reading /proc, returning 0 on non-Linux platforms and never throwing.
+// Data & Logic Flow: countDescendants reads /proc entries, builds a parent map from /proc/<pid>/stat, and counts pids reaching rootPid.
+// Key Components: countDescendants, readPpid, isDescendant functions.
+
 import { readdirSync, readFileSync } from "node:fs"
 
 /**

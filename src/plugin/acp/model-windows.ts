@@ -1,6 +1,10 @@
 /**
  * ACP-owned base context windows.
  *
+ * Purpose: Own base context windows for ACP catalog models without native Antigravity model definitions.
+ * Data & Logic Flow: acpBaseModelWindow strips the tier suffix, looks up ACP_BASE_WINDOWS; acpModelLimits returns the compaction-plan window.
+ * Key Components: AcpModelWindow, AcpModelLimits, ACP_BASE_WINDOWS, ACP_FALLBACK_WINDOW, acpBaseModelWindow, acpModelLimits.
+ *
  * Purpose:
  *     Owns the base context window for each ACP catalog model without relying
  *     on the deleted native Antigravity model definitions (spec 7.3). The base

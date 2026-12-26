@@ -1,3 +1,8 @@
+// Purpose: Unit tests for cleanupLegacyAccounts: absent-file no-op, verified purge, backups, and failure preservation.
+// Key Components: cleanupLegacyAccounts suites over temp config dirs with hash/mode verification.
+// Data & Logic Flow: Vitest suites run cleanupLegacyAccounts against temp config dirs, assert backup path/mode/hash match the original, the original is unlinked on success, results contain no emails/tokens, and failures preserve the original with a reported reason.
+// Key Components: cleanupLegacyAccounts, LegacyAccountsResult
+
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";

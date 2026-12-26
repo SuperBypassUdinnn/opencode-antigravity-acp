@@ -217,3 +217,7 @@ python3 scripts/verify_pipeline.py
 npx tsx script/test-agy-only-e2e.ts
 node script/test-acp-integration.mjs
 ```
+
+Verification events, pipeline gates, and the verify-once cache are documented
+in [`docs/VERIFICATION.md`](docs/VERIFICATION.md). Register new domain terms in
+[`GLOSSARY.md`](GLOSSARY.md) and keep code names aligned with it.

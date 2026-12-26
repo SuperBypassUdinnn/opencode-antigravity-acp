@@ -1,3 +1,7 @@
+// Purpose: Unit tests for src/plugin/profiles/home.ts covering prepareNamedProfileHome validation, ownership markers, removal, and ensureAuxHome behavior.
+// Data & Logic Flow: vitest suites create temp roots and PluginPaths, call the home functions, and assert plugin/user ownership, error codes, marker files, and mode 0700.
+// Key Components: prepareNamedProfileHome, validateCustomHome, inspectProfileOwnership, removeProfileHome, ensureAuxHome, PreparedProfileHome
+
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

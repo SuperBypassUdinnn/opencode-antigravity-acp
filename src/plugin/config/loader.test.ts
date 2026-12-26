@@ -1,3 +1,7 @@
+// Purpose: Unit tests for the v2 config loader covering path resolution, defaults, merge order, per-key validation, profile diagnostics, and the loadConfig wrapper.
+// Data & Logic Flow: Vitest suites drive loadConfigState/loadConfig with temp-dir configs and injected env, asserting config, usability, diagnostics, provenance, ignored keys, and source versions.
+// Key Components: config paths, loadConfigState with no config files, merge order, user-only keys, fail-soft validation, invalid JSON, unknown/legacy keys, profile diagnostics, provenance, loadConfig wrapper
+
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

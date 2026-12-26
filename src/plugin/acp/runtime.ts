@@ -2,6 +2,10 @@
  * Turn execution for the ACP transport: session establishment, planning,
  * prompt delivery, notice classification, and session-map commitment.
  *
+ * Purpose: Own per-turn agy lifecycle: establish/reuse session, dispatch prompt in background, surface updates to sink.
+ * Data & Logic Flow: startTurn establishes the session, backgrounds conn.prompt; commitTurn persists session-map record on success.
+ * Key Components: AcpRuntime, AcpTurnInput/Sink/Handle, per-session sessionQueues, AcpSessionMap planner.
+ *
  * Purpose:
  *     Own the per-turn lifecycle against the agy ACP child: establish (or
  *     reuse) a session, dispatch the prompt in the background, and surface

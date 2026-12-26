@@ -1,3 +1,7 @@
+// Purpose: Tests probeAgentPresence: PATH resolution of agy, version minimum checks, results cached by binary path plus mtime.
+// Data & Logic Flow: mocked fs/promises access/stat per case yields available/outdated/not-found/unreadable verdicts cached by path plus mtime.
+// Key Components: probeAgentPresence, resetAgentPresenceCache, PATH splitting, version parsing, mtime cache.
+
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { access, stat } from "node:fs/promises"
 import { type Stats } from "node:fs"

@@ -1,3 +1,7 @@
+// Purpose: Compact agy system overlay text: available tools, MCP access, question handling, and the worker-not-controller routing position.
+// Data & Logic Flow: AGY_OVERLAY_TEXT joins overlay lines into one string appended to the agy system prompt after guidance trimming.
+// Key Components: AGY_OVERLAY_TEXT constant.
+
 /**
  * Compact system text appended to the agy system prompt after OpenCode-only
  * guidance is trimmed. Stays under 1,200 tokens so the per-turn prompt

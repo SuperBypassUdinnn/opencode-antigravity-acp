@@ -1,3 +1,7 @@
+// Purpose: Derives compaction plan (env override, advertised window, local trigger) from the model window and override.
+// Data & Logic Flow: deriveCompactionPlan(...) -> plan; override sets the agy env, else agy default minus margin applies.
+// Key Components: AGY_DEFAULT_COMPACTION_TOKENS, CompactionPlan, deriveCompactionPlan.
+
 /**
  * Compaction-window alignment derived from spike S3 measurements.
  *

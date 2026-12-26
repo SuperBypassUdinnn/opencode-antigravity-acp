@@ -31,7 +31,7 @@ npm run test:coverage                # Coverage report
 3. Sign in twice (named-profile two-stage login): the primary login inside the profile HOME, plus the aux login under `<home>/aux-home/.gemini`; each stage skips when already signed in. Without the aux login, aux connections fail auth (`--gemini-dir` redirects credential lookup too).
 4. Useful env vars: `ACP_INTEGRATION_PROFILE_HOME` (above), `KEEP_ACP_INTEGRATION_FIXTURE=1` (keep the fixture config dir), `ACP_INTEGRATION_AGY` (agy binary, default `/usr/bin/agy`), `OPENCODE_BIN`, `OPENCODE_SERVER_PASSWORD`.
 
-Known live limitation: the headless question scenario is NOT VERIFIED LIVE (agy turn duration/variability exceeds practical verification windows); treat its NOT PERFORMED as a known limitation, not a regression.
+Live verification 2026-12-25 (agy 1.6.3): the engine-level `question` check PASSES (elicitation/create is sent and completes on the accept path), and the interactive question flow also completes end-to-end under `opencode run` (the run client auto-cancels the created form; the elicitation is answered with an error and agy falls back to its numbered text question). The TUI rendering of plugin-created forms stays owner-verified only: an unrendered form used to hang the whole turn, which the five-minute form wait now bounds into the same text fallback. The headless question scenario is still NOT VERIFIED LIVE (agy turn duration/variability exceeds practical verification windows); treat its NOT PERFORMED as a known limitation, not a regression.
 
 No linter or formatter is configured. Style is enforced by convention (see below).
 
@@ -175,6 +175,18 @@ TOS, verification, and license notices bench the profile immediately. The bench 
 - [CODING_STANDARDS.md](CODING_STANDARDS.md) — Canonical judgement-call standards for the code-review Standards axis
 
 ## Verification & Governance
+
+### Agent Session Lifecycle
+
+Session Start (mandatory): read this contract, then `docs/VERIFICATION.md` for
+the verification events and the verify-once cache, and `GLOSSARY.md` before
+naming domain concepts; update the glossary when a term crystallises. Follow
+the Karpathy behavioral rules: think before coding, simplicity first
+(KISS/YAGNI), surgical edits, and goal-driven verification loops.
+
+Session End: confirm every check required for the change passes per
+`docs/VERIFICATION.md` (fast pre-commit run or full run) and record the
+verification evidence in the task report before handing off.
 
 ### Verification Pipeline
 
