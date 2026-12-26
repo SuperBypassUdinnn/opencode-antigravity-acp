@@ -553,7 +553,8 @@ relative imports, and `import type` for type-only imports.
   through `formatDoctorReport` and a custom `dialog.show` surface with a
   snapshot/staleness line. It is followed by a direct follow-up select offering
   "Open Settings", "Open Migrate", and "Close", plus a footer "Refresh" action
-  that loops to re-collect diagnostics. The on-demand collection
+  bound to `ctrl+r` that loops to re-collect diagnostics. The on-demand
+  collection
   omits optional fields whose value is undefined, since the RPC JSON encoder
   rejects explicitly-undefined keys. Every dashboard RPC handler output passes
   through the same JSON round-trip at registration, so no handler can emit an

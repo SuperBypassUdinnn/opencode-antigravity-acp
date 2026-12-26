@@ -149,6 +149,14 @@ function coerceSettingInput(view: SettingView, input: string): unknown {
   return input
 }
 
+/** Structural dialog surface for custom content: the render callback's
+ * element type is inferred from the caller's adapter instead of the host
+ * dialog's fixed JSX.Element signature. */
+interface WideContentDialog<Content> {
+  show(render: () => Content, onClose?: () => void): void
+  set(options: Parameters<UI["dialog"]["set"]>[0]): void
+}
+
 /** Repository-local equivalent of the shared `showWideContent` helper
  * (`~/.config/opencode/plugins/lib/tui-dashboard.ts` is outside this package
  * and cannot be imported portably). Opens a wide, centered custom dialog
@@ -157,7 +165,7 @@ function coerceSettingInput(view: SettingView, input: string): unknown {
  * `render` must return a host-native JSX element; a bare string crashes the
  * OpenTUI renderer. */
 async function showWideContent<Content = unknown>(
-  dialog: Pick<UI["dialog"], "show" | "set">,
+  dialog: WideContentDialog<Content>,
   options: { render: () => Content; size?: "medium" | "large" | "xlarge"; centered?: boolean },
 ): Promise<void> {
   const { size = "xlarge", centered = true } = options
