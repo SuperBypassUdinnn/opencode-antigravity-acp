@@ -98,6 +98,12 @@ src/
     │   ├── runtime-manager.ts       # ProfileRuntimeManager, per-profile stacks
     │   ├── service.ts               # ProfileService (CRUD, bindings)
     │   └── store.ts                 # SessionProfileStore
+    ├── deid/
+    │   ├── contract.ts        # Neutral capability and decision types (host-free)
+    │   ├── vault.ts           # Vendored read-only vault core (loadVault, buildMaps)
+    │   ├── transform.ts       # Vendored DeidEngine (buildEngine, pseudonymize/restore)
+    │   ├── secrets.ts         # Vendored secret span detection and prefix compilation
+    │   └── secret-state.ts    # Vendored append-only secret shape store
     ├── settings-service.ts          # SettingsService (list/save/migrate)
     └── startup.ts                   # runStartup
 ```
