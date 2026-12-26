@@ -393,7 +393,7 @@ Keys: `config_version`, `profiles`, `default_profile`, `max_profiles`,
 `acp_aux_requests`, `acp_auto_compact_override`, `agy_path`, `acp_min_version`,
 `acp_sandbox`, `acp_idle_ms`, `acp_permission_fallback`, `acp_auto_approve`,
 `acp_mcp_scope`, `acp_gemini_dir`, `acp_mcp_include`, `acp_mcp_exclude`,
-`acp_max_concurrent_children`, `acp_thought_level`, `acp_tool_narration`, `debug`.
+`acp_max_concurrent_children`, `acp_thought_level`, `acp_tool_narration`, `acp_deid_integration`, `acp_deid_mode`, `debug`.
 
 `profiles`, `default_profile`, and `max_profiles` are user-config only.
 `max_profiles` defaults to 5 (range 1-10) and counts named profiles only;
