@@ -22,7 +22,6 @@ import type { ConfigDiagnostic, LoadedConfig } from "../plugin/config/loader"
 import type { DoctorReport } from "../plugin/doctor"
 import type { BackupInfo } from "../plugin/config/writer"
 import type { SettingView } from "../plugin/settings-service"
-import { renderWideContent } from "./view"
 
 export type DashboardArea = "status" | "profiles" | "quota" | "settings" | "doctor" | "migrate"
 
@@ -853,6 +852,10 @@ export async function showDoctor(ctx: DashboardContext): Promise<void> {
       return
     }
     const content = formatDoctorReport(report, now ? now() : Date.now())
+    // Load the OpenTUI JSX adapter only when the dialog opens; the host
+    // runtime supplies @opentui/solid as an optional peer, so keeping this
+    // dynamic leaves runtime consumers that never open the doctor free of it.
+    const { renderWideContent } = await import("./view")
     await showWideContent(ui.dialog, { render: () => renderWideContent(content) })
 
     let refreshRequested = false

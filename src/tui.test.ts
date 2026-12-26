@@ -987,9 +987,9 @@ describe("showDoctor", () => {
     ui.dialog.select.mockResolvedValueOnce("close")
 
     const pending = showDoctor(ctx)
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(ui.dialog.set).toHaveBeenCalledWith({ size: "xlarge", centered: true })
+    await vi.waitFor(() => {
+      expect(ui.dialog.set).toHaveBeenCalledWith({ size: "xlarge", centered: true })
+    })
     expect(closeDialog).toBeDefined()
     closeDialog!()
     await pending

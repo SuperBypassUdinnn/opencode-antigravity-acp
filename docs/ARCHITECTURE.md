@@ -405,8 +405,10 @@ is rendered through a custom `dialog.show` surface backed by a repository-local
 package and cannot be imported portably). The dialog content is a real OpenTUI
 JSX element (`<box><text>…</text></box>`) from `src/tui/view.tsx`, never a bare
 string, because OpenTUI rejects bare text at the dialog root; the package
-declares `@opentui/solid` and `solid-js` and compiles the view through the
-`@opentui/solid` JSX import source. Doctor states its snapshot timestamp and
+declares `@opentui/solid` as an optional peer dependency supplied by the
+OpenCode host, keeps `solid-js` as a runtime dependency, and compiles the view
+through the `@opentui/solid` JSX import source. The view module loads lazily
+when the dialog opens. Doctor states its snapshot timestamp and
 staleness, and follows it with a direct follow-up select offering
 "Open Settings", "Open Migrate", and "Close", plus a footer "Refresh" action
 bound to `ctrl+r` that re-collects diagnostics while letter keys stay available
