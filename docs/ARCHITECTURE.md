@@ -232,6 +232,30 @@ client that never rendered the created form previously hung the whole turn). An
 ordinary user cancellation still answers `cancel` so agy skips the question
 tool.
 
+### 13. Deid outbound masking and inbound restore
+
+When `acp_deid_integration` is enabled and `detectVault` finds a deid vault,
+`ProfileRuntimeManager.createStack` runs `createDeidActivation` before
+constructing the transport/runtime (fail-closed: a `DeidActivationError` on
+strict mode or a provisioning failure prevents stack creation). The activation
+provisions the agy hooks-adapter bundle into the persistent gemini root and
+builds the host engine whose shim-state file lives next to the heartbeat under
+`<geminiRoot>/antigravity-cli/plugin_data/deid-adapter/`.
+
+On every turn, `AcpRuntime.establishAndDispatch` applies the activation's
+outbound transform immediately after `filterReasoningParts` and before session
+planning: the system prompt and message contents are pseudonymized, and every
+later use (fresh-session establishment, prefix replay, commit contents) switches
+to the masked values. An engine() throw fails the turn before `conn.prompt` is
+dispatched. Auxiliary turns flow through the same path and are masked by
+construction.
+
+Every emitted session update passes through the activation's inbound transform
+inside `AcpConnection.emitUpdate` (a single choke point covering SSE-sourced and
+connection-synthetic updates). The transform restores only display fields and
+degrades to the original masked update with a diagnostic on failure; permission
+server requests never pass through it.
+
 Plugin observability: `configureFileSink` wires an always-on JSONL diagnostics
 file at `<stateDir>/logs/diagnostics.log` (directory 0700, file 0600). Every
 `warn` and `error` entry is appended there even when console and TUI logging

@@ -51,6 +51,10 @@ export interface AcpConnectionOptions {
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
   spawnProcess?: SpawnAcpProcess
   onServerRequest?: (req: AcpServerRequest) => void
+  // Optional inbound transform applied to every emitted session update inside
+  // emitUpdate (e.g. deid display restore). Failures degrade to the original
+  // update with a diagnostic; permission server requests never pass through it.
+  inboundTransform?: (update: AcpUpdate) => AcpUpdate
 }
 
 /** Setup (initialize handshake) cap: initialize must settle within 60 seconds. */
@@ -581,6 +585,18 @@ export class AcpConnection {
   }
 
   private emitUpdate(update: AcpUpdate): void {
+    let emitted: AcpUpdate = update
+    if (this.options.inboundTransform !== undefined) {
+      try {
+        emitted = this.options.inboundTransform(update)
+      } catch (error) {
+        this.onDiagnostic(
+          "warn",
+          "ACP: deid inbound transform failed; emitting the original update",
+          { error: error instanceof Error ? error.message : String(error) },
+        )
+      }
+    }
     const cbs = this.sessionSubscribers.get(update.sessionId)
     if (!cbs) {
       return
@@ -588,7 +604,7 @@ export class AcpConnection {
     // Snapshot so a subscriber that unsubscribes mid-turn cannot mutate the
     // set we are iterating.
     for (const cb of [...cbs]) {
-      cb(update)
+      cb(emitted)
     }
   }
 

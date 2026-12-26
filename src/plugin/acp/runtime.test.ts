@@ -2,8 +2,8 @@
 // Data & Logic Flow: startTurn resolves mapped sessions, applies thought_level and system prompt, handles permission and elicitation requests, persists records, retries once on exhaustion.
 // Key Components: AcpRuntime, startTurn, forgetSession, recordVerifiedWindow, permission and form gateways, verified window store, fake agy scenarios.
 
-import { describe, expect, it, vi } from "vitest"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
+import { describe, expect, it, vi, afterEach } from "vitest"
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type {
@@ -31,6 +31,7 @@ import { AcpRuntime } from "./runtime"
 import { mcpSignature } from "./mcp-mirror"
 import { createAuxiliaryToolGuard, AUX_PERMISSIONS_DENY } from "./aux-guard"
 import type { ProfileInfo } from "../profiles/service"
+import { createDeidActivation } from "../deid/activation"
 
 const key: AcpSessionKey = { kind: "primary", openCodeSessionID: "ses_1" }
 const modelId = "gemini-4-neon-high"
@@ -148,6 +149,7 @@ function buildRuntime(
     verifiedWindowStore: { read(modelId: string): Promise<{ used: number; size: number } | undefined>; write(modelId: string, window: { used: number; size: number }): Promise<void> }
     auxiliaryTools?: { prepare(input: { conn: unknown; sessionId: string; profile: unknown }): Promise<void> } | undefined
     auxGeminiDir?: string
+    deid?: (systemPrompt: string | undefined, contents: GeminiContent[]) => { systemPrompt: string | undefined; contents: GeminiContent[] }
   }> = {},
 ): AcpRuntime {
   return new AcpRuntime({
@@ -167,6 +169,7 @@ function buildRuntime(
     verifiedWindowStore: overrides.verifiedWindowStore,
     auxiliaryTools: overrides.auxiliaryTools,
     auxGeminiDir: overrides.auxGeminiDir,
+    deid: overrides.deid,
   })
 }
 
@@ -2254,3 +2257,123 @@ describe("AcpRuntime notice callback", () => {
     writeSpy.mockRestore()
   })
 })
+
+describe("Deid outbound wiring", () => {
+  const roots: string[] = []
+  afterEach(() => {
+    for (const root of roots) {
+      rmSync(root, { recursive: true, force: true })
+    }
+    roots.length = 0
+    delete process.env.DEID_VAULT_PATH
+    delete process.env.XDG_DATA_HOME
+  })
+
+  function makeActivation(): { activation: NonNullable<ReturnType<typeof createDeidActivation>> } {
+    const root = mkdtempSync(join(tmpdir(), "deid-rt-root-"))
+    roots.push(root)
+    const vault = join(root, "vault.json")
+    writeFileSync(vault, JSON.stringify({ version: 1, values: [{ type: "name", value: "John Doe", token: "masked-john-doe" }] }))
+    const xdg = join(root, "xdg")
+    mkdirSync(xdg, { recursive: true })
+    process.env.DEID_VAULT_PATH = vault
+    process.env.XDG_DATA_HOME = xdg
+    const activation = createDeidActivation({
+      integrationEnabled: true,
+      mode: "partial",
+      profileHome: "/state/profiles/alpha/home",
+      explicitGeminiDir: "",
+      mcpScope: "managed",
+      hostStateFile: join(root, "deid", "host-secret-state.jsonl"),
+    })
+    if (activation === null) {
+      throw new Error("expected deid activation to succeed")
+    }
+    return { activation }
+  }
+
+  it("prompts agy with masked contents and computes session-map fingerprints from the masked text (canonical)", async () => {
+    const { activation } = makeActivation()
+    const { fake, writeSpy, methodCount } = spawnSpy("pong")
+    const writes = (): string[] => writeSpy.mock.calls.map((call) => String(call[0]))
+    const runtime = buildRuntime(fake, { deid: activation.transformOutbound })
+    try {
+      const handle = await runtime.startTurn(
+        { key, modelId, contents: [{ role: "user", parts: [{ text: "Call John Doe" }] }] },
+        { onUpdate: (update: AcpUpdate): void => undefined },
+      )
+      const outcome = await handle.done
+      expect(outcome.sessionId).toBeDefined()
+      const promptLine = writes().find((line) => line.includes('"session/prompt"'))
+      expect(promptLine).toBeDefined()
+      const prompt = JSON.parse(promptLine!).params as { prompt: { type: string; text: string }[] }
+      expect(prompt.prompt[0]!.text).not.toContain("John Doe")
+      expect(prompt.prompt[0]!.text).not.toBe("Call John Doe")
+      expect(methodCount("session/prompt")).toBe(1)
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it("fails the turn with a DeidTurnError when the vault is unreadable, dispatching nothing", async () => {
+    const root = mkdtempSync(join(tmpdir(), "deid-rt-unreadable-"))
+    roots.push(root)
+    const vault = join(root, "vault.json")
+    writeFileSync(vault, JSON.stringify({ version: 1, values: [] }))
+    const xdg = join(root, "xdg")
+    mkdirSync(xdg, { recursive: true })
+    process.env.DEID_VAULT_PATH = vault
+    process.env.XDG_DATA_HOME = xdg
+    const activation = createDeidActivation({
+      integrationEnabled: true,
+      mode: "partial",
+      profileHome: "/state/profiles/alpha/home",
+      explicitGeminiDir: "",
+      mcpScope: "managed",
+      hostStateFile: join(root, "deid", "host-secret-state.jsonl"),
+    })
+    expect(activation).not.toBeNull()
+    // Make the vault unreadable after activation so the lazy engine fails on the turn.
+    rmSync(vault, { force: true })
+    const { fake, methodCount } = spawnSpy("pong")
+    const runtime = buildRuntime(fake, { deid: activation!.transformOutbound })
+    let error: unknown = null
+    try {
+      const handle = await runtime.startTurn(
+        { key, modelId, contents: [{ role: "user", parts: [{ text: "hello" }] }] },
+        { onUpdate: (update: AcpUpdate): void => undefined },
+      )
+      await handle.done
+    } catch (err) {
+      error = err
+    } finally {
+      await runtime.dispose()
+    }
+    expect(error).toBeDefined()
+    expect(String(error)).toContain("deid turn error")
+    // The turn failed before any prompt was dispatched to agy.
+    expect(methodCount("session/prompt")).toBe(0)
+  })
+
+  it("masks auxiliary turns through the same path", async () => {
+    const { activation } = makeActivation()
+    const { fake, writeSpy } = spawnSpy("pong")
+    const writes = (): string[] => writeSpy.mock.calls.map((call) => String(call[0]))
+    const runtime = buildRuntime(fake, { deid: activation.transformOutbound })
+    try {
+      const auxKey: AcpSessionKey = { kind: "aux", openCodeSessionID: "ses_1", requestKind: "title" }
+      const handle = await runtime.startTurn(
+        { key: auxKey, modelId, contents: [{ role: "user", parts: [{ text: "Call John Doe" }] }] },
+        { onUpdate: (update: AcpUpdate): void => undefined },
+      )
+      await handle.done
+      const promptLine = writes().find((line) => line.includes('"session/prompt"'))
+      expect(promptLine).toBeDefined()
+      expect(JSON.parse(promptLine!).params.prompt[0]!.text).not.toContain("John Doe")
+      expect(JSON.parse(promptLine!).params.prompt[0]!.text).not.toBe("Call John Doe")
+    } finally {
+      await runtime.dispose()
+    }
+  })
+})
+

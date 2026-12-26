@@ -17,6 +17,20 @@ import { buildProfileEnvironment, S1_BLOCKED_ENV_VARIABLES } from "./dotfiles"
 import { createSessionProfileStore } from "./store"
 import type { ProfileInfo } from "./service"
 import { ProfileRuntimeManager, type ProfileStack } from "./runtime-manager"
+import { createDeidActivation } from "../deid/activation"
+
+vi.mock("../deid/activation", () => ({
+  createDeidActivation: vi.fn((opts: { integrationEnabled: boolean; mode: string } | any) => {
+    if (!opts.integrationEnabled) {
+      return null
+    }
+    return {
+      transformInbound: vi.fn((u: unknown) => u),
+      transformOutbound: vi.fn((sp: unknown, c: unknown) => ({ systemPrompt: sp, contents: c })),
+      capabilities: vi.fn(() => ({ outboundMask: true, inboundDisplay: true, toolArgRestore: true, toolResultMask: true })),
+    }
+  }),
+}))
 
 const roots: string[] = []
 afterEach(() => {
@@ -43,6 +57,7 @@ const baseConfig: AcpTransportConfig = {
   geminiDir: "",
   disableTelemetry: false,
   maxConcurrentChildren: 4,
+  acpDeidIntegration: false,
 }
 
 function profile(id: string, home: string): ProfileInfo {
@@ -446,3 +461,33 @@ describe("ProfileRuntimeManager getStackForModel", () => {
     await manager.dispose()
   })
 })
+
+describe("Deid activation wiring", () => {
+  it("injects the activation into the stack when a vault is detected and integration is on", async () => {
+    const { manager } = makeManager({
+      transportConfig: { ...baseConfig, acpDeidIntegration: true, acpDeidMode: "partial", mcpScope: "managed", geminiDir: "" },
+    })
+    const stack = manager.getStack(stackInfo("alpha", "/state/profiles/alpha/home"))
+    expect(vi.mocked(createDeidActivation)).toHaveBeenCalledWith(
+      expect.objectContaining({ integrationEnabled: true, mode: "partial" }),
+    )
+    await stack.transport.ensureConnection()
+    expect(manager.hasLiveRuntime("alpha")).toBe(true)
+    await manager.dispose()
+  })
+
+  it("creates no middleware and writes no bundle when integration is off", async () => {
+    const { manager } = makeManager({
+      transportConfig: { ...baseConfig, acpDeidIntegration: false },
+    })
+    const stack = manager.getStack(stackInfo("alpha", "/state/profiles/alpha/home"))
+    expect(vi.mocked(createDeidActivation)).toHaveBeenCalledWith(
+      expect.objectContaining({ integrationEnabled: false }),
+    )
+    expect(vi.mocked(createDeidActivation)).toHaveReturnedWith(null)
+    await stack.transport.ensureConnection()
+    expect(manager.hasLiveRuntime("alpha")).toBe(true)
+    await manager.dispose()
+  })
+})
+

@@ -27,6 +27,8 @@ import { createVerifiedWindowStore } from "../acp/verified-window"
 import type { AcpRequestKind, FormGateway, McpCatalog, PermissionGateway, SessionIdentity } from "../acp/ports"
 import { sessionKeyId } from "../acp/ports"
 import { createAuxiliaryToolGuard } from "../acp/aux-guard"
+import { createDeidActivation } from "../deid/activation"
+import { resolvePluginPaths } from "../paths"
 import { createSessionProfileStore, type SessionProfileStore } from "./store"
 import { buildProfileEnvironment } from "./dotfiles"
 import type { ProfileInfo } from "./service"
@@ -272,6 +274,20 @@ export class ProfileRuntimeManager {
       geminiDir = ""
     }
     const config: AcpTransportConfig = { ...this.transportConfig, spawnEnv, mcpScope, geminiDir }
+    // Deid activation is wired before the transport/runtime are constructed so a
+    // provisioning failure fails stack creation with DeidActivationError
+    // (spec 4.2 fail-closed). explicitGeminiDir / mcpScope are the same resolved
+    // values the stack passes to the transport; the shim state file lives next to
+    // the heartbeat written by provisionHooksBundle under the same dataDir.
+    const paths = resolvePluginPaths(this.baseEnv, profile.home)
+    const activation = createDeidActivation({
+      integrationEnabled: config.acpDeidIntegration ?? true,
+      mode: config.acpDeidMode ?? "partial",
+      profileHome: profile.home,
+      explicitGeminiDir: geminiDir,
+      mcpScope,
+      hostStateFile: join(paths.stateDir, "deid", "host-secret-state.jsonl"),
+    })
     // AcpRuntime requires non-optional gateways; fall back to safe defaults
     // (deny-all permission, empty catalog) when the manager was built without
     // them. AcpTransport applies its own defaults for undefined gateways.
@@ -303,6 +319,8 @@ export class ProfileRuntimeManager {
       verifiedWindowStore,
       auxiliaryTools,
       auxGeminiDir,
+      deid: activation?.transformOutbound,
+      inboundTransform: activation?.transformInbound,
       // Bench this profile when the runtime surfaces a benching notice. The
       // health store persists it so the bench survives restarts and disposal.
       onNotice: (notice: AcpNotice): void => {

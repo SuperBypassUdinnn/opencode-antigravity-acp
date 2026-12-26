@@ -1198,3 +1198,66 @@ describe("AcpConnection spawn environment", () => {
     await connection.close()
   })
 })
+
+describe("Deid inbound wiring", () => {
+  it("routes every emitted session update through inboundTransform, including synthetic tool_call_update", async () => {
+    const transform = vi.fn((update: AcpUpdate) => ({
+      ...update,
+      update: { ...update.update, sessionUpdate: `xform:${String(update.update["sessionUpdate"])}` },
+    }))
+    const fake = createFakeAgy("catalog")
+    const connection = await AcpConnection.spawn({
+      ...spawnOpts({ spawnProcess: () => fake }),
+      inboundTransform: transform,
+    })
+    const updates: AcpUpdate[] = []
+    connection.subscribeUpdate("s1", (u) => updates.push(u))
+    const out = fake.stdout as unknown as NodeJS.WritableStream
+    const notify = (sessionUpdate: string, update: Record<string, unknown> = {}): void => {
+      out.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: "s1", update: { sessionUpdate, ...update } },
+        }) + "\n",
+      )
+    }
+    notify("agent_message_chunk", { content: { type: "text", text: "hello" } })
+    notify("tool_call_update", { toolCallId: "call_1", status: "completed" })
+    expect(updates).toHaveLength(2)
+    expect(updates[0]!.update["sessionUpdate"]).toBe("xform:agent_message_chunk")
+    expect(updates[1]!.update["sessionUpdate"]).toBe("xform:tool_call_update")
+    expect(transform).toHaveBeenCalledTimes(2)
+    await connection.close()
+  })
+
+  it("emits the original update and a diagnostic when inboundTransform throws", async () => {
+    const diagnostics: string[] = []
+    const transform = vi.fn(() => {
+      throw new Error("transform failed")
+    })
+    const fake = createFakeAgy("catalog")
+    const connection = await AcpConnection.spawn({
+      ...spawnOpts({ spawnProcess: () => fake }),
+      inboundTransform: transform,
+      onDiagnostic: (_level, message) => diagnostics.push(message),
+    })
+    const updates: AcpUpdate[] = []
+    connection.subscribeUpdate("s1", (u) => updates.push(u))
+    const out = fake.stdout as unknown as NodeJS.WritableStream
+    out.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } } },
+      }) + "\n",
+    )
+    expect(updates).toHaveLength(1)
+    // The original (masked) update is emitted, not the transformed one.
+    expect(updates[0]!.update["sessionUpdate"]).toBe("agent_message_chunk")
+    expect(transform).toHaveBeenCalledTimes(1)
+    expect(diagnostics.some((m) => m.includes("deid inbound transform failed"))).toBe(true)
+    await connection.close()
+  })
+})
+

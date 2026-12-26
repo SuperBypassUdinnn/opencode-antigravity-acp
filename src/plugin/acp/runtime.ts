@@ -136,6 +136,16 @@ export interface AcpRuntimeOptions {
   // directory with deny-all settings, so aux sessions are tool-free while
   // sharing the profile's HOME credentials (S7).
   auxGeminiDir?: string
+  // Outbound deid transform (system prompt + contents masking) applied to every
+  // turn in establishAndDispatch. Undefined when deid is not active: zero
+  // behavior change.
+  deid?: (systemPrompt: string | undefined, contents: GeminiContent[]) => {
+    systemPrompt: string | undefined
+    contents: GeminiContent[]
+  }
+  // Inbound deid transform (display restore) applied to every emitted session
+  // update inside emitUpdate. Undefined when deid is not active.
+  inboundTransform?: (update: AcpUpdate) => AcpUpdate
 }
 
 export interface AcpTurnInput {
@@ -278,6 +288,14 @@ export class AcpRuntime {
   // Last applied session config values per agy session id, so a reused session
   // only receives `session/set_config_option` for values that changed.
   private readonly appliedConfig = new Map<string, { thoughtLevel?: string; mode?: string }>()
+  // Outbound deid transform applied to every turn; undefined when deid is off.
+  private readonly deid?: (systemPrompt: string | undefined, contents: GeminiContent[]) => {
+    systemPrompt: string | undefined
+    contents: GeminiContent[]
+  }
+  // Inbound deid transform applied to every emitted session update; undefined
+  // when deid is off.
+  private readonly inboundTransform?: (update: AcpUpdate) => AcpUpdate
   // Permission requests currently awaiting a gateway decision, keyed by agy
   // session id and then by JSON-RPC request id so concurrent requests from
   // parallel tool calls stay independent. While a request is pending, a tool
@@ -304,6 +322,8 @@ export class AcpRuntime {
     this.verifiedWindowStore = opts.verifiedWindowStore
     this.auxiliaryTools = opts.auxiliaryTools
     this.auxGeminiDir = opts.auxGeminiDir
+    this.deid = opts.deid
+    this.inboundTransform = opts.inboundTransform
   }
 
   /**
@@ -799,6 +819,13 @@ export class AcpRuntime {
     // before any fingerprint is computed (spec D7, 10).
     const contents = filterReasoningParts(input.contents)
 
+    // Deid outbound injection: mask the system prompt and contents before any
+    // plan or prompt is computed from them. An engine() throw propagates and
+    // fails the turn before conn.prompt is dispatched (spec section 7).
+    const deidTurn: { systemPrompt: string | undefined; contents: GeminiContent[] } = this.deid
+      ? this.deid(input.systemPrompt, contents)
+      : { systemPrompt: input.systemPrompt, contents }
+
     // Restore the persisted record so the plan uses the stored fingerprints and
     // agy session id instead of the in-memory map alone. Applies to primary and
     // auxiliary keys alike, each persisted under its own keyed id. A storage
@@ -818,7 +845,7 @@ export class AcpRuntime {
       })
     }
 
-    const plan = this.sessionMap.planTurn(key, contents)
+    const plan = this.sessionMap.planTurn(key, deidTurn.contents)
     // Resolve the MCP list once per agy session; every session establishment
     // path in this turn reuses the same resolved list.
     const mcpServers = await this.resolvedMcpServers()
@@ -843,7 +870,7 @@ export class AcpRuntime {
         const info = await this.establishFreshSession(
           conn,
           this.cwd,
-          input.systemPrompt,
+          deidTurn.systemPrompt,
           systemPromptSupported,
           mcpServers,
         )
@@ -873,7 +900,7 @@ export class AcpRuntime {
         }
         // Commit only the delivered prefix (the replayed transcript). The
         // current message is committed in commitTurn once the prompt settles.
-        this.sessionMap.commitFresh(key, info.sessionId, info.models.currentModelId, contents.slice(0, -1))
+        this.sessionMap.commitFresh(key, info.sessionId, info.models.currentModelId, deidTurn.contents.slice(0, -1))
       } else {
         const mapped = this.sessionMap.get(key)
         if (mapped && !wasRespawned) {
@@ -925,7 +952,7 @@ export class AcpRuntime {
             const info = await this.establishFreshSession(
               conn,
               this.cwd,
-              input.systemPrompt,
+              deidTurn.systemPrompt,
               systemPromptSupported,
               mcpServers,
             )
@@ -933,11 +960,11 @@ export class AcpRuntime {
             await conn.setModel(sessionId, input.modelId, info.models.availableModels)
             await this.applyTurnConfig(conn, sessionId, input)
             newDeltaModelId = info.models.currentModelId
-            if (contents.length > 0) {
+            if (deidTurn.contents.length > 0) {
               let replayNotice: string | null = null
               await conn.prompt(
                 sessionId,
-                geminiPartsToAcpBlocks(contents.slice(0, -1).flatMap((content) => content.parts)),
+                geminiPartsToAcpBlocks(deidTurn.contents.slice(0, -1).flatMap((content) => content.parts)),
                 (update) => {
                   if (replayNotice !== null) return
                   const noticeText = noticeTextFromUpdate(update)
@@ -954,19 +981,19 @@ export class AcpRuntime {
                 throw new Error(replayNotice)
               }
             }
-            const last = contents[contents.length - 1]
+            const last = deidTurn.contents[deidTurn.contents.length - 1]
             promptBlocks = last ? geminiPartsToAcpBlocks(last.parts) : []
             // Commit only the delivered prefix (the replayed transcript). The
             // current message is committed in commitTurn once the prompt
             // settles, so a failed load/replay leaves the mapping unchanged.
-            this.sessionMap.commitFresh(key, sessionId, info.models.currentModelId, contents.slice(0, -1))
+            this.sessionMap.commitFresh(key, sessionId, info.models.currentModelId, deidTurn.contents.slice(0, -1))
             committed = true
           }
         } else {
           const info = await this.establishFreshSession(
             conn,
             this.cwd,
-            input.systemPrompt,
+            deidTurn.systemPrompt,
             systemPromptSupported,
             mcpServers,
           )
@@ -1122,7 +1149,7 @@ export class AcpRuntime {
       }
     })()
 
-    return { sessionId, plan, committed, newDeltaModelId, contents, mcpServers, promptPromise }
+    return { sessionId, plan, committed, newDeltaModelId, contents: deidTurn.contents, mcpServers, promptPromise }
   }
 
   /**
@@ -1484,6 +1511,7 @@ export class AcpRuntime {
         onDiagnostic: this.onDiagnostic,
         spawnProcess: this.spawnProcess,
         onServerRequest: (req) => void this.handleServerRequest(req),
+        inboundTransform: this.inboundTransform,
       }
       const connection = await AcpConnection.spawn(opts)
       this.spawnPromise = null
@@ -1549,6 +1577,7 @@ export class AcpRuntime {
         onDiagnostic: this.onDiagnostic,
         spawnProcess: this.spawnProcess,
         onServerRequest: (req) => void this.handleAuxiliaryServerRequest(req),
+        inboundTransform: this.inboundTransform,
       }
       const connection = await AcpConnection.spawn(opts)
       this.auxiliarySpawnPromise = null

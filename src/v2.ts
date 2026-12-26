@@ -267,6 +267,8 @@ export const AntigravityV2Plugin = Plugin.define({
       acp_thought_level: acpConfig.acp_thought_level,
       toolNarration: narrationMode,
       auxRequests: acpConfig.acp_aux_requests,
+      acpDeidIntegration: acpConfig.acp_deid_integration,
+      acpDeidMode: acpConfig.acp_deid_mode,
       ...(toolParts ? { toolParts } : {}),
       formsAvailable,
       onDiagnostic,
