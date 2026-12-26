@@ -2,11 +2,10 @@
 // Data & Logic Flow: vitest suites provision into OS temp dirs, assert exact hooks.json commands with single-quoted baked paths, 0700 dirs, byte-identical re-provisioning, and DeidActivationError diagnostics from resolveShimJsPath/resolveGeminiRoot.
 // Key Components: provisionHooksBundle, resolveShimJsPath, resolveGeminiRoot, DeidActivationError
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, beforeEach, afterEach } from "vitest"
 import {
   existsSync,
   mkdtempSync,
-  mkdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -15,7 +14,23 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { managedGeminiDir } from "../config/schema"
 import { DeidActivationError, provisionHooksBundle, resolveGeminiRoot, resolveShimJsPath } from "./provision"
+
+let originalXdgDataHome: string | undefined
+
+beforeEach(() => {
+  originalXdgDataHome = process.env.XDG_DATA_HOME
+  process.env.XDG_DATA_HOME = tempDir("xdg")
+})
+
+afterEach(() => {
+  if (originalXdgDataHome === undefined) {
+    delete process.env.XDG_DATA_HOME
+  } else {
+    process.env.XDG_DATA_HOME = originalXdgDataHome
+  }
+})
 
 function tempDir(label: string): string {
   return mkdtempSync(join(tmpdir(), `opencode-deid-task6-${label}-`))
@@ -123,23 +138,19 @@ describe("resolveShimJsPath", () => {
 
 describe("resolveGeminiRoot", () => {
   it("resolveGeminiRoot rejects isolated and inherit scopes with an explicit diagnostic", () => {
-    const profileHome = tempDir("home")
     for (const scope of ["isolated", "inherit"]) {
       expect(() =>
-        resolveGeminiRoot({ profileHome, explicitGeminiDir: "", mcpScope: scope }),
+        resolveGeminiRoot({ explicitGeminiDir: "", mcpScope: scope }),
       ).toThrow(DeidActivationError)
     }
-    rmSync(profileHome, { recursive: true, force: true })
   })
 
-  it("resolveGeminiRoot uses explicitGeminiDir for custom scopes and <profileHome>/.gemini for managed", () => {
-    const profileHome = tempDir("home2")
+  it("resolveGeminiRoot uses explicitGeminiDir for custom scopes and managedGeminiDir() for managed", () => {
     expect(
-      resolveGeminiRoot({ profileHome, explicitGeminiDir: "/custom/gemini", mcpScope: "isolated" }),
+      resolveGeminiRoot({ explicitGeminiDir: "/custom/gemini", mcpScope: "isolated" }),
     ).toBe("/custom/gemini")
-    expect(resolveGeminiRoot({ profileHome, explicitGeminiDir: "", mcpScope: "managed" })).toBe(
-      join(profileHome, ".gemini"),
+    expect(resolveGeminiRoot({ explicitGeminiDir: "", mcpScope: "managed" })).toBe(
+      managedGeminiDir(),
     )
-    rmSync(profileHome, { recursive: true, force: true })
   })
 })

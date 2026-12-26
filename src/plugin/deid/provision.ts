@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
+import { managedGeminiDir } from "../config/schema"
 import { DeidActivationError } from "./engine-host"
 export { DeidActivationError }
 
@@ -40,7 +41,6 @@ export function resolveShimJsPath(fromUrl: string): string {
 }
 
 export function resolveGeminiRoot(opts: {
-  profileHome: string
   explicitGeminiDir: string
   mcpScope: string
 }): string {
@@ -48,7 +48,7 @@ export function resolveGeminiRoot(opts: {
     return opts.explicitGeminiDir
   }
   if (opts.mcpScope === "managed") {
-    return join(opts.profileHome, ".gemini")
+    return managedGeminiDir()
   }
   throw new DeidActivationError(
     `deid activation failed: mcp scope "${opts.mcpScope}" cannot guarantee a persistent gemini root in phase 1; use acp_mcp_scope "managed" or set acp_gemini_dir`,

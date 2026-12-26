@@ -407,7 +407,10 @@ and the shim data dir (`DEID_SHIM_STATE`/`DEID_SHIM_HEARTBEAT` home) at mode 070
 single-quoted `DEID_VAULT_PATH`/`DEID_SHIM_STATE`/`DEID_SHIM_HEARTBEAT`/`node` baked values, timeout 25)
 for the `sh -c` inline-env form, and resolves the shim via `resolveShimJsPath` (`dist/src/plugin/deid/shim.js`
 nearest the package.json ancestor of `import.meta.url`) and the root via `resolveGeminiRoot`
-(`acp_gemini_dir` or `<profileHome>/.gemini` for the managed scope; `isolated`/`inherit` are rejected).
+(`acp_gemini_dir` for the custom scope; `managedGeminiDir()` —
+$XDG_DATA_HOME/opencode/antigravity-acp/gemini, fallback
+~/.local/share/opencode/antigravity-acp/gemini, one persistent root shared
+across profiles — for the managed scope; `isolated`/`inherit` are rejected).
 Rewrite is idempotent and byte-identical.
 
 ## V2 Provider Registration (`src/v2.ts`)
