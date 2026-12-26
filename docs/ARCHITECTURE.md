@@ -106,7 +106,9 @@ src/
     │   ├── secret-state.ts    # Vendored append-only secret shape store
     │   ├── engine-host.ts     # Host engine lifecycle: vault detection, shim state merge, fail-closed errors
     │   ├── outbound.ts        # Outbound transform: system prompt and contents masking for ACP turns
-    │   └── inbound.ts         # Inbound transform: display-side restore of masked session updates plus the cross-chunk placeholder restorer
+    │   ├── inbound.ts         # Inbound transform: display-side restore of masked session updates plus the cross-chunk placeholder restorer
+    │   ├── shim-core.ts       # Pure PreToolUse/PostToolUse decisions plus heartbeat records
+    │   └── shim.ts            # Executable shim entry: stdin JSON in, decision JSON out
     ├── settings-service.ts          # SettingsService (list/save/migrate)
     └── startup.ts                   # runStartup
 ```
