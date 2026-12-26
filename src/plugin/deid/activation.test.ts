@@ -8,6 +8,9 @@
 // Key Components: createDeidActivation, DeidActivation, DeidActivationError
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
 import { createDeidActivation, type DeidActivation } from "./activation"
 import * as engineHost from "./engine-host"
 import * as provision from "./provision"
@@ -128,19 +131,26 @@ describe("createDeidActivation", () => {
   })
 
   it("returns an activation whose capabilities are outboundMask+inboundDisplay+toolArgRestore+toolResultMask true (partial set)", () => {
-    const activation = createDeidActivation(baseOpts)
-    expect(activation).not.toBe(null)
-    const a = activation as DeidActivation
-    expect(typeof a.transformOutbound).toBe("function")
-    expect(typeof a.transformInbound).toBe("function")
-    expect(typeof a.capabilities).toBe("function")
-    expect(a.capabilities()).toEqual({
-      outboundMask: true,
-      inboundDisplay: true,
-      toolArgRestore: true,
-      toolResultMask: true,
-    })
-    expect(vi.mocked(provision.provisionHooksBundle)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(engineHost.createHostEngine)).toHaveBeenCalledTimes(1)
+    const root = mkdtempSync(join(tmpdir(), "deid-act-cap-"))
+    const shimJsPath = join(root, "stub-shim.js")
+    writeFileSync(shimJsPath, "")
+    try {
+      const activation = createDeidActivation({ ...baseOpts, shimJsPath })
+      expect(activation).not.toBe(null)
+      const a = activation as DeidActivation
+      expect(typeof a.transformOutbound).toBe("function")
+      expect(typeof a.transformInbound).toBe("function")
+      expect(typeof a.capabilities).toBe("function")
+      expect(a.capabilities()).toEqual({
+        outboundMask: true,
+        inboundDisplay: true,
+        toolArgRestore: true,
+        toolResultMask: true,
+      })
+      expect(vi.mocked(provision.provisionHooksBundle)).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(engineHost.createHostEngine)).toHaveBeenCalledTimes(1)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

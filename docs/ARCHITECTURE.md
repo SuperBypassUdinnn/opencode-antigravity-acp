@@ -441,6 +441,9 @@ nearest the package.json ancestor of `import.meta.url`) and the root via `resolv
 $XDG_DATA_HOME/opencode/antigravity-acp/gemini, fallback
 ~/.local/share/opencode/antigravity-acp/gemini, one persistent root shared
 across profiles — for the managed scope; `isolated`/`inherit` are rejected).
+createDeidActivation accepts an optional shimJsPath; when provided it is used
+verbatim (activation tests inject a stub so they never depend on the dist build
+artifact), otherwise resolveShimJsPath resolves dist/src/plugin/deid/shim.js.
 Rewrite is idempotent and byte-identical.
 
 ## V2 Provider Registration (`src/v2.ts`)

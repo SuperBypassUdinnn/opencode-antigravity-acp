@@ -34,6 +34,7 @@ export function createDeidActivation(opts: {
   explicitGeminiDir: string
   mcpScope: string
   hostStateFile: string
+  shimJsPath?: string
 }): DeidActivation | null {
   if (!opts.integrationEnabled) {
     return null
@@ -49,7 +50,7 @@ export function createDeidActivation(opts: {
   }
   // Fail-closed: any provisioning failure throws before the stack is usable and
   // leaves no partial bundle state that later reads as active.
-  const shimJsPath = resolveShimJsPath(import.meta.url)
+  const shimJsPath = opts.shimJsPath ?? resolveShimJsPath(import.meta.url)
   const geminiRoot = resolveGeminiRoot({
     explicitGeminiDir: opts.explicitGeminiDir,
     mcpScope: opts.mcpScope,

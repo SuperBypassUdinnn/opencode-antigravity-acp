@@ -127,7 +127,7 @@ describe("provisionHooksBundle", () => {
 })
 
 describe("resolveShimJsPath", () => {
-  it("resolveShimJsPath throws DeidActivationError when dist/src/plugin/deid/shim.js is absent", () => {
+  it("resolveShimJsPath throws DeidActivationError when the shim file is absent", () => {
     const fakeRoot = tempDir("pkgroot")
     writeFileSync(join(fakeRoot, "package.json"), '{"name":"fake-pkg"}')
     const fromUrl = new URL("file://" + join(fakeRoot, "src", "plugin", "deid", "x.test.ts")).href

@@ -2272,6 +2272,8 @@ describe("Deid outbound wiring", () => {
   function makeActivation(): { activation: NonNullable<ReturnType<typeof createDeidActivation>> } {
     const root = mkdtempSync(join(tmpdir(), "deid-rt-root-"))
     roots.push(root)
+    const shim = join(root, "stub-shim.js")
+    writeFileSync(shim, "")
     const vault = join(root, "vault.json")
     writeFileSync(vault, JSON.stringify({ version: 1, values: [{ type: "name", value: "John Doe", token: "masked-john-doe" }] }))
     const xdg = join(root, "xdg")
@@ -2284,6 +2286,7 @@ describe("Deid outbound wiring", () => {
       profileHome: "/state/profiles/alpha/home",
       explicitGeminiDir: "",
       mcpScope: "managed",
+      shimJsPath: shim,
       hostStateFile: join(root, "deid", "host-secret-state.jsonl"),
     })
     if (activation === null) {
@@ -2318,6 +2321,8 @@ describe("Deid outbound wiring", () => {
   it("fails the turn with a DeidTurnError when the vault is unreadable, dispatching nothing", async () => {
     const root = mkdtempSync(join(tmpdir(), "deid-rt-unreadable-"))
     roots.push(root)
+    const shim = join(root, "stub-shim.js")
+    writeFileSync(shim, "")
     const vault = join(root, "vault.json")
     writeFileSync(vault, JSON.stringify({ version: 1, values: [] }))
     const xdg = join(root, "xdg")
@@ -2330,6 +2335,7 @@ describe("Deid outbound wiring", () => {
       profileHome: "/state/profiles/alpha/home",
       explicitGeminiDir: "",
       mcpScope: "managed",
+      shimJsPath: shim,
       hostStateFile: join(root, "deid", "host-secret-state.jsonl"),
     })
     expect(activation).not.toBeNull()
