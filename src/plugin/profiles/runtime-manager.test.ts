@@ -20,7 +20,7 @@ import { ProfileRuntimeManager, type ProfileStack } from "./runtime-manager"
 import { createDeidActivation } from "../deid/activation"
 
 vi.mock("../deid/activation", () => ({
-  createDeidActivation: vi.fn((opts: { integrationEnabled: boolean; mode: string } | any) => {
+  createDeidActivation: vi.fn((opts: { integrationEnabled: boolean; mode: "partial" | "strict" }) => {
     if (!opts.integrationEnabled) {
       return null
     }

@@ -68,6 +68,7 @@ src/
     │   ├── tool-display.ts          # native tool parts vs text narration mapping
     │   ├── transport.ts             # AcpTransport: SSE fetch to agy acp
     │   ├── testing/fake-agy.ts      # fake agy for integration tests
+    │   │                             # test doubles are typed without loophole casts (no `| any` unions)
     │   ├── types.ts
     │   └── verified-window.ts
     ├── compaction/
