@@ -342,16 +342,22 @@ for that profile, and cancelling returns to the dashboard menu without the
 refresh confirm, with no automatic profile selection and no `profileSelect`
 call from that path. A spawn-time settings save
 reports the pending condition factually (the saved key stays pending until the
-profile runtime is recreated) instead of instructing a restart. The doctor report is rendered through a custom `dialog.show` surface backed by
-a repository-local `showWideContent` helper (matching the shared helper
-semantics in `~/.config/opencode/plugins/lib/tui-dashboard.ts`, which lives
-outside this package and cannot be imported portably), states its snapshot
-timestamp and staleness, and follows it with a direct follow-up select offering
+profile runtime is recreated) instead of instructing a restart. The doctor report
+is rendered through a custom `dialog.show` surface backed by a repository-local
+`showWideContent` helper (matching the shared helper semantics in
+`~/.config/opencode/plugins/lib/tui-dashboard.ts`, which lives outside this
+package and cannot be imported portably). The dialog content is a real OpenTUI
+JSX element (`<box><text>…</text></box>`) from `src/tui/view.tsx`, never a bare
+string, because OpenTUI rejects bare text at the dialog root; the package
+declares `@opentui/solid` and `solid-js` and compiles the view through the
+`@opentui/solid` JSX import source. Doctor states its snapshot timestamp and
+staleness, and follows it with a direct follow-up select offering
 "Open Settings", "Open Migrate", and "Close", plus a footer "Refresh" action
-that re-collects diagnostics. Dashboard toasts use explicit variants (`success`
-for verified RPC outcomes and `info` for progress and cancel notices), with
-progress toasts emitted before primary and auxiliary login starts, quota reads,
-and doctor collection.
+bound to `ctrl+r` that re-collects diagnostics while letter keys stay available
+for select search. Dashboard toasts use explicit variants (`success` for
+verified RPC outcomes and `info` for progress and cancel notices), with progress
+toasts emitted before primary and auxiliary login starts, quota reads, and
+doctor collection.
 
 End-to-end coverage note: the packaged OpenCode harness
 (`script/test-opencode-package.mjs`) drives the real plugin entrypoint through

@@ -7,7 +7,12 @@
  * panels.ts: no host dialogs, no RPC, no credentials.
  */
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+
+vi.mock("@opentui/solid/jsx-dev-runtime", () => ({
+  jsxDEV: (type: string, props: Record<string, unknown>) => ({ type, props }),
+  Fragment: (props: { children?: unknown }) => props.children,
+}))
 
 import type { SettingView } from "../plugin/settings-service"
 import {

@@ -2,9 +2,10 @@
  * Dashboard panel helpers and action flows for the `/antigravity` TUI.
  *
  * Everything here is pure over an injected context `{ rpc; ui; location;
- * currentSessionID?; now? }`: host dialogs and toasts only, no JSX or web UI,
- * no client-side credential or token storage. Every panel action calls
- * dashboard RPC methods only and never imports native account modules.
+ * currentSessionID?; now? }`: host dialogs and toasts plus the text view
+ * adapter in `./view`, no web UI, no client-side credential or token storage.
+ * Every panel action calls dashboard RPC methods only and never imports native
+ * account modules.
  *
  * `rpc` is `ctx.client.rpc(AntigravityDashboardRpc)`, so each action talks to
  * the Task 13 dashboard RPC surface registered by `src/v2.ts`.
@@ -17,6 +18,7 @@ import type { ConfigDiagnostic, LoadedConfig } from "../plugin/config/loader"
 import type { DoctorReport } from "../plugin/doctor"
 import type { BackupInfo } from "../plugin/config/writer"
 import type { SettingView } from "../plugin/settings-service"
+import { renderWideContent } from "./view"
 
 export type DashboardArea = "status" | "profiles" | "quota" | "settings" | "doctor" | "migrate"
 
@@ -147,10 +149,12 @@ function coerceSettingInput(view: SettingView, input: string): unknown {
  * (`~/.config/opencode/plugins/lib/tui-dashboard.ts` is outside this package
  * and cannot be imported portably). Opens a wide, centered custom dialog
  * through `dialog.show`, restyles it with `dialog.set` unless closed
- * synchronously inside `dialog.show`, and resolves when `onClose` fires. */
-async function showWideContent(
+ * synchronously inside `dialog.show`, and resolves when `onClose` fires.
+ * `render` must return a host-native JSX element; a bare string crashes the
+ * OpenTUI renderer. */
+async function showWideContent<Content = unknown>(
   dialog: Pick<UI["dialog"], "show" | "set">,
-  options: { render: () => string; size?: "medium" | "large" | "xlarge"; centered?: boolean },
+  options: { render: () => Content; size?: "medium" | "large" | "xlarge"; centered?: boolean },
 ): Promise<void> {
   const { size = "xlarge", centered = true } = options
   let closed = false
@@ -837,7 +841,7 @@ export async function showDoctor(ctx: DashboardContext): Promise<void> {
       return
     }
     const content = formatDoctorReport(report, now ? now() : Date.now())
-    await showWideContent(ui.dialog, { render: () => content })
+    await showWideContent(ui.dialog, { render: () => renderWideContent(content) })
 
     let refreshRequested = false
     const choice = await ui.dialog.select({
@@ -849,7 +853,7 @@ export async function showDoctor(ctx: DashboardContext): Promise<void> {
       ],
       actions: [
         {
-          bind: "r",
+          bind: "ctrl+r",
           title: "Refresh",
           selection: "none",
           onTrigger: () => {

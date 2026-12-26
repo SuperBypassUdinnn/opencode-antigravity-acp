@@ -16,6 +16,11 @@
 
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 
+vi.mock("@opentui/solid/jsx-dev-runtime", () => ({
+  jsxDEV: (type: string, props: Record<string, unknown>) => ({ type, props }),
+  Fragment: (props: { children?: unknown }) => props.children,
+}))
+
 import type { AntigravityDashboardRpc } from "./plugin/dashboard-rpc"
 import type { RpcClient } from "@opencode/client"
 import type { DashboardContext } from "./tui/panels"
@@ -34,6 +39,19 @@ import {
 } from "./tui/panels"
 
 const now = 1_700_000_000_000
+
+type RenderedNode = { type?: string; props?: { children?: unknown } }
+
+/** Flattens text children from the mocked OpenTUI JSX element tree. */
+function renderedText(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node)
+  if (Array.isArray(node)) return node.map(renderedText).join("")
+  if (node !== null && typeof node === "object") {
+    const props = (node as RenderedNode).props
+    return renderedText(props?.children)
+  }
+  return ""
+}
 
 function fullDoctorReport(): unknown {
   return {
@@ -931,8 +949,12 @@ describe("showDoctor", () => {
 
     expect(ui.dialog.alert).not.toHaveBeenCalled()
     expect(ui.dialog.show).toHaveBeenCalledTimes(1)
-    const render = ui.dialog.show.mock.calls[0]?.[0] as () => string
-    const message = render()
+    const render = ui.dialog.show.mock.calls[0]?.[0] as () => unknown
+    const node = render()
+    // Regression: dialog.show must receive a host JSX element, not a bare string.
+    expect(typeof node).toBe("object")
+    expect((node as RenderedNode).type).toBe("box")
+    const message = renderedText(node)
     expect(message).toContain("Antigravity doctor")
     expect(message).toContain(new Date(now).toISOString())
     expect(message).toContain("static until refreshed")
@@ -1025,7 +1047,7 @@ describe("showDoctor", () => {
         const refreshAction = opts.actions?.find((action) => action.title === "Refresh")
         expect(refreshAction).toBeDefined()
         expect(refreshAction?.selection).toBe("none")
-        expect(refreshAction?.bind).toBe("r")
+        expect(refreshAction?.bind).toBe("ctrl+r")
         tick = now + 5_000
         refreshAction!.onTrigger()
         return undefined
@@ -1037,13 +1059,14 @@ describe("showDoctor", () => {
     expect(rpc.doctor).toHaveBeenCalledTimes(2)
     expect(ui.dialog.show).toHaveBeenCalledTimes(2)
     expect(ui.dialog.clear).toHaveBeenCalledTimes(1)
-    const firstRender = (ui.dialog.show.mock.calls[0]?.[0] as () => string)()
-    const secondRender = (ui.dialog.show.mock.calls[1]?.[0] as () => string)()
+    const firstRender = renderedText((ui.dialog.show.mock.calls[0]?.[0] as () => unknown)())
+    const secondRender = renderedText((ui.dialog.show.mock.calls[1]?.[0] as () => unknown)())
     expect(firstRender).toContain("not reachable")
     expect(firstRender).toContain(new Date(now).toISOString())
     expect(secondRender).toContain("reachable")
     expect(secondRender).toContain(new Date(now + 5_000).toISOString())
     expect(ui.toast.show).toHaveBeenCalledTimes(2)
+    expect(ui.toast.show.mock.calls[1]?.[0]).toMatchObject({ variant: "info" })
   })
 
   it("doctor offers a direct follow-up select and dispatches Settings", async () => {
