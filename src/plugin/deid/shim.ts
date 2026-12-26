@@ -5,12 +5,8 @@
 // Key Components: main
 
 import { readFileSync } from "node:fs"
-import { buildShimEngine, handlePostToolUse, handlePreToolUse, recordHeartbeat } from "./shim-core"
+import { buildShimEngine, handlePostToolUse, handlePreToolUse, isPlainObject, recordHeartbeat } from "./shim-core"
 import { vaultPath } from "./vault"
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 // Fail-open residual documented in the brief: any failure becomes an empty decision,
 // agy keeps the original call/result, and the shim still exits 0.

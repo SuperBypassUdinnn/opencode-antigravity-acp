@@ -106,6 +106,29 @@ describe("handlePreToolUse", () => {
       removeDir(dir)
     }
   })
+
+  it("denies a loose placeholder shape that no vault entry can restore", () => {
+    const dir = makeDir()
+    try {
+      writeVault(dir, [
+        { type: "name", value: "Alice Smith", token: tok("NAME", 1), placeholder: ph("a1b2c3d4") },
+      ])
+      const engine = buildShimEngine(join(dir, "vault.json"), join(dir, "state.jsonl"))
+      // <<UNKNOWN>> is a loose shape (no trailing _N) with no vault entry.
+      const args = { note: "see <<UNKNOWN>> here" }
+      const decision = handlePreToolUse(engine, { name: "my_tool", args })
+      const deny = expectDeny(decision)
+      expect(deny.decision).toBe("deny")
+      // The reason names the tool and the unmatched shape only.
+      expect(deny.reason).toContain("my_tool")
+      expect(deny.reason).toContain("<<UNKNOWN>>")
+      // Never real values: the reason goes to the model.
+      expect(deny.reason).not.toContain("Alice Smith")
+      expect("overwrite" in decision).toBe(false)
+    } finally {
+      removeDir(dir)
+    }
+  })
 })
 
 describe("handlePostToolUse", () => {
@@ -187,6 +210,50 @@ describe("shim entry fail-open residual", () => {
       } finally {
         delete process.env.DEID_VAULT_PATH
         delete process.env.DEID_SHIM_STATE
+        delete process.env.DEID_SHIM_HEARTBEAT
+      }
+    } finally {
+      removeDir(dir)
+    }
+  })
+
+  it("bad argv yields {} on stdout, exit 0, and advances the error heartbeat", () => {
+    const dir = makeDir()
+    try {
+      const heartbeat = join(dir, "heartbeat.json")
+      process.env.DEID_SHIM_HEARTBEAT = heartbeat
+      try {
+        const result = main(["nope"], JSON.stringify({ toolCall: { name: "t", args: {} } }))
+        expect(result.stdout).toBe("{}")
+        expect(result.exitCode).toBe(0)
+        const hb = readHeartbeat(heartbeat)
+        expect(hb).not.toBeNull()
+        if (hb) {
+          expect(hb.counts.error).toBe(1)
+        }
+      } finally {
+        delete process.env.DEID_SHIM_HEARTBEAT
+      }
+    } finally {
+      removeDir(dir)
+    }
+  })
+
+  it("bad JSON stdin yields {} on stdout, exit 0, and advances the error heartbeat", () => {
+    const dir = makeDir()
+    try {
+      const heartbeat = join(dir, "heartbeat.json")
+      process.env.DEID_SHIM_HEARTBEAT = heartbeat
+      try {
+        const result = main(["pre"], "not json")
+        expect(result.stdout).toBe("{}")
+        expect(result.exitCode).toBe(0)
+        const hb = readHeartbeat(heartbeat)
+        expect(hb).not.toBeNull()
+        if (hb) {
+          expect(hb.counts.error).toBe(1)
+        }
+      } finally {
         delete process.env.DEID_SHIM_HEARTBEAT
       }
     } finally {

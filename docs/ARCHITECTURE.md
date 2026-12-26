@@ -383,6 +383,24 @@ that harness (`NOT PERFORMED`: TUI/dashboard RPC interaction); its write-target
 contract is covered by the SettingsService regression tests that use distinct
 config and project directories.
 
+## Hooks Adapter Shim (`src/plugin/deid/shim-core.ts`, `src/plugin/deid/shim.ts`)
+
+The hooks-adapter shim runs as a spawned executable: argv `pre`/`post`, one
+stdin JSON payload, decision JSON on stdout, always exit 0.
+
+`buildShimEngine` builds a `DeidEngine` per invocation from `DEID_VAULT_PATH`
+(read-only) plus `DEID_SHIM_STATE`. Before building, the vault JSON is
+structurally validated against the real `Vault` shape (`isVault` from
+`vault.ts`); an unreadable or malformed vault throws `DeidVaultError`, which
+`shim.ts` wraps as the documented fail-open residual: an empty-object decision
+`{}` on stdout, exit code 0, and an incremented `error` heartbeat counter.
+Payload content is never written to disk.
+
+`isPlainObject` is defined once in `shim-core.ts` and imported by `shim.ts`.
+Bad argv and bad-JSON stdin both take the same fail-open path. Heartbeat
+records are counter-only (`version: 1`, ISO `lastEventAt`, `pre`/`post`/`deny`/
+`error` counts) and never contain payloads.
+
 ## V2 Provider Registration (`src/v2.ts`)
 
 `AntigravityV2Plugin` (id `opencode-antigravity-acp`) registers only provider

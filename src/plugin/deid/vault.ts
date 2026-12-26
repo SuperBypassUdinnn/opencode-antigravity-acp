@@ -149,7 +149,7 @@ function isVaultValue(value: unknown, allowed: ReadonlySet<string>): value is Va
   return true;
 }
 
-function isVault(parsed: unknown): parsed is Vault {
+export function isVault(parsed: unknown): parsed is Vault {
   if (typeof parsed !== "object" || parsed === null) return false;
   const v = parsed as Vault;
   if (v.version !== 1 || !Array.isArray(v.values)) return false;
