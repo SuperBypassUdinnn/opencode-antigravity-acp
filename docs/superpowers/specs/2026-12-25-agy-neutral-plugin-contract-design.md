@@ -1,7 +1,7 @@
 # agy Neutral Plugin Contract Design
 
 - Date: 2026-12-25
-- Status: Owner decisions recorded 2026-12-25 through a contract review grill; no implementation started; hook feasibility verified live in `docs/analysis/2026-12-25-agy-hooks-plugin-spike.md`
+- Status: phase 1 implemented — ACP middleware, hooks adapter, and partial mode delivered 2026-12-26; strict mode pending phase 2
 - Related: `docs/analysis/2026-12-25-agy-hooks-plugin-spike.md` (agy hooks evidence), `docs/analysis/2026-12-25-acp-tool-exposure-spike.md` (bridge mechanism evidence), `docs/COMPATIBILITY.md` (plugin classification), `docs/research/2026-12-20-agy-only-architecture.md` Section 11.3
 
 ## 1. Problem

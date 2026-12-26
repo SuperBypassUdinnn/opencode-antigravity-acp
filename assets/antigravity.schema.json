@@ -150,6 +150,20 @@
       ],
       "description": "How agy tool calls are narrated into the transcript: summary (one line per call), full (per status change), or off. Fallback while native tool parts are unavailable."
     },
+    "acp_deid_integration": {
+      "default": true,
+      "type": "boolean",
+      "description": "Deid integration: auto-activates when a deid vault is detected. Task 7 activation wiring reads this key; set false to skip deid activation entirely."
+    },
+    "acp_deid_mode": {
+      "default": "partial",
+      "type": "string",
+      "enum": [
+        "partial",
+        "strict"
+      ],
+      "description": "Deid delivery mode: partial (best-effort, default) or strict. strict requires the phase-2 delivery and currently fails activation with an explicit diagnostic; the hooks adapter requires a persistent gemini root (managed default via acp_mcp_scope managed, or custom acp_gemini_dir)."
+    },
     "debug": {
       "default": false,
       "type": "boolean",

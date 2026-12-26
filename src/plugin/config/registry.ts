@@ -84,6 +84,8 @@ const acpMcpExcludeSchema = z.array(z.string()).default([]);
 const acpMaxConcurrentChildrenSchema = z.number().int().min(1).default(4);
 const acpThoughtLevelSchema = z.enum(["low", "medium", "high", "xhigh"]).optional();
 const acpToolNarrationSchema = z.enum(["summary", "full", "off"]).default("summary");
+const acpDeidIntegrationSchema = z.boolean().default(true);
+const acpDeidModeSchema = z.enum(["partial", "strict"]).default("partial");
 const debugSchema = z.boolean().default(false);
 
 // ---------------------------------------------------------------------------
@@ -110,6 +112,8 @@ export const AntigravityConfigSchema = z.object({
   acp_max_concurrent_children: acpMaxConcurrentChildrenSchema,
   acp_thought_level: acpThoughtLevelSchema,
   acp_tool_narration: acpToolNarrationSchema,
+  acp_deid_integration: acpDeidIntegrationSchema,
+  acp_deid_mode: acpDeidModeSchema,
   debug: debugSchema,
 });
 
@@ -348,6 +352,28 @@ export const SETTINGS: readonly SettingDefinition[] = [
     since: "1.6.0",
     scope: "both",
     description: "How agy tool calls are narrated into the transcript: summary (one line per call), full (per status change), or off. Fallback while native tool parts are unavailable.",
+  },
+  {
+    key: "acp_deid_integration",
+    schema: acpDeidIntegrationSchema,
+    defaultValue: true,
+    channel: "acp-config",
+    applies: "turn",
+    status: "verified",
+    since: "1.6.3",
+    scope: "both",
+    description: "Deid integration: auto-activates when a deid vault is detected. Task 7 activation wiring reads this key; set false to skip deid activation entirely.",
+  },
+  {
+    key: "acp_deid_mode",
+    schema: acpDeidModeSchema,
+    defaultValue: "partial",
+    channel: "acp-config",
+    applies: "turn",
+    status: "verified",
+    since: "1.6.3",
+    scope: "both",
+    description: "Deid delivery mode: partial (best-effort, default) or strict. strict requires the phase-2 delivery and currently fails activation with an explicit diagnostic; the hooks adapter requires a persistent gemini root (managed default via acp_mcp_scope managed, or custom acp_gemini_dir).",
   },
   {
     key: "debug",
