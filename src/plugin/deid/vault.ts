@@ -15,7 +15,7 @@ interface VaultValue {
   placeholder?: string;
 }
 
-export const PLACEHOLDER_RE = /^§[0-9a-f]+§$/;
+export const PLACEHOLDER_RE = /^\u00a7[0-9a-f]+\u00a7$/;
 
 type BuiltinValueType =
   | "name"
@@ -60,7 +60,7 @@ export function placeholderFor(
 
   for (let attempt = 0; attempt < 64; attempt += 1) {
     const hex = random(hexLength);
-    const candidate = "§" + hex + "§";
+    const candidate = "\u00a7" + hex + "\u00a7";
     if (!taken.has(candidate)) return candidate;
   }
   return null;

@@ -19,7 +19,7 @@ import { loadSecretShapes } from "./secret-state"
 import { main } from "./shim"
 
 const tok = (label: string, n: number): string => "<<" + label + "_" + n + ">>"
-const ph = (hex: string): string => "§" + hex + "§"
+const ph = (hex: string): string => "\u00a7" + hex + "\u00a7"
 
 function makeDir(): string {
   return mkdtempSync(join(tmpdir(), "deid-shim-test-"))
@@ -145,7 +145,7 @@ describe("handlePostToolUse", () => {
       const result = "token " + secret + " end"
       const decision = handlePostToolUse(engine, result)
       expect(decision.overwriteResult).not.toContain(secret)
-      expect(new RegExp("§[0-9a-f]+§").test(decision.overwriteResult)).toBe(true)
+      expect(new RegExp("\u00a7[0-9a-f]+\u00a7").test(decision.overwriteResult)).toBe(true)
       const entries = loadSecretShapes(state).entries
       expect(entries.some((entry) => entry.value === secret)).toBe(true)
     } finally {

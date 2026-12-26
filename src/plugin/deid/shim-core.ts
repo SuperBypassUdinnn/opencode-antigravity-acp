@@ -12,7 +12,7 @@ import { appendSecretShape, loadSecretShapes, type SecretShapeEntry } from "./se
 const tokenShapeRe = /<<[A-Z][A-Z0-9_]*_\d+>>|\u00a7[0-9a-f]+\u00a7/g
 // Loose / malformed placeholder shape no entry can restore (mirrors the upstream
 // deid plugin's looseShape detection, P-20261207-02).
-const looseShapeRe = /<<[A-Z0-9_]+>>|\u00a7[^§\r\n]{1,80}\u00a7/g
+const looseShapeRe = /<<[A-Z0-9_]+>>|\u00a7[^\u00a7\r\n]{1,80}\u00a7/g
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -112,7 +112,7 @@ function scanString(s: string, engine: DeidEngine): string | null {
     }
   }
   // Loose / malformed placeholder shape no entry can restore.
-  const loose = /<<[A-Z0-9_]+>>|\u00a7[^§\r\n]{1,80}\u00a7/g
+  const loose = /<<[A-Z0-9_]+>>|\u00a7[^\u00a7\r\n]{1,80}\u00a7/g
   loose.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = loose.exec(s)) !== null) {

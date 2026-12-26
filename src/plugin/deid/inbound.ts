@@ -1,22 +1,19 @@
 // Purpose: Canonical deid display restore for ACP session updates.
 // Data & Logic Flow: only display fields restored; errors degrade to the original.
 // Key Components: transformInboundUpdate, createChunkRestorer
-// Purpose: Inbound deid display restore for ACP session updates: canonical restore of masked placeholder/token shapes in display fields of agent_message_chunk/agent_thought_chunk and tool_call/tool_call_update payloads without mutating the input, plus a cross-chunk placeholder restorer that holds back trailing marker prefixes so shapes split across deltas restore on the next push or flush.
-// Data & Logic Flow: transformInboundUpdate reads update.sessionUpdate, rewrites only display fields (content.text, title, content text blocks, output, rawOutput) via engine.restore(s, true), deep-copies only rewritten fields, returns the input reference unchanged when nothing changed, and wraps all restore work in try/catch so internal errors degrade to the original masked update and never throw. createChunkRestorer buffers pushed text, emits restored text up to the last complete marker, holds back a trailing segment matching a marker opening (bounded by MAX_HOLD_BACK, derived from the tokenShape marker shapes in transform.ts) for completion by the next push, and flush emits the held text restored.
-// Key Components: transformInboundUpdate, createChunkRestorer
 
 import type { AcpUpdate } from "../acp/types"
 import type { DeidEngine } from "./transform"
 
-// Longest marker opening worth holding back: "§" plus a hex run, or "<<" plus
+// Longest marker opening worth holding back: "\u00a7" plus a hex run, or "<<" plus
 // a token preamble. Token labels are unbounded in theory, so the hold-back is
 // capped at a small constant so a long unterminated run never pins the whole
 // buffer. Mirrors the marker shapes in transform.ts (restoreRegex / tokenShape).
 const MAX_HOLD_BACK = 48
 
-// A trailing segment that could still grow into a complete marker: "§" plus hex
+// A trailing segment that could still grow into a complete marker: "\u00a7" plus hex
 // digits, or "<<" plus an optional token preamble (label, "_", digits).
-const MARKER_PREFIX_TAIL = /^(§[0-9a-f]*|<<(?:[A-Z](?:[A-Z0-9_]*_\d*)?)?)$/
+const MARKER_PREFIX_TAIL = /^(\u00a7[0-9a-f]*|<<(?:[A-Z](?:[A-Z0-9_]*_\d*)?)?)$/
 
 const DISPLAY_KINDS = new Set([
   "agent_message_chunk",

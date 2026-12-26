@@ -7,7 +7,7 @@ import { buildEngine } from "./transform"
 import { buildMaps, type Vault } from "./vault"
 
 const tok = (label: string, n: number): string => `<<${label}_${n}>>`
-const ph = (hex: string): string => "§" + hex + "§"
+const ph = (hex: string): string => "\u00a7" + hex + "\u00a7"
 
 function makeVault(): Vault {
   return {
@@ -86,5 +86,17 @@ describe("pseudonymize", () => {
     expect(engine.hasUnknownTokens("nothing here")).toBe(false)
     expect(engine.hasUnknownTokens(tok("NAME", 99))).toBe(true)
     expect(engine.hasUnknownTokens(ph("deadbeef"))).toBe(true)
+  })
+})
+
+describe("buildMaps", () => {
+  it("carries each input value's token on its byValue entry", () => {
+    const vault: Vault = {
+      version: 1,
+      values: [{ type: "name", value: "Alice Smith", token: tok("NAME", 1) }],
+    }
+    const { byValue } = buildMaps(vault)
+    const entry = byValue.get("alice smith")
+    expect(entry!.token).toBe(tok("NAME", 1))
   })
 })

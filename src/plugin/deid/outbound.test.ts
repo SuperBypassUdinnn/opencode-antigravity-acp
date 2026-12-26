@@ -10,7 +10,7 @@ import { transformOutboundContents, transformOutboundSystemPrompt } from "./outb
 import type { GeminiContent } from "../acp/session-map"
 
 const tok = (label: string, n: number): string => `<<${label}_${n}>>`
-const ph = (hex: string): string => "§" + hex + "§"
+const ph = (hex: string): string => "\u00a7" + hex + "\u00a7"
 
 const vaultValue = "OPENSESH-TEST-VALUE-0001"
 
@@ -40,7 +40,7 @@ describe("transformOutboundSystemPrompt", () => {
     expect(masked).toContain(ph("a1b2c3d4"))
     expect(masked).not.toContain(vaultValue)
     const out = transformOutboundContents(engine, contents(`key ${secret}`))
-    expect(out[0]!.parts[0]!.text).toContain("§")
+    expect(out[0]!.parts[0]!.text).toContain("\u00a7")
     expect(out[0]!.parts[0]!.text).not.toContain(secret)
   })
 })

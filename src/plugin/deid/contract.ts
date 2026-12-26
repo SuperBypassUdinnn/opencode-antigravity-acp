@@ -3,8 +3,8 @@
 // Key Components: DeidCapabilities
 
 export interface DeidCapabilities {
-  outboundMask: boolean;
-  inboundDisplay: boolean;
-  toolArgRestore: boolean;
-  toolResultMask?: boolean;
+  outboundMask: boolean
+  inboundDisplay: boolean
+  toolArgRestore: boolean
+  toolResultMask?: boolean
 }

@@ -340,7 +340,7 @@ export const AntigravityV2Plugin = Plugin.define({
       acp: { available: false, capabilities: [] },
       benches: [],
       config: { usable: true, diagnostics: [], ignoredKeys: [], provenance: {} },
-      deid: { integration: false, mode: "partial", active: false, vaultDetected: false, vaultReadable: false, hooks: [], diagnostics: [] },
+      deid: { integration: Boolean(acpConfig.acp_deid_integration), mode: "partial", active: false, vaultDetected: false, vaultReadable: false, hooks: [], diagnostics: [] },
       migrationBackups: [],
       legacyArtifacts: [],
       compaction: { configured: acpConfig.acp_auto_compact_override, bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },

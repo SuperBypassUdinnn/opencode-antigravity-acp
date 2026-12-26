@@ -127,7 +127,7 @@ describe("transformInboundUpdate", () => {
 })
 
 describe("createChunkRestorer", () => {
-  it("buffers a placeholder split across two chunks: 'see §ab' + 'c123§ now' restores fully after flush", () => {
+  it("buffers a placeholder split across two chunks: 'see \u00a7ab' + 'c123\u00a7 now' restores fully after flush", () => {
     const engine = makeEngine()
     const restoreText = (s: string): string => engine.restore(s, true)
     const restorer = createChunkRestorer(restoreText)

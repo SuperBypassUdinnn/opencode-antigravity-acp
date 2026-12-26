@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendSecretShape, loadSecretShapes, secretStatePath, type SecretShapeEntry } from "./secret-state"
 
-const ph = (hex: string): string => "§" + hex + "§"
+const ph = (hex: string): string => "\u00a7" + hex + "\u00a7"
 
 const roots: string[] = []
 afterEach(() => {

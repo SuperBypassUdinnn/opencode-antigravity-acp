@@ -10,7 +10,7 @@ import { detectVault, createHostEngine, DeidTurnError } from "./engine-host"
 import { appendSecretShape } from "./secret-state"
 
 const tok = (label: string, n: number): string => `<<${label}_${n}>>`
-const ph = (hex: string): string => "§" + hex + "§"
+const ph = (hex: string): string => "\u00a7" + hex + "\u00a7"
 
 const now = () => new Date().toISOString()
 
@@ -53,7 +53,7 @@ describe("createHostEngine", () => {
     // A detected secret is masked to a stable ephemeral shape and persisted to hostStateFile.
     const secret = "ghp_" + "A".repeat(36)
     const masked = engine.pseudonymize(`token ${secret} end`)
-    expect(masked).toMatch(/^token §[0-9a-f]+§ end$/)
+    expect(masked).toMatch(/^token \u00a7[0-9a-f]+\u00a7 end$/)
     expect(engine.pseudonymize(`token ${secret} end`)).toBe(masked)
     rmSync(dir, { recursive: true, force: true })
   })

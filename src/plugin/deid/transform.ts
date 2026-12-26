@@ -133,7 +133,7 @@ export function buildEngine(
   const restoreRegex = /<<[A-Z][A-Z0-9_]*_\d+>>|\u00a7[0-9a-f]+\u00a7/g;
 
   // Matches both the legacy token shape (<<LABEL_N>>) and the placeholder shape
-  // (marker-wrapped lowercase hex, §<hex>§). A match absent from byToken means a
+  // (marker-wrapped lowercase hex, \u00a7<hex>\u00a7). A match absent from byToken means a
   // value the engine cannot restore, so restore fails closed.
   const tokenShape = /<<[A-Z][A-Z0-9_]*_\d+>>|\u00a7[0-9a-f]+\u00a7/g;
 
