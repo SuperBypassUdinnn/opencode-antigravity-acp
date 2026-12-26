@@ -3,13 +3,14 @@
 // Data & Logic Flow: Vitest suites build temp-dir inputs with mocked probeAgy/session bindings/health store/host, call collectDoctorReport, and assert report fields (agy, acp, activeProfile, benches, config, migrationBackups, legacyArtifacts, staleSessionMappings, incidents) and that no files are written during collection.
 // Key Components: collectDoctorReport, listLegacyArtifacts, baseInput, makeSessionBindings, makeHealthStore, baseProbeAgy
 
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { collectDoctorReport, listLegacyArtifacts } from "./doctor"
 import { resolvePluginPaths } from "./paths"
+import { managedGeminiDir } from "./config/schema"
 import type { LegacyAccountsResult } from "./migration/legacy-accounts"
 import type { ProfileHealthStore } from "./profiles/health"
 import type { SessionProfileStore } from "./profiles/store"
@@ -280,16 +281,16 @@ describe("collectDoctorReport coverage", () => {
     const directory = makeRoot()
     const configDir = join(home, ".config", "opencode")
     mkdirSync(configDir, { recursive: true })
-    const email = "alice@example.com"
-    const token = "test-token-xyz789"
-    writeJson(join(configDir, "antigravity.json"), { acp_gemini_dir: `/home/${email}/.gemini/${token}`, debug: true })
+    const geminiDir = join(home, ".gemini", "agent")
+    writeJson(join(configDir, "antigravity.json"), { acp_gemini_dir: geminiDir, debug: true })
 
     const report = await collectDoctorReport(baseInput(home, directory))
 
     const serialized = JSON.stringify(report)
-    expect(serialized).not.toContain(email)
-    expect(serialized).not.toContain(token)
+    expect(serialized).not.toContain("alice@example.com")
+    expect(serialized).not.toContain("test-token-xyz789")
     expect(serialized).toContain(home)
+    expect(serialized).toContain(geminiDir)
   })
 
   it("reports an unreachable agy with an error and no reachable flag", async () => {
@@ -330,5 +331,207 @@ describe("collectDoctorReport coverage", () => {
     expect(report.agy.version).toBe("1.6.0")
     expect(report.acp.available).toBe(true)
     expect(report.acp.capabilities).toEqual(["tools", "mcp"])
+  })
+})
+
+describe("collectDoctorReport deid", () => {
+  let savedVaultPath: string | undefined
+  let savedXdgDataHome: string | undefined
+
+  beforeEach(() => {
+    savedVaultPath = process.env.DEID_VAULT_PATH
+    savedXdgDataHome = process.env.XDG_DATA_HOME
+  })
+
+  afterEach(() => {
+    if (savedVaultPath === undefined) {
+      delete process.env.DEID_VAULT_PATH
+    } else {
+      process.env.DEID_VAULT_PATH = savedVaultPath
+    }
+    if (savedXdgDataHome === undefined) {
+      delete process.env.XDG_DATA_HOME
+    } else {
+      process.env.XDG_DATA_HOME = savedXdgDataHome
+    }
+  })
+
+  it("reports deid inactive with vaultDetected false when no vault exists", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const xdgRoot = makeRoot()
+    process.env.DEID_VAULT_PATH = join(home, "no-vault-here.json")
+    process.env.XDG_DATA_HOME = xdgRoot
+
+    const report = await collectDoctorReport(baseInput(home, directory))
+
+    expect(report.deid).toMatchObject({
+      integration: true,
+      mode: "partial",
+      active: false,
+      vaultDetected: false,
+      vaultReadable: false,
+    })
+    expect(report.deid.diagnostics).toEqual([])
+    expect(report.deid.hooks).toHaveLength(1)
+    expect(report.deid.hooks[0]).toMatchObject({
+      geminiRoot: managedGeminiDir(),
+      provisioned: false,
+      heartbeat: null,
+    })
+  })
+
+  it("reports active partial with a provisioned hook entry per profile and the shim heartbeat counters", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const vaultRoot = makeRoot()
+    const vaultFile = join(vaultRoot, "vault.json")
+    writeFileSync(vaultFile, JSON.stringify({ version: 1, values: [] }), "utf-8")
+    process.env.DEID_VAULT_PATH = vaultFile
+
+    const geminiRoot = makeRoot()
+    const configDir = join(home, ".config", "opencode")
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, "antigravity.json"),
+      JSON.stringify({
+        acp_deid_integration: true,
+        acp_deid_mode: "partial",
+        acp_mcp_scope: "custom",
+        acp_gemini_dir: geminiRoot,
+        profiles: { work: { home: join(home, "profiles", "work") } },
+      }),
+      "utf-8",
+    )
+
+    const heartbeatDir = join(geminiRoot, "antigravity-cli", "plugin_data", "deid-adapter")
+    mkdirSync(heartbeatDir, { recursive: true })
+    writeFileSync(
+      join(heartbeatDir, "heartbeat.jsonl"),
+      JSON.stringify({
+        version: 1,
+        lastEventAt: "2026-12-26T00:00:00Z",
+        counts: { pre: 3, post: 2, deny: 1, error: 0 },
+      }),
+      "utf-8",
+    )
+    mkdirSync(join(geminiRoot, "config", "plugins", "deid-adapter"), { recursive: true })
+
+    const report = await collectDoctorReport(baseInput(home, directory))
+
+    expect(report.deid).toMatchObject({
+      integration: true,
+      mode: "partial",
+      active: true,
+      vaultDetected: true,
+      vaultReadable: true,
+    })
+    expect(report.deid.diagnostics).toEqual([])
+    expect(report.deid.hooks).toHaveLength(2)
+    for (const hook of report.deid.hooks) {
+      expect(hook.geminiRoot).toBe(geminiRoot)
+      expect(hook.provisioned).toBe(true)
+      expect(hook.heartbeat).toMatchObject({
+        version: 1,
+        counts: { pre: 3, post: 2, deny: 1, error: 0 },
+      })
+    }
+  })
+
+  it("surfaces a provisioning or mode failure in diagnostics without throwing", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const xdgRoot = makeRoot()
+    process.env.DEID_VAULT_PATH = join(home, "no-vault-here.json")
+    process.env.XDG_DATA_HOME = xdgRoot
+
+    const configDir = join(home, ".config", "opencode")
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, "antigravity.json"),
+      JSON.stringify({ acp_deid_mode: "strict" }),
+      "utf-8",
+    )
+
+    // A rejection here is a throw: the test fails if collection throws.
+    const report = await collectDoctorReport(baseInput(home, directory))
+
+    expect(report.deid).toMatchObject({
+      integration: true,
+      mode: "strict",
+      active: false,
+      vaultDetected: false,
+      vaultReadable: false,
+    })
+    expect(report.deid.diagnostics.length).toBeGreaterThan(0)
+    expect(
+      report.deid.diagnostics.some((diagnostic) => diagnostic.includes("strict")),
+    ).toBe(true)
+    expect(report.deid.hooks[0]!.provisioned).toBe(false)
+  })
+
+  it("reports an unreadable vault as vaultDetected true but vaultReadable false without throwing", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const xdgRoot = makeRoot()
+    const configDir = join(home, ".config", "opencode")
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, "antigravity.json"),
+      JSON.stringify({ acp_deid_integration: false }),
+      "utf-8",
+    )
+    const vaultFile = join(home, "vault.json")
+    writeFileSync(vaultFile, "{}", "utf-8")
+    chmodSync(vaultFile, 0o000)
+    process.env.DEID_VAULT_PATH = vaultFile
+    process.env.XDG_DATA_HOME = xdgRoot
+
+    const report = await collectDoctorReport(baseInput(home, directory))
+
+    expect(report.deid).toMatchObject({
+      integration: false,
+      mode: "partial",
+      active: false,
+      vaultDetected: true,
+      vaultReadable: false,
+    })
+    expect(
+      report.deid.diagnostics.some((diagnostic) => diagnostic.includes(vaultFile)),
+    ).toBe(true)
+  })
+
+  it("reports strict mode as inactive with a phase-2 diagnostic and hooks still computed when a vault is present", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const vaultRoot = makeRoot()
+    const vaultFile = join(vaultRoot, "vault.json")
+    writeFileSync(vaultFile, JSON.stringify({ version: 1, values: [] }), "utf-8")
+    process.env.DEID_VAULT_PATH = vaultFile
+    const xdgRoot = makeRoot()
+    process.env.XDG_DATA_HOME = xdgRoot
+
+    const configDir = join(home, ".config", "opencode")
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, "antigravity.json"),
+      JSON.stringify({ acp_deid_mode: "strict" }),
+      "utf-8",
+    )
+
+    const report = await collectDoctorReport(baseInput(home, directory))
+
+    expect(report.deid).toMatchObject({
+      integration: true,
+      mode: "strict",
+      active: false,
+      vaultDetected: true,
+      vaultReadable: true,
+    })
+    expect(
+      report.deid.diagnostics.some((diagnostic) => diagnostic.includes("phase-2")),
+    ).toBe(true)
+    expect(report.deid.hooks).toHaveLength(1)
+    expect(report.deid.hooks[0]!.provisioned).toBe(false)
   })
 })

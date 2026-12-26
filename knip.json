@@ -12,5 +12,5 @@
     "src/plugin/acp/**": ["exports", "types"],
     "src/tui.ts": ["duplicates"]
   },
-  "ignoreBinaries": ["opencode", "start", "wslview", "xdg-open", "agy"]
+  "ignoreBinaries": ["opencode", "start", "wslview", "xdg-open", "agy", "sqlite3"]
 }

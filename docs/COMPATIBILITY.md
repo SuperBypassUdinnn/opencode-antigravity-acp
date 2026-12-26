@@ -66,6 +66,7 @@ it never mutates requests and never forwards OpenCode tool definitions to agy.
 | Provider-neutral (prompt/context semantic hooks) | Partial — can mask semantic prompt/context requests on ACP | No | Detected and consumed when present; not implemented by this plugin |
 | Provider-bound (transport/tool/shell hooks) | No | No | Do not cover agy-executed tools; agy runs its own loop |
 | Runtime provider (this plugin, `agy acp`) | Yes — ACP prompt policy via `context` hook | Yes — agy executes its own tools; OpenCode never forwards tool definitions | Single inference path through `agy acp` |
+| Deid engine (`src/plugin/deid/`) | Yes — neutral read path: masks outbound, restores inbound | Yes — agy shim restores tool args and masks tool results | Hybrid: host-free vendored core consumed by the ACP middleware and the agy hooks shim; never writes the vault |
 
 ## Upstream anomaly: `anomalyco/opencode#73708`
 

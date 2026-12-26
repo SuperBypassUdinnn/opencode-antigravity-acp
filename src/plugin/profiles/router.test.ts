@@ -47,6 +47,7 @@ const baseConfig = {
   geminiDir: "",
   disableTelemetry: false,
   maxConcurrentChildren: 4,
+  acpDeidIntegration: false,
 }
 
 function profile(id: string, home: string) {

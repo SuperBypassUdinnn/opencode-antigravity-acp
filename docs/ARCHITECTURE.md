@@ -69,6 +69,7 @@ src/
     │   ├── tool-display.ts          # native tool parts vs text narration mapping
     │   ├── transport.ts             # AcpTransport: SSE fetch to agy acp
     │   ├── testing/fake-agy.ts      # fake agy for integration tests
+    │   │                             # test doubles are typed without loophole casts (no `| any` unions)
     │   ├── types.ts
     │   └── verified-window.ts
     ├── compaction/
@@ -99,6 +100,17 @@ src/
     │   ├── runtime-manager.ts       # ProfileRuntimeManager, per-profile stacks
     │   ├── service.ts               # ProfileService (CRUD, bindings)
     │   └── store.ts                 # SessionProfileStore
+    ├── deid/
+    │   ├── contract.ts        # Neutral capability and decision types (host-free)
+    │   ├── vault.ts           # Vendored read-only vault core: loadVaultFrom is the single vault reader; loadVault delegates to it
+    │   ├── transform.ts       # Vendored DeidEngine (buildEngine, pseudonymize/restore)
+    │   ├── secrets.ts         # Vendored secret span detection and prefix compilation
+    │   ├── secret-state.ts    # Vendored append-only secret shape store
+    │   ├── engine-host.ts     # Host engine lifecycle: vault detection, shim state merge, fail-closed errors
+    │   ├── outbound.ts        # Outbound transform: system prompt and contents masking for ACP turns
+    │   ├── inbound.ts         # Inbound transform: display-side restore of masked session updates plus the cross-chunk placeholder restorer
+    │   ├── shim-core.ts       # Pure PreToolUse/PostToolUse decisions plus heartbeat records
+    │   └── shim.ts            # Executable shim entry: stdin JSON in, decision JSON out
     ├── settings-service.ts          # SettingsService (list/save/migrate)
     └── startup.ts                   # runStartup
 ```
@@ -221,6 +233,32 @@ of hanging on an unanswered elicitation (live incident 2026-12-25, agy 1.6.3: a
 client that never rendered the created form previously hung the whole turn). An
 ordinary user cancellation still answers `cancel` so agy skips the question
 tool.
+
+### 13. Deid outbound masking and inbound restore
+
+When `acp_deid_integration` is enabled and `detectVault` finds a deid vault,
+`ProfileRuntimeManager.createStack` runs `createDeidActivation` before
+constructing the transport/runtime (fail-closed: a `DeidActivationError` on
+strict mode or a provisioning failure prevents stack creation). The activation
+provisions the agy hooks-adapter bundle into the persistent gemini root and
+builds the host engine whose shim-state file lives next to the heartbeat under
+`<geminiRoot>/antigravity-cli/plugin_data/deid-adapter/`.
+
+On every turn, `AcpRuntime.establishAndDispatch` applies the activation's
+outbound transform immediately after `filterReasoningParts` and before session
+planning: the system prompt and message contents are pseudonymized, and every
+later use (fresh-session establishment, prefix replay, commit contents) switches
+to the masked values. An engine() throw fails the turn before `conn.prompt` is
+dispatched. Auxiliary turns flow through the same path and are masked by
+construction.
+
+Every emitted session update passes through the activation's inbound transform
+inside `AcpConnection.emitUpdate` (a single choke point covering SSE-sourced and
+connection-synthetic updates). The transform restores only display fields and
+degrades to the original masked update with a diagnostic on failure; permission
+server requests never pass through it. The live E2E check `deid` in `script/test-acp-engine.ts` drives a real `agy acp` turn against a disposable vault and gemini root and verifies the four spec section 10 observables: the masked prompt reaches agy, the restored tool call executes on real values, the tool result is masked before the model sees it, and the display is restored while the canonical stays masked.
+
+Deid bookkeeping: `buildMaps` entries carry `value.token` (restored upstream semantics), and Doctor's deid `integration` flag on an empty report is read from effective configuration where reachable (`acp_deid_integration`) rather than inferred from vault presence.
 
 Plugin observability: `configureFileSink` wires an always-on JSONL diagnostics
 file at `<stateDir>/logs/diagnostics.log` (directory 0700, file 0600). Every
@@ -385,6 +423,44 @@ that harness (`NOT PERFORMED`: TUI/dashboard RPC interaction); its write-target
 contract is covered by the SettingsService regression tests that use distinct
 config and project directories.
 
+## Hooks Adapter Shim (`src/plugin/deid/shim-core.ts`, `src/plugin/deid/shim.ts`)
+
+The hooks-adapter shim runs as a spawned executable: argv `pre`/`post`, one
+stdin JSON payload, decision JSON on stdout, always exit 0.
+
+`buildShimEngine` builds a `DeidEngine` per invocation from `DEID_VAULT_PATH`
+(read-only) plus `DEID_SHIM_STATE`. Before building, the vault JSON is
+structurally validated against the real `Vault` shape (`isVault` from
+`vault.ts`); an unreadable or malformed vault throws `DeidVaultError`, which
+`shim.ts` wraps as the documented fail-open residual: an empty-object decision
+`{}` on stdout, exit code 0, and an incremented `error` heartbeat counter.
+Payload content is never written to disk.
+
+`isPlainObject` is defined once in `shim-core.ts` and imported by `shim.ts`.
+Bad argv and bad-JSON stdin both take the same fail-open path. Successful
+PreToolUse handling records a `pre` heartbeat and successful PostToolUse
+handling records a `post` heartbeat (in addition to the `error` heartbeat on
+the fail-open residual). Heartbeat records are counter-only (`version: 1`,
+ISO `lastEventAt`, `pre`/`post`/`deny`/`error` counts) and never contain
+payloads.
+
+`provisionHooksBundle` (`src/plugin/deid/provision.ts`) creates `<geminiRoot>/config/plugins/deid-adapter/`
+and the shim data dir (`DEID_SHIM_STATE`/`DEID_SHIM_HEARTBEAT` home) at mode 0700, writes
+`plugin.json` (`{ "name": "deid-adapter" }`) and `hooks.json` (PreToolUse/PostToolUse, matcher `*`,
+single-quoted `DEID_VAULT_PATH`/`DEID_SHIM_STATE`/`DEID_SHIM_HEARTBEAT`/`node` baked values, timeout 25)
+for the `sh -c` inline-env form, and resolves the shim via `resolveShimJsPath` (`dist/src/plugin/deid/shim.js`
+nearest the package.json ancestor of `import.meta.url`) and the root via `resolveGeminiRoot`
+(`acp_gemini_dir` for the custom scope; `managedGeminiDir()` —
+$XDG_DATA_HOME/opencode/antigravity-acp/gemini, fallback
+~/.local/share/opencode/antigravity-acp/gemini, one persistent root shared
+across profiles — for the managed scope; `isolated`/`inherit` are rejected).
+createDeidActivation accepts an optional shimJsPath; when provided it is used
+verbatim (activation tests inject a stub so they never depend on the dist build
+artifact), otherwise resolveShimJsPath resolves dist/src/plugin/deid/shim.js.
+Rewrite is idempotent and byte-identical. Activation tests are hermetic twice
+over: the capability test pins a fixture vault via DEID_VAULT_PATH (a clean
+runner has no ambient vault) on top of the stub shim.
+
 ## V2 Provider Registration (`src/v2.ts`)
 
 `AntigravityV2Plugin` (id `opencode-antigravity-acp`) registers only provider
@@ -400,7 +476,7 @@ Keys: `config_version`, `profiles`, `default_profile`, `max_profiles`,
 `acp_aux_requests`, `acp_auto_compact_override`, `agy_path`, `acp_min_version`,
 `acp_sandbox`, `acp_idle_ms`, `acp_permission_fallback`, `acp_auto_approve`,
 `acp_mcp_scope`, `acp_gemini_dir`, `acp_mcp_include`, `acp_mcp_exclude`,
-`acp_max_concurrent_children`, `acp_thought_level`, `acp_tool_narration`, `debug`.
+`acp_max_concurrent_children`, `acp_thought_level`, `acp_tool_narration`, `acp_deid_integration`, `acp_deid_mode`, `debug`.
 
 `profiles`, `default_profile`, and `max_profiles` are user-config only.
 `max_profiles` defaults to 5 (range 1-10) and counts named profiles only;
@@ -419,7 +495,7 @@ Legacy `antigravity-accounts.json` is deleted only after a verified `0600` backu
 and valid effective config; failures preserve the original and backups are never
 deleted automatically. `collectDoctorReport` reports config diagnostics,
 ignored keys, provenance, stale session mappings, benched profiles, legacy
-backups and artifacts, tool-part mode, and rename warnings, with no secrets.
+backups and artifacts, tool-part mode, rename warnings, and deid activation/vault/hook state, with no secrets. Deid hook entries carry an optional `geminiRoot` — omitted when no persistent root resolves (isolated/inherit scope, with the diagnostic reason retained) — plus `provisioned` and `heartbeat`; collection is read-only and never provisions or writes.
 `runStartup` loads config, runs legacy cleanup once when usable, and starts the
 agy capability probe without awaiting it so startup never blocks on agy.
 Doctor builds a fresh report on demand through collectDoctorReport (spec 5.3:

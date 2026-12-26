@@ -259,6 +259,9 @@ export interface AcpTransportConfig {
   // The `thought_level` applied when a turn carries no variant thinking tier;
   // unset leaves agy's own default in place and never sends `session/set_config_option`.
   acp_thought_level?: string
+  // Deid integration gating, read from acp_deid_integration / acp_deid_mode.
+  acpDeidIntegration?: boolean
+  acpDeidMode?: "partial" | "strict"
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 

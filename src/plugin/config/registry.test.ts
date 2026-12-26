@@ -32,6 +32,8 @@ const REGISTRY_KEYS = [
   "acp_max_concurrent_children",
   "acp_thought_level",
   "acp_tool_narration",
+  "acp_deid_integration",
+  "acp_deid_mode",
   "debug",
 ] as const;
 
@@ -88,9 +90,9 @@ const schemaPath = new URL("../../../assets/antigravity.schema.json", import.met
 const docsPath = new URL("../../../docs/SETTINGS.md", import.meta.url);
 
 describe("setting registry key count and coverage", () => {
-  it("has exactly 20 verified v2 keys with unique names", () => {
-    expect(SETTINGS).toHaveLength(20);
-    expect(new Set(SETTINGS.map((def) => def.key)).size).toBe(20);
+  it("has exactly 22 verified v2 keys with unique names", () => {
+    expect(SETTINGS).toHaveLength(22);
+    expect(new Set(SETTINGS.map((def) => def.key)).size).toBe(22);
     for (const def of SETTINGS) {
       expect(def.status).toBe("verified");
     }
@@ -128,6 +130,8 @@ describe("setting defaults", () => {
     expect(DEFAULT_CONFIG.acp_mcp_exclude).toEqual([]);
     expect(DEFAULT_CONFIG.acp_max_concurrent_children).toBe(4);
     expect(DEFAULT_CONFIG.acp_tool_narration).toBe("summary");
+    expect(DEFAULT_CONFIG.acp_deid_integration).toBe(true);
+    expect(DEFAULT_CONFIG.acp_deid_mode).toBe("partial");
     expect(DEFAULT_CONFIG.acp_aux_requests).toBe("agy");
     expect(DEFAULT_CONFIG.acp_auto_compact_override).toBe("85%");
     expect(DEFAULT_CONFIG.profiles).toEqual({});
@@ -232,6 +236,26 @@ describe("acp_thought_level", () => {
   });
   it("rejects thought levels outside the enum", () => {
     expect(() => AntigravityConfigSchema.parse({ acp_thought_level: "maximum" })).toThrow();
+  });
+});
+
+describe("acp_deid settings", () => {
+  it("defaults acp_deid_integration to true and acp_deid_mode to partial", () => {
+    const parsed = AntigravityConfigSchema.parse({});
+    expect(parsed.acp_deid_integration).toBe(true);
+    expect(parsed.acp_deid_mode).toBe("partial");
+  });
+  it("rejects acp_deid_mode values outside partial|strict", () => {
+    expect(() => AntigravityConfigSchema.parse({ acp_deid_mode: "relaxed" })).toThrow();
+    expect(() => AntigravityConfigSchema.parse({ acp_deid_mode: 1 as unknown as string })).toThrow();
+  });
+  it("accepts explicit acp_deid_integration=false and acp_deid_mode=strict", () => {
+    const parsed = AntigravityConfigSchema.parse({
+      acp_deid_integration: false,
+      acp_deid_mode: "strict",
+    });
+    expect(parsed.acp_deid_integration).toBe(false);
+    expect(parsed.acp_deid_mode).toBe("strict");
   });
 });
 

@@ -33,6 +33,8 @@ confirmation before saving in the settings editor.
 | `acp_max_concurrent_children` | `4` | spawn-flag | spawn | verified | 1.6.0 | both | - | Maximum concurrent agy acp child processes across all host locations. Requests beyond the cap wait FIFO; they are never failed fast. |
 | `acp_thought_level` | `undefined` | acp-config | turn | verified | 1.6.0 | both | - | Reasoning effort applied to an agy ACP session when the request carries no variant tier: low, medium, high, or xhigh. Unset leaves agy's default. |
 | `acp_tool_narration` | `"summary"` | acp-config | turn | verified | 1.6.0 | both | - | How agy tool calls are narrated into the transcript: summary (one line per call), full (per status change), or off. Fallback while native tool parts are unavailable. |
+| `acp_deid_integration` | `true` | acp-config | turn | verified | 1.6.3 | both | - | Deid integration: auto-activates when a deid vault is detected. Task 7 activation wiring reads this key; set false to skip deid activation entirely. |
+| `acp_deid_mode` | `"partial"` | acp-config | turn | verified | 1.6.3 | both | - | Deid delivery mode: partial (best-effort, default) or strict. strict requires the phase-2 delivery and currently fails activation with an explicit diagnostic; the hooks adapter requires a persistent gemini root (managed default via acp_mcp_scope managed, or custom acp_gemini_dir). |
 | `debug` | `false` | dashboard | dashboard | verified | 1.6.0 | both | - | Enable debug logging to plugin-owned state. No secrets are logged. |
 
 ## Obsolete keys
