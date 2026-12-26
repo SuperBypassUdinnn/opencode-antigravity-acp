@@ -422,9 +422,12 @@ structurally validated against the real `Vault` shape (`isVault` from
 Payload content is never written to disk.
 
 `isPlainObject` is defined once in `shim-core.ts` and imported by `shim.ts`.
-Bad argv and bad-JSON stdin both take the same fail-open path. Heartbeat
-records are counter-only (`version: 1`, ISO `lastEventAt`, `pre`/`post`/`deny`/
-`error` counts) and never contain payloads.
+Bad argv and bad-JSON stdin both take the same fail-open path. Successful
+PreToolUse handling records a `pre` heartbeat and successful PostToolUse
+handling records a `post` heartbeat (in addition to the `error` heartbeat on
+the fail-open residual). Heartbeat records are counter-only (`version: 1`,
+ISO `lastEventAt`, `pre`/`post`/`deny`/`error` counts) and never contain
+payloads.
 
 `provisionHooksBundle` (`src/plugin/deid/provision.ts`) creates `<geminiRoot>/config/plugins/deid-adapter/`
 and the shim data dir (`DEID_SHIM_STATE`/`DEID_SHIM_HEARTBEAT` home) at mode 0700, writes

@@ -15,8 +15,17 @@
  * Exit code 0 when every requested check passes or is explicitly not
  * performed, 1 when a requested check fails.
  */
-import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync, spawn } from "node:child_process"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Writable } from "node:stream"
@@ -1040,14 +1049,15 @@ async function checkDeid(): Promise<CheckResult> {
     const placeholderShapeRe = /\u00a7[0-9a-f]+\u00a7/
     const failures: string[] = []
 
-    // obs 1: masked prompt reached agy — the canonical tool_call update
-    // (rawInput/title as agy emitted it) contains the placeholder shape and
-    // NOT the canary; the model typed the placeholder because that is all it saw.
+    // obs 1: masked prompt reached agy — the canonical tool_call args (the
+    // stream's tool_call rawInput, which the inbound transform never touches)
+    // carries the placeholder shape and NOT the canary; the model typed the
+    // placeholder because that is all it saw.
     const canonicalInputMasked = collectTurn1.some((update) =>
-      toolCallInputTexts(update).some((t) => placeholderShapeRe.test(t) && !t.includes(canary)),
+      toolCallRawInputTexts(update).some((t) => placeholderShapeRe.test(t) && !t.includes(canary)),
     )
     if (!canonicalInputMasked) {
-      failures.push("masked prompt did not reach agy: no canonical tool_call_update carries the placeholder shape without the canary")
+      failures.push("masked prompt did not reach agy: no canonical tool_call_update rawInput carries the placeholder shape without the canary")
     }
 
     // obs 2: restored tool call executed on real values — echo log contains
@@ -1059,17 +1069,31 @@ async function checkDeid(): Promise<CheckResult> {
       failures.push("restored tool call executed on masked values: echo log contains the placeholder")
     }
 
-    // obs 3: tool result masked before the model saw it — canonical reply
-    // never contains the canary (negative security property), the reply is
-    // non-empty, any placeholder-shaped token is our shape, and both shim
-    // hooks fired (heartbeat pre >= 1 AND post >= 1).
-    if (modelText1.includes(canary)) {
+    // obs 3: tool result masked before the model saw it — the canonical model
+    // reply lives in agy's trajectory DB (the update stream is the display
+    // window and arrives restored by design). Read the last text-bearing step
+    // of the newest conversation DB whose steps carry the placeholder marker;
+    // it must contain the placeholder and never the canary. Both shim hooks
+    // must have fired (heartbeat pre >= 1 AND post >= 1; a missing heartbeat
+    // file is a FAIL, not NOT PERFORMED).
+    let canonicalReply: string | null = null
+    try {
+      canonicalReply = readAgyTrajectoryReply(geminiRoot, placeholder)
+    } catch (error) {
+      return {
+        name: "deid",
+        status: "NOT PERFORMED",
+        detail: `canonical reply trajectory read failed: ${String(error)}`,
+        evidence: turnLogPath,
+      }
+    }
+    if (canonicalReply === null || !canonicalReply.includes(placeholder)) {
+      failures.push("tool result was not masked before the model saw it: canonical reply does not carry the placeholder marker")
+    }
+    if (canonicalReply.includes(canary)) {
       failures.push("tool result was not masked before the model saw it: canonical reply contains the canary")
     }
-    if (modelText1.length === 0) {
-      failures.push("canonical reply is empty")
-    }
-    const replyShapes = modelText1.match(placeholderShapeRe) ?? []
+    const replyShapes = canonicalReply === null ? [] : (canonicalReply.match(placeholderShapeRe) ?? [])
     for (const shape of replyShapes) {
       if (shape !== placeholder) {
         failures.push(`canonical reply carries a placeholder-shaped token that is not our shape: ${shape}`)
@@ -1082,7 +1106,7 @@ async function checkDeid(): Promise<CheckResult> {
 
     // obs 4: display restored while canonical stays masked — the tool output
     // display field (tool_call_update rawOutput/output post-inboundTransform)
-    // contains the canary.
+    // contains the canary, and the display reply text is non-empty.
     const displayRestored = collectTurn1.some((update) => {
       const u = update.update
       if (String(u["sessionUpdate"] ?? "") !== "tool_call_update") return false
@@ -1093,6 +1117,9 @@ async function checkDeid(): Promise<CheckResult> {
     })
     if (!displayRestored) {
       failures.push("display was not restored: no tool_call_update output/rawOutput field contains the canary")
+    }
+    if (modelText1.length === 0) {
+      failures.push("display reply text is empty")
     }
 
     if (failures.length > 0) {
@@ -1258,23 +1285,85 @@ function updateTexts(update: AcpUpdate): string[] {
 
 /**
  * The canonical tool-call input text carried by one session update: the
- * `title` and the JSON-stringified `rawInput` as agy emitted it
- * (tool_call / tool_call_update), exactly the fields the model typed into
- * the tool call.
+ * JSON-stringified `rawInput` as agy emitted it (tool_call / tool_call_update),
+ * exactly the fields the model typed into the tool call. `rawInput` is not in
+ * the inbound transform's display-field list, so it is the canonical (masked)
+ * form, not the restored display text.
  */
-function toolCallInputTexts(update: AcpUpdate): string[] {
+function toolCallRawInputTexts(update: AcpUpdate): string[] {
   const u = update.update
   const texts: string[] = []
   const kind = String(u["sessionUpdate"] ?? "")
   if (kind === "tool_call" || kind === "tool_call_update") {
-    const title = u["title"]
-    if (typeof title === "string") texts.push(title)
     const rawInput = u["rawInput"]
     if (rawInput !== null && typeof rawInput === "object") {
       texts.push(JSON.stringify(rawInput))
     }
   }
   return texts
+}
+
+/**
+ * Read the canonical model reply from agy's trajectory DB.
+ *
+ * Globs `<geminiRoot>/antigravity-cli/conversations/*.db` newest first, picks
+ * the first DB whose `steps.step_payload` carries the placeholder marker, and
+ * returns the `step_payload` text of the LAST text-bearing step (max idx whose
+ * payload contains printable text). Throws on any failure (sqlite3 missing,
+ * unreadable directory, schema drift, no matching DB, no text-bearing step) so
+ * the caller reports NOT PERFORMED with the blocker instead of a false pass.
+ */
+function readAgyTrajectoryReply(geminiRoot: string, placeholder: string): string {
+  const conversationsDir = join(geminiRoot, "antigravity-cli", "conversations")
+  let dbPaths: string[]
+  try {
+    dbPaths = readdirSync(conversationsDir)
+      .filter((name) => name.endsWith(".db"))
+      .map((name) => join(conversationsDir, name))
+      .filter((path): boolean => {
+        try {
+          return statSync(path).isFile()
+        } catch {
+          return false
+        }
+      })
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs) // newest first
+  } catch (error) {
+    throw new Error(`cannot list ${conversationsDir}: ${String(error)}`)
+  }
+  if (dbPaths.length === 0) {
+    throw new Error(`no conversation DBs under ${conversationsDir}`)
+  }
+  const like = "'%" + placeholder.replace(/'/g, "''") + "%'"
+  const containsMarkerSql = `SELECT 1 FROM steps WHERE step_payload LIKE ${like} LIMIT 1`
+  const textStepSql = `SELECT CAST(step_payload AS TEXT) AS payload FROM steps WHERE CAST(step_payload AS TEXT) GLOB '*[A-Za-z]*' ORDER BY idx DESC LIMIT 1`
+  let trajectoryDb: string | undefined
+  for (const db of dbPaths) {
+    let markerOut: string
+    try {
+      markerOut = execFileSync("sqlite3", ["-readonly", db, containsMarkerSql], { encoding: "utf8" })
+    } catch {
+      continue // unreadable DB or schema drift: try the next newest
+    }
+    if (markerOut.trim().length > 0) {
+      trajectoryDb = db
+      break
+    }
+  }
+  if (trajectoryDb === undefined) {
+    throw new Error(`no conversation DB under ${conversationsDir} carries the placeholder marker`)
+  }
+  let payloadOut: string
+  try {
+    payloadOut = execFileSync("sqlite3", ["-readonly", trajectoryDb, textStepSql], { encoding: "utf8" })
+  } catch (error) {
+    throw new Error(`trajectory read failed on ${trajectoryDb}: ${String(error)}`)
+  }
+  const payload = payloadOut.trim()
+  if (payload.length === 0) {
+    throw new Error(`no text-bearing step found in ${trajectoryDb}`)
+  }
+  return payload
 }
 
 /**

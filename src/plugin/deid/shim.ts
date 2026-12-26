@@ -50,11 +50,25 @@ export function main(argv: string[], stdin: string): { stdout: string; exitCode:
         return failOpen(heartbeatFile)
       }
       const decision = handlePreToolUse(engine, { name: call.name, args: call.args })
+      if (heartbeatFile) {
+        try {
+          recordHeartbeat(heartbeatFile, "pre")
+        } catch {
+          // Heartbeat failure must not change the decision.
+        }
+      }
       return { stdout: JSON.stringify(decision), exitCode: 0 }
     }
     const result = payload.result
     if (typeof result !== "string") return failOpen(heartbeatFile)
     const decision = handlePostToolUse(engine, result)
+    if (heartbeatFile) {
+      try {
+        recordHeartbeat(heartbeatFile, "post")
+      } catch {
+        // Heartbeat failure must not change the decision.
+      }
+    }
     return { stdout: JSON.stringify(decision), exitCode: 0 }
   } catch {
     return failOpen(heartbeatFile)

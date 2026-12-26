@@ -260,4 +260,31 @@ describe("shim entry fail-open residual", () => {
       removeDir(dir)
     }
   })
+
+  it("a successful pre invocation advances the pre heartbeat counter", () => {
+    const dir = makeDir()
+    try {
+      const heartbeat = join(dir, "heartbeat.json")
+      const vault = writeVault(dir, [
+        { type: "name", value: "Alice Smith", token: tok("NAME", 1), placeholder: ph("a1b2c3d4") },
+      ])
+      process.env.DEID_VAULT_PATH = vault
+      process.env.DEID_SHIM_HEARTBEAT = heartbeat
+      try {
+        const result = main(["node", "shim", "pre"], JSON.stringify({ toolCall: { name: "t", args: { a: 1 } } }))
+        expect(result.stdout).not.toBe("{}")
+        expect(result.exitCode).toBe(0)
+        const hb = readHeartbeat(heartbeat)
+        expect(hb).not.toBeNull()
+        if (hb) {
+          expect(hb.counts.pre).toBe(1)
+        }
+      } finally {
+        delete process.env.DEID_VAULT_PATH
+        delete process.env.DEID_SHIM_HEARTBEAT
+      }
+    } finally {
+      removeDir(dir)
+    }
+  })
 })
