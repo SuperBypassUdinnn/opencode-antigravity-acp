@@ -37,7 +37,6 @@ import { createOpencodePermissionGateway } from "../src/plugin/acp/host/opencode
 import { mapElicitationSchema } from "../src/plugin/acp/elicitation"
 import type { AcpSessionKey, AcpSessionRecord, AcpUpdate, FormGateway, PermissionGateway, SessionStore } from "../src/plugin/acp/ports"
 import { AcpRuntime } from "../src/plugin/acp/runtime"
-import type { GeminiContent } from "../src/plugin/acp/session-map"
 import { createDeidActivation } from "../src/plugin/deid/activation"
 import { provisionHooksBundle, resolveShimJsPath } from "../src/plugin/deid/provision"
 import { readHeartbeat } from "../src/plugin/deid/shim-core"
@@ -983,12 +982,10 @@ async function checkDeid(): Promise<CheckResult> {
         if (level === "warn") console.error(`[engine] warn: ${message}`)
       },
     })
-    const outboundLines: string[] = []
     const spawnProcess: SpawnAcpProcess = (opts) => {
       const child = spawn(opts.command, opts.args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] })
       const log = new Writable({
         write(chunk: Buffer | string, _encoding: string, callback: (error?: Error | null) => void): void {
-          outboundLines.push(String(chunk))
           child.stdin.write(chunk)
           callback()
         },
@@ -1076,7 +1073,7 @@ async function checkDeid(): Promise<CheckResult> {
     // it must contain the placeholder and never the canary. Both shim hooks
     // must have fired (heartbeat pre >= 1 AND post >= 1; a missing heartbeat
     // file is a FAIL, not NOT PERFORMED).
-    let canonicalReply: string | null = null
+    let canonicalReply: string
     try {
       canonicalReply = readAgyTrajectoryReply(geminiRoot, placeholder)
     } catch (error) {
@@ -1087,13 +1084,13 @@ async function checkDeid(): Promise<CheckResult> {
         evidence: turnLogPath,
       }
     }
-    if (canonicalReply === null || !canonicalReply.includes(placeholder)) {
+    if (!canonicalReply.includes(placeholder)) {
       failures.push("tool result was not masked before the model saw it: canonical reply does not carry the placeholder marker")
     }
     if (canonicalReply.includes(canary)) {
       failures.push("tool result was not masked before the model saw it: canonical reply contains the canary")
     }
-    const replyShapes = canonicalReply === null ? [] : (canonicalReply.match(placeholderShapeRe) ?? [])
+    const replyShapes = canonicalReply.match(placeholderShapeRe) ?? []
     for (const shape of replyShapes) {
       if (shape !== placeholder) {
         failures.push(`canonical reply carries a placeholder-shaped token that is not our shape: ${shape}`)
@@ -1364,27 +1361,6 @@ function readAgyTrajectoryReply(geminiRoot: string, placeholder: string): string
     throw new Error(`no text-bearing step found in ${trajectoryDb}`)
   }
   return payload
-}
-
-/**
- * The `session/prompt` client-to-agy payloads carried on one slice of the
- * outbound stdin log: what agy-bound contents looked like per turn.
- */
-function sessionPromptPayloads(lines: string[]): string[] {
-  const payloads: string[] = []
-  for (const line of lines) {
-    let msg: unknown
-    try {
-      msg = JSON.parse(line)
-    } catch {
-      continue
-    }
-    const m = msg as { method?: string; params?: { prompt?: unknown } }
-    if (m.method === "session/prompt" && m.params?.prompt !== undefined) {
-      payloads.push(JSON.stringify(m.params.prompt))
-    }
-  }
-  return payloads
 }
 
 const CHECKS: Record<string, () => Promise<CheckResult>> = {
