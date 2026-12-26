@@ -6,9 +6,9 @@
 import * as os from "node:os"
 import { join } from "node:path"
 import * as crypto from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { readFileSync } from "node:fs"
 
-export interface VaultValue {
+interface VaultValue {
   type: ValueType;
   value: string;
   token?: string;
@@ -17,7 +17,7 @@ export interface VaultValue {
 
 export const PLACEHOLDER_RE = /^§[0-9a-f]+§$/;
 
-export type BuiltinValueType =
+type BuiltinValueType =
   | "name"
   | "student_id"
   | "email"
@@ -31,13 +31,13 @@ export type BuiltinValueType =
 
 export type ValueType = BuiltinValueType | (string & {});
 
-export const CUSTOM_TYPE_RE = /^[a-z][a-z0-9_]*$/;
+const CUSTOM_TYPE_RE = /^[a-z][a-z0-9_]*$/;
 
 export const SECRET_PREFIX_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/+@-]{0,31}$/;
 
 export type HexRand = (chars: number) => string;
 
-export function codePointLength(value: string): number {
+function codePointLength(value: string): number {
   return [...value].length;
 }
 
@@ -82,7 +82,7 @@ export class DeidVaultError extends Error {
   }
 }
 
-export const TYPE_LABELS: Record<BuiltinValueType, string> = {
+const TYPE_LABELS: Record<BuiltinValueType, string> = {
   name: "NAME",
   student_id: "STUDENT_ID",
   email: "EMAIL",
@@ -113,7 +113,7 @@ const KNOWN_VALUE_TYPES: ReadonlySet<string> = new Set(
  * The set of value types a vault accepts: builtins plus its custom_types.
  * Returns null when the vault's custom_types field itself is invalid.
  */
-export function allowedTypes(vault: Vault): ReadonlySet<string> | null {
+function allowedTypes(vault: Vault): ReadonlySet<string> | null {
   const allowed = new Set<string>(KNOWN_VALUE_TYPES);
   const custom = vault.custom_types;
   if (custom === undefined) return allowed;
@@ -149,7 +149,7 @@ function isVaultValue(value: unknown, allowed: ReadonlySet<string>): value is Va
   return true;
 }
 
-export function isVault(parsed: unknown): parsed is Vault {
+function isVault(parsed: unknown): parsed is Vault {
   if (typeof parsed !== "object" || parsed === null) return false;
   const v = parsed as Vault;
   if (v.version !== 1 || !Array.isArray(v.values)) return false;
@@ -170,11 +170,10 @@ export function isVault(parsed: unknown): parsed is Vault {
   return v.values.every((value) => isVaultValue(value, allowed));
 }
 
-export async function loadVault(): Promise<Vault | null> {
-  const path = vaultPath();
+export function loadVaultFrom(path: string): Vault | null {
   let content: string;
   try {
-    content = await readFile(path, "utf8");
+    content = readFileSync(path, "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new DeidVaultError(
@@ -195,6 +194,10 @@ export async function loadVault(): Promise<Vault | null> {
     );
   }
   return parsed;
+}
+
+async function loadVault(): Promise<Vault | null> {
+  return loadVaultFrom(vaultPath());
 }
 
 /**

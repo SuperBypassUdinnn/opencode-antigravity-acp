@@ -4,7 +4,7 @@
 
 import { closeSync, openSync, readFileSync, renameSync, writeSync } from "node:fs"
 import { buildEngine, type DeidEngine } from "./transform"
-import { buildMaps, compileSecretIgnores, type Vault, vaultPath, DeidVaultError, isVault } from "./vault"
+import { buildMaps, compileSecretIgnores, DeidVaultError, loadVaultFrom } from "./vault"
 import { compileSecretPrefixes } from "./secrets"
 import { appendSecretShape, loadSecretShapes, type SecretShapeEntry } from "./secret-state"
 
@@ -29,26 +29,10 @@ export interface ShimHeartbeat {
 }
 
 export function buildShimEngine(vaultFile: string, stateFile?: string): DeidEngine {
-  let raw: string
-  try {
-    raw = readFileSync(vaultFile, "utf8")
-  } catch (err) {
-    throw new DeidVaultError(
-      `unable to read vault at ${vaultFile}: ${err instanceof Error ? err.message : String(err)}`,
-    )
+  const vault = loadVaultFrom(vaultFile)
+  if (!vault) {
+    throw new DeidVaultError(`unable to read vault at ${vaultFile}: ENOENT`)
   }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    throw new DeidVaultError(`vault at ${vaultFile} is not valid JSON`)
-  }
-  if (!isVault(parsed)) {
-    throw new DeidVaultError(
-      `invalid vault at ${vaultFile}: expected { version: 1, values: VaultValue[] }`,
-    )
-  }
-  const vault = parsed
   let maps: ReturnType<typeof buildMaps>
   try {
     maps = buildMaps(vault)

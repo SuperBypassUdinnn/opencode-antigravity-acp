@@ -100,7 +100,7 @@ src/
     │   └── store.ts                 # SessionProfileStore
     ├── deid/
     │   ├── contract.ts        # Neutral capability and decision types (host-free)
-    │   ├── vault.ts           # Vendored read-only vault core (loadVault, buildMaps)
+    │   ├── vault.ts           # Vendored read-only vault core: loadVaultFrom is the single vault reader; loadVault delegates to it
     │   ├── transform.ts       # Vendored DeidEngine (buildEngine, pseudonymize/restore)
     │   ├── secrets.ts         # Vendored secret span detection and prefix compilation
     │   ├── secret-state.ts    # Vendored append-only secret shape store

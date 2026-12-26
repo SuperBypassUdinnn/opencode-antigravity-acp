@@ -18,8 +18,8 @@ export interface SecretShapeEntry {
   created: string;
 }
 
-export const SECRET_STATE_FILENAME = "secret-shapes.jsonl";
-export const SECRET_STATE_MAX_AGE_DAYS = 30;
+const SECRET_STATE_FILENAME = "secret-shapes.jsonl";
+const SECRET_STATE_MAX_AGE_DAYS = 30;
 
 export function secretStatePath(vaultFile: string): string {
   return join(dirname(vaultFile), SECRET_STATE_FILENAME);

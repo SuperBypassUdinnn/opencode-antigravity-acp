@@ -2,9 +2,9 @@
 // Data & Logic Flow: detectVault returns the vault path when it exists; createHostEngine merges shim state files first-entry-wins and lazily builds a DeidEngine that appends new shapes to hostStateFile; engine() throws DeidTurnError when the vault is unreadable or maps cannot build; mergeShimStates re-reads shim files without throwing on missing files.
 // Key Components: detectVault, createHostEngine, DeidHostEngine, DeidTurnError, DeidActivationError
 
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { buildEngine, type DeidEngine } from "./transform"
-import { buildMaps, compileSecretIgnores, type Vault, vaultPath } from "./vault"
+import { buildMaps, compileSecretIgnores, type Vault, vaultPath, loadVaultFrom } from "./vault"
 import { compileSecretPrefixes } from "./secrets"
 import { appendSecretShape, loadSecretShapes, type SecretShapeEntry } from "./secret-state"
 
@@ -65,8 +65,11 @@ export function createHostEngine(opts: {
   function build(): DeidEngine {
     let vault: Vault
     try {
-      const raw = readFileSync(vaultFile, "utf8")
-      vault = JSON.parse(raw) as Vault
+      const loaded = loadVaultFrom(vaultFile)
+      if (loaded === null) {
+        throw new Error(`unable to read vault at ${vaultFile}: ENOENT`)
+      }
+      vault = loaded
     } catch (err) {
       throw new DeidTurnError(vaultFile, "load", err)
     }
