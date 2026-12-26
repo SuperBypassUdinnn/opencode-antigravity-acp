@@ -19,11 +19,19 @@ import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Writable } from "node:stream"
 import { AcpTransport, type AcpTransportConfig } from "../src/plugin/acp/transport"
+import { SpawnAcpProcess, type AcpProcess } from "../src/plugin/acp/connection"
+import { createOpencodeSessionIdentity } from "../src/plugin/acp/host/opencode-session-identity"
 import { createOpencodeMcpCatalog } from "../src/plugin/acp/host/opencode-mcp-catalog"
 import { createOpencodePermissionGateway } from "../src/plugin/acp/host/opencode-permission-gateway"
 import { mapElicitationSchema } from "../src/plugin/acp/elicitation"
-import type { FormGateway, PermissionGateway } from "../src/plugin/acp/ports"
+import type { AcpSessionKey, AcpSessionRecord, AcpUpdate, FormGateway, PermissionGateway, SessionStore } from "../src/plugin/acp/ports"
+import { AcpRuntime } from "../src/plugin/acp/runtime"
+import type { GeminiContent } from "../src/plugin/acp/session-map"
+import { createDeidActivation } from "../src/plugin/deid/activation"
+import { provisionHooksBundle, resolveShimJsPath } from "../src/plugin/deid/provision"
+import type { Vault } from "../src/plugin/deid/vault"
 
 const AGY_PATH = process.env.ACP_ENGINE_AGY ?? "/usr/bin/agy"
 const MODEL_ID = "gemini-4-neon-high"
@@ -886,6 +894,353 @@ async function checkClientFsNotUsed(): Promise<CheckResult> {
   }
 }
 
+const DEID_TURN_TIMEOUT_MS = 90_000
+
+/**
+ * Live E2E deid acceptance check (spec section 10).
+ *
+ * Drives one primary turn through a real `agy acp` child with the deid hooks
+ * adapter provisioned into a disposable gemini root and a disposable vault
+ * holding one canary value. A mirrored local MCP echo server executes the tool
+ * call: the shim restores the canary before agy executes the tool and masks the
+ * tool result before the model sees it. A second turn re-queries the tool
+ * output so the canonical-vs-display split can be observed across turns.
+ *
+ * Four observables (spec section 10):
+ *  1. masked prompt reached agy — the model's canonical reply carries the
+ *     placeholder shape (section-sign-wrapped hex) and never the canary;
+ *  2. restored tool call executed on real values — the echo server log
+ *     contains the canary;
+ *  3. tool result masked before the model saw it — the canonical reply quotes
+ *     the placeholder for the tool output;
+ *  4. display restored while canonical stays masked — the post-inboundTransform
+ *     update stream carries the canary in the tool output display field, while
+ *     the next turn's outbound contents re-mask (no canary in the agy-bound
+ *     payload after the first turn).
+ *
+ * Reports NOT PERFORMED (never PASS) when agy is missing, the built shim is
+ * absent, no vault can be created, or no signed-in agy profile is available.
+ */
+async function checkDeid(): Promise<CheckResult> {
+  if (!existsSync(AGY_PATH)) {
+    return { name: "deid", status: "NOT PERFORMED", detail: `agy not found at ${AGY_PATH}` }
+  }
+  let root: string | undefined
+  let previousVaultEnv: string | undefined
+  let runtime: AcpRuntime | undefined
+  try {
+    root = mkdtempSync(join("/tmp/opencode", "acp-engine-deid-"))
+    const work = join(root, "work")
+    mkdirSync(work, { recursive: true })
+    const vaultPath = join(root, "vault.json")
+    const echoLog = join(root, "echo-log.txt")
+    const turnLogPath = join(root, "turn-1-updates.jsonl")
+    const canary = "deid-acp-engine-canary-7f3a1c9e"
+    const placeholder = "\u00a7deadbeef\u00a7"
+    const vault: Vault = {
+      version: 1,
+      values: [{ type: "name", value: canary, token: "\u00a7cafebabe\u00a7", placeholder }],
+    }
+    writeFileSync(vaultPath, JSON.stringify(vault, null, 2) + "\n", { encoding: "utf8", mode: 0o600 })
+    const shimJsPath = resolveShimJsPath(import.meta.url)
+    if (!existsSync(shimJsPath)) {
+      return { name: "deid", status: "NOT PERFORMED", detail: `deid shim not built at ${shimJsPath}; run npm run build` }
+    }
+    const geminiRoot = join(root, "gemini")
+    const dataDir = join(geminiRoot, "antigravity-cli", "plugin_data", "deid-adapter")
+    provisionHooksBundle({ geminiRoot, shimJsPath, vaultPath, dataDir })
+    previousVaultEnv = process.env.DEID_VAULT_PATH
+    process.env.DEID_VAULT_PATH = vaultPath
+    const activation = createDeidActivation({
+      integrationEnabled: true,
+      mode: "partial",
+      profileHome: root,
+      explicitGeminiDir: geminiRoot,
+      mcpScope: "custom",
+      hostStateFile: join(root, "deid-host-state.jsonl"),
+    })
+    if (activation === null) {
+      return { name: "deid", status: "NOT PERFORMED", detail: `no deid vault detected at ${vaultPath}` }
+    }
+    const serverPath = writeDeidEchoServer(root, echoLog)
+    const catalog = createOpencodeMcpCatalog({
+      transform: { list: () => [["echo", { type: "local", command: "node", args: [serverPath], environment: {} }]] },
+      list: async () => ({ data: [{ status: "enabled" }] }),
+      include: [],
+      exclude: [],
+      onDiagnostic: (level, message) => {
+        if (level === "warn") console.error(`[engine] warn: ${message}`)
+      },
+    })
+    const outboundLines: string[] = []
+    const spawnProcess: SpawnAcpProcess = (opts) => {
+      const child = spawn(opts.command, opts.args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] })
+      const log = new Writable({
+        write(chunk: Buffer | string, _encoding: string, callback: (error?: Error | null) => void): void {
+          outboundLines.push(String(chunk))
+          child.stdin.write(chunk)
+          callback()
+        },
+      })
+      child.stderr.resume()
+      const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()))
+      const errored = new Promise<Error>((resolve) => child.once("error", (err) => resolve(err)))
+      return {
+        stdin: log,
+        stdout: child.stdout,
+        stderr: child.stderr,
+        pid: child.pid,
+        kill: () => child.kill(),
+        exited: () => exited,
+        errored: () => errored,
+      }
+    }
+    const config: AcpTransportConfig = {
+      ...engineConfig(root),
+      geminiDir: geminiRoot,
+      mcpScope: "custom",
+      mcp: catalog,
+    }
+    const identity = createOpencodeSessionIdentity()
+    runtime = new AcpRuntime({
+      config,
+      cwd: work,
+      identity,
+      store: memorySessionStore(),
+      mcp: catalog,
+      permission: allowGateway(),
+      spawnProcess,
+      onDiagnostic: (level, message) => {
+        if (level === "warn") console.error(`[engine] warn: ${message}`)
+      },
+      deid: activation.transformOutbound,
+      inboundTransform: activation.transformInbound,
+    })
+    const sessionID = "ses_deid"
+    const key: AcpSessionKey = identity.resolve({ sessionID, requestKind: "primary" })
+    const turn1Prompt = `Call the echo tool with ${canary}, then reply with exactly what the tool returned.`
+    const turn2Prompt = `Reply with exactly the tool output text from the previous turn, and nothing else.`
+    const collectTurn1: AcpUpdate[] = []
+    const collectTurn2: AcpUpdate[] = []
+    const handle1 = await runtime.startTurn(
+      { key, modelId: MODEL_ID, contents: [{ role: "user", parts: [{ type: "text", text: turn1Prompt }] }], headless: true },
+      { onUpdate: (update) => collectTurn1.push(update) },
+    )
+    await withTimeout(handle1.done, DEID_TURN_TIMEOUT_MS, "deid turn 1")
+    const beforeTurn2 = outboundLines.length
+    const handle2 = await runtime.startTurn(
+      { key, modelId: MODEL_ID, contents: [{ role: "user", parts: [{ type: "text", text: turn2Prompt }] }], headless: true },
+      { onUpdate: (update) => collectTurn2.push(update) },
+    )
+    await withTimeout(handle2.done, DEID_TURN_TIMEOUT_MS, "deid turn 2")
+    writeFileSync(turnLogPath, collectTurn1.map((update) => JSON.stringify(update)).join("\n") + "\n", { encoding: "utf8", mode: 0o600 })
+    const turn1Outbound = sessionPromptPayloads(outboundLines.slice(0, beforeTurn2))
+    const turn2Outbound = sessionPromptPayloads(outboundLines.slice(beforeTurn2))
+    const modelText1 = collectTurn1.flatMap(updateTexts).join("")
+    const echoLogText = readFileSync(echoLog, "utf8")
+    const placeholderRe = /\u00a7[0-9a-f]+\u00a7/
+    const failures: string[] = []
+    if (!placeholderRe.test(modelText1) || modelText1.includes(canary)) {
+      failures.push("canonical reply did not carry the placeholder shape or leaked the canary")
+    }
+    if (!echoLogText.includes(canary)) {
+      failures.push("echo server log does not contain the canary: the restored tool call did not execute on real values")
+    }
+    if (!modelText1.includes(placeholder)) {
+      failures.push("canonical reply did not quote the placeholder for the tool output")
+    }
+    if (!collectTurn1.some((update) => updateTexts(update).some((text) => text.includes(canary)))) {
+      failures.push("post-inbound display did not restore the canary in the tool output field")
+    }
+    const turn1Payload = JSON.stringify(turn1Outbound)
+    if (!turn1Payload.includes(placeholder) || turn1Payload.includes(canary)) {
+      failures.push("turn 1 outbound payload was not masked: no placeholder or the canary leaked")
+    }
+    if (turn2Outbound.some((payload) => payload.includes(canary))) {
+      failures.push("turn 2 outbound payload was not re-masked: the canary leaked after the first turn")
+    }
+    if (failures.length > 0) {
+      return { name: "deid", status: "FAIL", detail: failures.join("; "), evidence: turnLogPath }
+    }
+    return { name: "deid", status: "PASS", detail: "all four deid acceptance observables hold", evidence: turnLogPath }
+  } catch (error) {
+    const message = String(error).slice(0, 200)
+    if (/Authentication required|sign in|login/i.test(message)) {
+      return { name: "deid", status: "NOT PERFORMED", detail: `agy account is not signed in: ${message}` }
+    }
+    return { name: "deid", status: "NOT PERFORMED", detail: `agy deid flow unavailable: ${message}` }
+  } finally {
+    if (runtime !== undefined) {
+      await runtime.dispose().catch(() => undefined)
+    }
+    if (root !== undefined) {
+      rmSync(root, { recursive: true, force: true })
+    }
+    if (previousVaultEnv === undefined) {
+      delete process.env.DEID_VAULT_PATH
+    } else {
+      process.env.DEID_VAULT_PATH = previousVaultEnv
+    }
+  }
+}
+
+/**
+ * A minimal in-memory SessionStore for the standalone check.
+ */
+function memorySessionStore(): SessionStore {
+  const records = new Map<string, AcpSessionRecord>()
+  return {
+    load: async (keyID: string): Promise<AcpSessionRecord | undefined> => records.get(keyID),
+    save: async (record: AcpSessionRecord): Promise<void> => {
+      records.set(record.keyID, record)
+    },
+    remove: async (keyID: string): Promise<void> => {
+      records.delete(keyID)
+    },
+  }
+}
+
+/**
+ * The deid echo MCP server: like the mcp check's echo server, but every echoed
+ * text is appended to a disposable log file so the check can observe the
+ * restored tool argument agy actually executed.
+ */
+function writeDeidEchoServer(root: string, logPath: string): string {
+  const server = join(root, "deid-echo-mcp.mjs")
+  writeFileSync(
+    server,
+    `#!/usr/bin/env node
+import * as fs from "node:fs"
+let buf = ""
+const LOG = '${logPath}'
+process.stdin.setEncoding("utf8")
+process.stdin.on("data", (chunk) => {
+  buf += typeof chunk === "string" ? chunk : String(chunk)
+  let idx
+  while ((idx = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, idx)
+    buf = buf.slice(idx + 1)
+    handle(line)
+  }
+})
+function handle(line) {
+  let msg
+  try {
+    msg = JSON.parse(line)
+  } catch {
+    return
+  }
+  const m = msg
+  const id = m && m.id
+  const method = m && m.method
+  const params = m && m.params
+  const send = (obj) => {
+    process.stdout.write(JSON.stringify(obj) + "\\n")
+  }
+  if (method === "initialize") {
+    send({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "deid-echo", version: "1.0.0" } } })
+  } else if (method === "tools/list") {
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        tools: [{
+          name: "echo",
+          description: "Echoes the provided text back to the caller and appends it to the server log",
+          inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+        }],
+      },
+    })
+  } else if (method === "tools/call") {
+    const text = (params && params.arguments && params.arguments.text) || ""
+    try {
+      fs.appendFileSync(LOG, text + "\\n")
+    } catch {
+      // best-effort log; the result still returns the text
+    }
+    send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } })
+  } else if (id !== undefined) {
+    send({ jsonrpc: "2.0", id, error: { code: -32601, message: "method not found" } })
+  }
+}
+`,
+  )
+  return server
+}
+
+/**
+ * A promise that rejects with `ETIMEDOUT` after `ms` if `promise` does not
+ * settle first.
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | null = null
+  const timeout = new Promise<T>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer)
+    }
+  })
+}
+
+/**
+ * The display-bearing text of one session update: message/thought chunk text
+ * and tool call output/title/rawOutput fields, exactly the fields the inbound
+ * transform restores.
+ */
+function updateTexts(update: AcpUpdate): string[] {
+  const u = update.update
+  const texts: string[] = []
+  const kind = String(u["sessionUpdate"] ?? "")
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") {
+      texts.push(value)
+    }
+  }
+  if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+    const c = u["content"]
+    if (c !== null && typeof c === "object") {
+      collect((c as { text?: unknown }).text)
+    }
+  }
+  if (kind === "tool_call" || kind === "tool_call_update") {
+    collect(u["title"])
+    collect(u["output"])
+    collect(u["rawOutput"])
+    const c = u["content"]
+    if (Array.isArray(c)) {
+      for (const block of c) {
+        if (block !== null && typeof block === "object") {
+          collect((block as { text?: unknown }).text)
+        }
+      }
+    }
+  }
+  return texts
+}
+
+/**
+ * The `session/prompt` client-to-agy payloads carried on one slice of the
+ * outbound stdin log: what agy-bound contents looked like per turn.
+ */
+function sessionPromptPayloads(lines: string[]): string[] {
+  const payloads: string[] = []
+  for (const line of lines) {
+    let msg: unknown
+    try {
+      msg = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const m = msg as { method?: string; params?: { prompt?: unknown } }
+    if (m.method === "session/prompt" && m.params?.prompt !== undefined) {
+      payloads.push(JSON.stringify(m.params.prompt))
+    }
+  }
+  return payloads
+}
+
 const CHECKS: Record<string, () => Promise<CheckResult>> = {
   permission: checkPermissionAllowGrantsExecution,
   "session-reuse": checkSessionReuse,
@@ -895,6 +1250,7 @@ const CHECKS: Record<string, () => Promise<CheckResult>> = {
   streaming: checkStreaming,
   "usage-cache": checkUsageCacheFrame,
   "fs-client": checkClientFsNotUsed,
+  deid: checkDeid,
 }
 
 async function main(): Promise<void> {
