@@ -1,13 +1,12 @@
-// Vendored from the OpenCode deid plugin (~/.config/opencode/plugins/deid), trimmed to the read path; keep in sync when the upstream engine changes.
-// Purpose: The DeidEngine read path: pseudonymize, restore, restoreShape, hasUnknownTokens, plus buildEngine and the EphemeralShapeHook contract; no vault writes.
-// Data & Logic Flow: buildEngine consumes byValue/byToken maps from buildMaps and returns a DeidEngine; pseudonymize masks vault values and secrets case-insensitively; restore prefers recorded variants unless canonical; hasUnknownTokens detects un-restorable shapes.
+// Vendored from the OpenCode deid plugin; read-path trim; keep in sync upstream.
+// Purpose: DeidEngine read path: pseudonymize, restore, restoreShape, hasUnknownTokens, plus buildEngine and the EphemeralShapeHook contract; no vault writes.
+// Data & Logic Flow: buildEngine consumes byValue/byToken maps and returns a DeidEngine; pseudonymize masks vault values and secrets case-insensitively; restore prefers recorded variants unless canonical; hasUnknownTokens detects un-restorable shapes.
 // Key Components: DeidEngine, EphemeralShapeHook, buildEngine
 
-import type { ValueType, VaultValue } from "./vault";
-import { PLACEHOLDER_RE, placeholderFor } from "./vault";
-import { findSecretSpans } from "./secrets";
-import type { CompiledSecretPrefix } from "./secrets";
-import type { SecretShapeEntry } from "./secret-state";
+import { PLACEHOLDER_RE, placeholderFor } from "./vault"
+import { findSecretSpans } from "./secrets"
+import type { CompiledSecretPrefix } from "./secrets"
+import type { SecretShapeEntry } from "./secret-state"
 
 export interface DeidEngine {
   pseudonymize(text: string): string;

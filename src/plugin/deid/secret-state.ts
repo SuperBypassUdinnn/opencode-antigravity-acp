@@ -1,9 +1,9 @@
-// Vendored from the OpenCode deid plugin (~/.config/opencode/plugins/deid), trimmed to the read path; keep in sync when the upstream engine changes.
+// Vendored from the OpenCode deid plugin; read-path trim; keep in sync upstream.
 // Purpose: Append-only secret shape store (JSONL): appendSecretShape, loadSecretShapes with dedup and expiry pruning, secretStatePath; no vault writes.
-// Data & Logic Flow: secretStatePath resolves secret-shapes.jsonl next to the vault file; appendSecretShape appends a JSONL line with mode 0600; loadSecretShapes parses, dedups by shape (first wins), prunes entries older than maxAgeDays, and rewrites the file when pruned.
+// Data & Logic Flow: secretStatePath resolves secret-shapes.jsonl next to the vault file; appendSecretShape appends a JSONL line with mode 0600; loadSecretShapes parses, dedups by shape, prunes expired entries, and rewrites when pruned.
 // Key Components: SecretShapeEntry, SECRET_STATE_FILENAME, SECRET_STATE_MAX_AGE_DAYS, appendSecretShape, loadSecretShapes, secretStatePath
 
-import { dirname, join } from "node:path";
+import { dirname, join } from "node:path"
 import {
   closeSync,
   openSync,

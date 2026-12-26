@@ -1,12 +1,12 @@
-// Vendored from the OpenCode deid plugin (~/.config/opencode/plugins/deid), trimmed to the read path; keep in sync when the upstream engine changes.
-// Purpose: Read-only vault core: vault shape validation, loadVault, buildMaps, vaultPath, placeholder allocation, and secret ignore compilation; this plugin never writes the vault.
-// Data & Logic Flow: loadVault reads and validates $DEID_VAULT_PATH (default ~/.local/state/opencode-deid/vault.json); buildMaps derives case-insensitive byValue and byToken lookup maps; placeholderFor allocates collision-free section-sign shapes; compileSecretIgnores compiles user regex sources.
+// Vendored from the OpenCode deid plugin; read-path trim; keep in sync upstream.
+// Purpose: Read-only vault core: vault validation, loadVault, buildMaps, vaultPath, placeholder allocation; no vault writes.
+// Data & Logic Flow: loadVault reads and validates $DEID_VAULT_PATH; buildMaps derives byValue/byToken lookup maps; placeholderFor allocates collision-free shapes; compileSecretIgnores compiles user ignore regexes.
 // Key Components: Vault, VaultValue, DeidVaultError, loadVault, buildMaps, vaultPath, placeholderFor, PLACEHOLDER_RE, compileSecretIgnores
 
-import * as os from "node:os";
-import { join } from "node:path";
-import * as crypto from "node:crypto";
-import { readFile } from "node:fs/promises";
+import * as os from "node:os"
+import { join } from "node:path"
+import * as crypto from "node:crypto"
+import { readFile } from "node:fs/promises"
 
 export interface VaultValue {
   type: ValueType;

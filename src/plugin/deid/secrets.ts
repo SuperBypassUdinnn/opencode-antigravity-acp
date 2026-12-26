@@ -1,6 +1,6 @@
-// Vendored from the OpenCode deid plugin (~/.config/opencode/plugins/deid), trimmed to the read path; keep in sync when the upstream engine changes.
-// Purpose: Credential-prefix detection: built-in secret patterns, custom prefix compilation, PEM body scanning, assignment-context detection, and non-overlapping span reporting; no vault writes.
-// Data & Logic Flow: compileSecretPrefixes turns vault secret_prefixes into patterns; findSecretSpans scans text for all families, applies left/right boundary guards, de-duplicates overlaps (earlier start wins, longer on ties), and returns sorted SecretSpan[].
+// Vendored from the OpenCode deid plugin; read-path trim; keep in sync upstream.
+// Purpose: Credential-prefix detection: built-in patterns, custom prefix compilation, PEM body scanning, assignment-context detection, non-overlapping spans; no vault writes.
+// Data & Logic Flow: compileSecretPrefixes turns vault secret_prefixes into patterns; findSecretSpans scans all families with boundary guards, de-duplicates overlaps, and returns sorted SecretSpan[].
 // Key Components: SecretSpan, CompiledSecretPrefix, findSecretSpans, compileSecretPrefixes
 
 /**
@@ -13,7 +13,7 @@
  * material of any provider is embedded here.
  */
 
-import { DeidVaultError, SECRET_PREFIX_RE } from "./vault";
+import { DeidVaultError, SECRET_PREFIX_RE } from "./vault"
 
 export interface SecretSpan {
   index: number;
