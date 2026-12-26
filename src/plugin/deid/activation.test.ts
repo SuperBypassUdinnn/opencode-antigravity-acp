@@ -134,6 +134,15 @@ describe("createDeidActivation", () => {
     const root = mkdtempSync(join(tmpdir(), "deid-act-cap-"))
     const shimJsPath = join(root, "stub-shim.js")
     writeFileSync(shimJsPath, "")
+    // Hermetic vault: detectVault reads DEID_VAULT_PATH; a clean runner has no
+    // ambient vault, so the fixture pins one (valid schema per vault.ts).
+    const vaultPath = join(root, "vault.json")
+    writeFileSync(
+      vaultPath,
+      JSON.stringify({ version: 1, values: [{ type: "name", value: "CANARY-VALUE" }] }),
+    )
+    const savedVaultEnv = process.env.DEID_VAULT_PATH
+    process.env.DEID_VAULT_PATH = vaultPath
     try {
       const activation = createDeidActivation({ ...baseOpts, shimJsPath })
       expect(activation).not.toBe(null)
@@ -150,6 +159,8 @@ describe("createDeidActivation", () => {
       expect(vi.mocked(provision.provisionHooksBundle)).toHaveBeenCalledTimes(1)
       expect(vi.mocked(engineHost.createHostEngine)).toHaveBeenCalledTimes(1)
     } finally {
+      if (savedVaultEnv === undefined) delete process.env.DEID_VAULT_PATH
+      else process.env.DEID_VAULT_PATH = savedVaultEnv
       rmSync(root, { recursive: true, force: true })
     }
   })

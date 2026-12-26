@@ -444,7 +444,9 @@ across profiles — for the managed scope; `isolated`/`inherit` are rejected).
 createDeidActivation accepts an optional shimJsPath; when provided it is used
 verbatim (activation tests inject a stub so they never depend on the dist build
 artifact), otherwise resolveShimJsPath resolves dist/src/plugin/deid/shim.js.
-Rewrite is idempotent and byte-identical.
+Rewrite is idempotent and byte-identical. Activation tests are hermetic twice
+over: the capability test pins a fixture vault via DEID_VAULT_PATH (a clean
+runner has no ambient vault) on top of the stub shim.
 
 ## V2 Provider Registration (`src/v2.ts`)
 
