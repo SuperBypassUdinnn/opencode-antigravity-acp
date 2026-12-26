@@ -34,6 +34,7 @@ src/
 ├── index.ts                 # Package entrypoint, exports AntigravityV2Plugin
 ├── tui.ts                   # /antigravity and /ag dashboard plugin
 ├── tui/panels.ts            # Dashboard areas and formatting helpers
+├── tui/view.tsx             # OpenTUI JSX dialog render adapter (box/text element)
 ├── release-invariants.test.ts
 ├── shims.d.ts
 └── plugin/
@@ -397,10 +398,24 @@ for that profile, and cancelling returns to the dashboard menu without the
 refresh confirm, with no automatic profile selection and no `profileSelect`
 call from that path. A spawn-time settings save
 reports the pending condition factually (the saved key stays pending until the
-profile runtime is recreated) instead of instructing a restart. The doctor
-report keeps its diagnostic alert and follows it with a direct follow-up select
-offering "Open Settings", "Open Migrate", and "Close", dispatching the chosen
-action directly.
+profile runtime is recreated) instead of instructing a restart. The doctor report
+is rendered through a custom `dialog.show` surface backed by a repository-local
+`showWideContent` helper (matching the shared helper semantics in
+`~/.config/opencode/plugins/lib/tui-dashboard.ts`, which lives outside this
+package and cannot be imported portably). The dialog content is a real OpenTUI
+JSX element (`<box><text>…</text></box>`) from `src/tui/view.tsx`, never a bare
+string, because OpenTUI rejects bare text at the dialog root; the package
+declares `@opentui/solid` as an optional peer dependency supplied by the
+OpenCode host, keeps `solid-js` as a runtime dependency, and compiles the view
+through the `@opentui/solid` JSX import source. The view module loads lazily
+when the dialog opens. Doctor states its snapshot timestamp and
+staleness, and follows it with a direct follow-up select offering
+"Open Settings", "Open Migrate", and "Close", plus a footer "Refresh" action
+bound to `ctrl+r` that re-collects diagnostics while letter keys stay available
+for select search. Dashboard toasts use explicit variants (`success` for
+verified RPC outcomes and `info` for progress and cancel notices), with progress
+toasts emitted before primary and auxiliary login starts, quota reads, and
+doctor collection.
 
 End-to-end coverage note: the packaged OpenCode harness
 (`script/test-opencode-package.mjs`) drives the real plugin entrypoint through
@@ -536,10 +551,12 @@ relative imports, and `import type` for type-only imports.
 - `createLogger("module-name")` for structured logging; `console.log` only for
   CLI/user-facing output.
 - Doctor report (`/antigravity` -> Doctor) surfaces config diagnostics, stale
-  mappings, benches, legacy artifacts, and tool-part mode without secrets. The
-  diagnostic alert no longer closes with a menu instruction; instead it is
-  followed by a direct follow-up select offering "Open Settings", "Open Migrate",
-  and "Close", dispatching the chosen action directly. The on-demand collection
+  mappings, benches, legacy artifacts, and tool-part mode without secrets
+  through `formatDoctorReport` and a custom `dialog.show` surface with a
+  snapshot/staleness line. It is followed by a direct follow-up select offering
+  "Open Settings", "Open Migrate", and "Close", plus a footer "Refresh" action
+  bound to `ctrl+r` that loops to re-collect diagnostics. The on-demand
+  collection
   omits optional fields whose value is undefined, since the RPC JSON encoder
   rejects explicitly-undefined keys. Every dashboard RPC handler output passes
   through the same JSON round-trip at registration, so no handler can emit an
