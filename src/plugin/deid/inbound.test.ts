@@ -1,3 +1,6 @@
+// Purpose: Pin inbound deid display restore behavior (no mutation, fail-closed).
+// Data & Logic Flow: restore display fields only; degrade to original on error.
+// Key Components: transformInboundUpdate, createChunkRestorer
 // Purpose: Pin the inbound deid display restore for ACP session updates: canonical restore of agent_message_chunk/agent_thought_chunk text and tool_call/tool_call_update display strings (title, content text blocks, output/rawOutput), no input mutation, reference-equal passthrough when nothing changed, fail-closed on restore errors, and the cross-chunk placeholder restorer.
 // Data & Logic Flow: vitest suites build an in-memory vault, run buildEngine, and assert transformInboundUpdate restores masked shapes in display fields only with canonical=true, returns the input reference unchanged when nothing matched, degrades to the original masked update when restore throws, ignores updates without a sessionUpdate payload, and that createChunkRestorer restores a placeholder split across two pushes after flush.
 // Key Components: transformInboundUpdate, createChunkRestorer
@@ -101,7 +104,12 @@ describe("transformInboundUpdate", () => {
   })
 
   it("returns the masked (original) update when restore throws (degrade, never fabricate)", () => {
-    const boom = { restore: (_s: string): string => { throw new Error("restore down") } } as unknown as DeidEngine
+    const boom: DeidEngine = {
+      pseudonymize: (_s: string): string => _s,
+      restore: (_s: string): string => { throw new Error("restore down") },
+      restoreShape: (_s: string): string => _s,
+      hasUnknownTokens: (_s: string): boolean => false,
+    }
     const original = messageChunk(`see ${tok("ID", 1)} here`)
     const out = transformInboundUpdate(boom, original)
     expect(out).toBe(original)
