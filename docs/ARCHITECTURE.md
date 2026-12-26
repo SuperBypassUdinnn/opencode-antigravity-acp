@@ -34,6 +34,7 @@ src/
 ├── index.ts                 # Package entrypoint, exports AntigravityV2Plugin
 ├── tui.ts                   # /antigravity and /ag dashboard plugin
 ├── tui/panels.ts            # Dashboard areas and formatting helpers
+├── tui/view.tsx             # OpenTUI JSX dialog render adapter (box/text element)
 ├── release-invariants.test.ts
 ├── shims.d.ts
 └── plugin/

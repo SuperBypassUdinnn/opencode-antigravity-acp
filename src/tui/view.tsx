@@ -1,3 +1,6 @@
+// Purpose: Render custom TUI dialog content as a host-native OpenTUI element so dialog.show never receives a bare string.
+// Data & Logic Flow: formatDoctorReport output enters renderWideContent and returns a JSX box containing a text child through the @opentui/solid jsx runtime.
+// Key Components: renderWideContent
 /** @jsxImportSource @opentui/solid */
 
 // Renders custom dialog content as an OpenTUI text element. OpenTUI rejects a
