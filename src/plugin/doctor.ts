@@ -19,7 +19,7 @@
  * excluded, and diagnostics carry only validation reasons, paths, and URLs.
  */
 
-import { existsSync, readdirSync, statSync } from "node:fs"
+import { accessSync, constants, existsSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 import { loadConfigState, type ConfigDiagnostic, type LoadedConfig } from "./config/index"
@@ -75,7 +75,7 @@ export interface DoctorReport {
     vaultDetected: boolean
     vaultReadable: boolean
     hooks: Array<{
-      geminiRoot: string
+      geminiRoot?: string
       provisioned: boolean
       heartbeat: ShimHeartbeat | null
     }>
@@ -233,7 +233,11 @@ async function collectDeid(loaded: LoadedConfig): Promise<DoctorReport["deid"]> 
     vaultDetected = vaultPath !== null
     if (vaultPath !== null) {
       try {
-        statSync(vaultPath)
+        const stat = statSync(vaultPath)
+        if (!stat.isFile()) {
+          throw new Error(`vault at ${vaultPath} is not a regular file`)
+        }
+        accessSync(vaultPath, constants.R_OK)
         vaultReadable = true
       } catch (err) {
         vaultReadable = false
@@ -253,7 +257,7 @@ async function collectDeid(loaded: LoadedConfig): Promise<DoctorReport["deid"]> 
   const hooks: DoctorReport["deid"]["hooks"] = []
   const profileIDs = ["default", ...Object.keys(loaded.config.profiles)]
   for (const profileID of profileIDs) {
-    let geminiRoot = ""
+    let geminiRoot: string | undefined
     let provisioned = false
     let heartbeat: ShimHeartbeat | null = null
     try {
@@ -278,7 +282,11 @@ async function collectDeid(loaded: LoadedConfig): Promise<DoctorReport["deid"]> 
         `deid: profile "${profileID}" has no persistent gemini root: ${err instanceof Error ? err.message : String(err)}`,
       )
     }
-    hooks.push({ geminiRoot, provisioned, heartbeat })
+    const hookEntry: DoctorReport["deid"]["hooks"][number] = { provisioned, heartbeat }
+    if (geminiRoot !== undefined) {
+      hookEntry.geminiRoot = geminiRoot
+    }
+    hooks.push(hookEntry)
   }
 
   const active = integration && vaultDetected && mode === "partial"

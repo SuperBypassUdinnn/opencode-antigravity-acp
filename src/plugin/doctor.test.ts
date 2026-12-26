@@ -3,7 +3,7 @@
 // Data & Logic Flow: Vitest suites build temp-dir inputs with mocked probeAgy/session bindings/health store/host, call collectDoctorReport, and assert report fields (agy, acp, activeProfile, benches, config, migrationBackups, legacyArtifacts, staleSessionMappings, incidents) and that no files are written during collection.
 // Key Components: collectDoctorReport, listLegacyArtifacts, baseInput, makeSessionBindings, makeHealthStore, baseProbeAgy
 
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -456,6 +456,67 @@ describe("collectDoctorReport deid", () => {
     expect(
       report.deid.diagnostics.some((diagnostic) => diagnostic.includes("strict")),
     ).toBe(true)
+    expect(report.deid.hooks[0]!.provisioned).toBe(false)
+  })
+
+  it("reports an unreadable vault as vaultDetected true but vaultReadable false without throwing", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const configDir = join(home, ".config", "opencode")
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, "antigravity.json"),
+      JSON.stringify({ acp_deid_integration: false }),
+      "utf-8",
+    )
+    const vaultFile = join(home, "vault.json")
+    writeFileSync(vaultFile, "{}", "utf-8")
+    chmodSync(vaultFile, 0o000)
+    process.env.DEID_VAULT_PATH = vaultFile
+
+    const report = await collectDoctorReport(baseInput(home, directory))
+
+    expect(report.deid).toMatchObject({
+      integration: false,
+      mode: "partial",
+      active: false,
+      vaultDetected: true,
+      vaultReadable: false,
+    })
+    expect(
+      report.deid.diagnostics.some((diagnostic) => diagnostic.includes(vaultFile)),
+    ).toBe(true)
+  })
+
+  it("reports strict mode as inactive with a phase-2 diagnostic and hooks still computed when a vault is present", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const vaultRoot = makeRoot()
+    const vaultFile = join(vaultRoot, "vault.json")
+    writeFileSync(vaultFile, JSON.stringify({ version: 1, values: [] }), "utf-8")
+    process.env.DEID_VAULT_PATH = vaultFile
+
+    const configDir = join(home, ".config", "opencode")
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, "antigravity.json"),
+      JSON.stringify({ acp_deid_mode: "strict" }),
+      "utf-8",
+    )
+
+    const report = await collectDoctorReport(baseInput(home, directory))
+
+    expect(report.deid).toMatchObject({
+      integration: true,
+      mode: "strict",
+      active: false,
+      vaultDetected: true,
+      vaultReadable: true,
+    })
+    expect(
+      report.deid.diagnostics.some((diagnostic) => diagnostic.includes("phase-2")),
+    ).toBe(true)
+    expect(report.deid.hooks).toHaveLength(1)
     expect(report.deid.hooks[0]!.provisioned).toBe(false)
   })
 })
