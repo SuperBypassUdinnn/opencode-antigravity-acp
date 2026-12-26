@@ -105,7 +105,8 @@ src/
     │   ├── secrets.ts         # Vendored secret span detection and prefix compilation
     │   ├── secret-state.ts    # Vendored append-only secret shape store
     │   ├── engine-host.ts     # Host engine lifecycle: vault detection, shim state merge, fail-closed errors
-    │   └── outbound.ts        # Outbound transform: system prompt and contents masking for ACP turns
+    │   ├── outbound.ts        # Outbound transform: system prompt and contents masking for ACP turns
+    │   └── inbound.ts         # Inbound transform: display-side restore of masked session updates plus the cross-chunk placeholder restorer
     ├── settings-service.ts          # SettingsService (list/save/migrate)
     └── startup.ts                   # runStartup
 ```
