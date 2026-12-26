@@ -257,6 +257,8 @@ connection-synthetic updates). The transform restores only display fields and
 degrades to the original masked update with a diagnostic on failure; permission
 server requests never pass through it. The live E2E check `deid` in `script/test-acp-engine.ts` drives a real `agy acp` turn against a disposable vault and gemini root and verifies the four spec section 10 observables: the masked prompt reaches agy, the restored tool call executes on real values, the tool result is masked before the model sees it, and the display is restored while the canonical stays masked.
 
+Deid bookkeeping: `buildMaps` entries carry `value.token` (restored upstream semantics), and Doctor's deid `integration` flag on an empty report is read from effective configuration where reachable (`acp_deid_integration`) rather than inferred from vault presence.
+
 Plugin observability: `configureFileSink` wires an always-on JSONL diagnostics
 file at `<stateDir>/logs/diagnostics.log` (directory 0700, file 0600). Every
 `warn` and `error` entry is appended there even when console and TUI logging

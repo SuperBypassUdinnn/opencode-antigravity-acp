@@ -336,9 +336,11 @@ describe("collectDoctorReport coverage", () => {
 
 describe("collectDoctorReport deid", () => {
   let savedVaultPath: string | undefined
+  let savedXdgDataHome: string | undefined
 
   beforeEach(() => {
     savedVaultPath = process.env.DEID_VAULT_PATH
+    savedXdgDataHome = process.env.XDG_DATA_HOME
   })
 
   afterEach(() => {
@@ -347,12 +349,19 @@ describe("collectDoctorReport deid", () => {
     } else {
       process.env.DEID_VAULT_PATH = savedVaultPath
     }
+    if (savedXdgDataHome === undefined) {
+      delete process.env.XDG_DATA_HOME
+    } else {
+      process.env.XDG_DATA_HOME = savedXdgDataHome
+    }
   })
 
   it("reports deid inactive with vaultDetected false when no vault exists", async () => {
     const home = makeRoot()
     const directory = makeRoot()
+    const xdgRoot = makeRoot()
     process.env.DEID_VAULT_PATH = join(home, "no-vault-here.json")
+    process.env.XDG_DATA_HOME = xdgRoot
 
     const report = await collectDoctorReport(baseInput(home, directory))
 
@@ -432,7 +441,9 @@ describe("collectDoctorReport deid", () => {
   it("surfaces a provisioning or mode failure in diagnostics without throwing", async () => {
     const home = makeRoot()
     const directory = makeRoot()
+    const xdgRoot = makeRoot()
     process.env.DEID_VAULT_PATH = join(home, "no-vault-here.json")
+    process.env.XDG_DATA_HOME = xdgRoot
 
     const configDir = join(home, ".config", "opencode")
     mkdirSync(configDir, { recursive: true })
@@ -462,6 +473,7 @@ describe("collectDoctorReport deid", () => {
   it("reports an unreadable vault as vaultDetected true but vaultReadable false without throwing", async () => {
     const home = makeRoot()
     const directory = makeRoot()
+    const xdgRoot = makeRoot()
     const configDir = join(home, ".config", "opencode")
     mkdirSync(configDir, { recursive: true })
     writeFileSync(
@@ -473,6 +485,7 @@ describe("collectDoctorReport deid", () => {
     writeFileSync(vaultFile, "{}", "utf-8")
     chmodSync(vaultFile, 0o000)
     process.env.DEID_VAULT_PATH = vaultFile
+    process.env.XDG_DATA_HOME = xdgRoot
 
     const report = await collectDoctorReport(baseInput(home, directory))
 
@@ -495,6 +508,8 @@ describe("collectDoctorReport deid", () => {
     const vaultFile = join(vaultRoot, "vault.json")
     writeFileSync(vaultFile, JSON.stringify({ version: 1, values: [] }), "utf-8")
     process.env.DEID_VAULT_PATH = vaultFile
+    const xdgRoot = makeRoot()
+    process.env.XDG_DATA_HOME = xdgRoot
 
     const configDir = join(home, ".config", "opencode")
     mkdirSync(configDir, { recursive: true })
