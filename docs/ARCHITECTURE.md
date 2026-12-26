@@ -103,7 +103,9 @@ src/
     │   ├── vault.ts           # Vendored read-only vault core (loadVault, buildMaps)
     │   ├── transform.ts       # Vendored DeidEngine (buildEngine, pseudonymize/restore)
     │   ├── secrets.ts         # Vendored secret span detection and prefix compilation
-    │   └── secret-state.ts    # Vendored append-only secret shape store
+    │   ├── secret-state.ts    # Vendored append-only secret shape store
+    │   ├── engine-host.ts     # Host engine lifecycle: vault detection, shim state merge, fail-closed errors
+    │   └── outbound.ts        # Outbound transform: system prompt and contents masking for ACP turns
     ├── settings-service.ts          # SettingsService (list/save/migrate)
     └── startup.ts                   # runStartup
 ```
