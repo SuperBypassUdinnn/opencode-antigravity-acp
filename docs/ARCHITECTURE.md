@@ -401,6 +401,15 @@ Bad argv and bad-JSON stdin both take the same fail-open path. Heartbeat
 records are counter-only (`version: 1`, ISO `lastEventAt`, `pre`/`post`/`deny`/
 `error` counts) and never contain payloads.
 
+`provisionHooksBundle` (`src/plugin/deid/provision.ts`) creates `<geminiRoot>/config/plugins/deid-adapter/`
+and the shim data dir (`DEID_SHIM_STATE`/`DEID_SHIM_HEARTBEAT` home) at mode 0700, writes
+`plugin.json` (`{ "name": "deid-adapter" }`) and `hooks.json` (PreToolUse/PostToolUse, matcher `*`,
+single-quoted `DEID_VAULT_PATH`/`DEID_SHIM_STATE`/`DEID_SHIM_HEARTBEAT`/`node` baked values, timeout 25)
+for the `sh -c` inline-env form, and resolves the shim via `resolveShimJsPath` (`dist/src/plugin/deid/shim.js`
+nearest the package.json ancestor of `import.meta.url`) and the root via `resolveGeminiRoot`
+(`acp_gemini_dir` or `<profileHome>/.gemini` for the managed scope; `isolated`/`inherit` are rejected).
+Rewrite is idempotent and byte-identical.
+
 ## V2 Provider Registration (`src/v2.ts`)
 
 `AntigravityV2Plugin` (id `opencode-antigravity-acp`) registers only provider
