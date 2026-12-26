@@ -12,19 +12,29 @@ import { mapElicitationSchema, mapFormAnswer, type AcpFormField } from "../elici
 // skipped by the user.
 const HEADLESS_RUN_CANCEL_MARKER = "non-interactive run cannot ask the user questions"
 
+// Default bound for waiting on a created form: five minutes. The built-in
+// question tool waits forever, but an ACP form that never settles also blocks
+// the entire agy turn (and with it the OpenCode session), so the bridge must
+// always be able to answer the elicitation.
+const FORM_WAIT_TIMEOUT_MS = 300_000
+
 /**
  * OpenCode adapter of the `FormGateway` port. It evaluates the question
  * permission, maps the agy elicitation schema to an OpenCode form, creates the
  * form, waits for the user to reply or cancel, and maps the answer back to the
  * elicitation `content` agy expects.
  *
- * There is no wait timeout, matching the built-in question tool: the user may
- * take as long as needed. A headless turn, a denied question permission, an
+ * The wait is bounded by `formWaitTimeoutMs` (default five minutes). Live
+ * verification (2026-12-25, agy 1.6.3) showed a client that never renders or
+ * settles the created form would otherwise hang the whole ACP turn: agy waits
+ * on the unanswered `elicitation/create` and never ends the prompt. When the
+ * bound fires the form is cancelled and the gateway answers
+ * `{ action: "error" }`, which makes agy fall back to the numbered text
+ * question and end the turn. A headless turn, a denied question permission, an
  * unsupported schema, a gateway failure, or an event stream that ends before
- * settlement answers `{ action: "error" }`, which makes agy fall back to the
- * numbered text question and end the turn; a cancelled form answers
- * `{ action: "cancel" }` so agy skips the question tool. No form is left
- * pending on any exit path.
+ * settlement answers `{ action: "error" }` the same way; a cancelled form
+ * answers `{ action: "cancel" }` so agy skips the question tool. No form is
+ * left pending on any exit path.
  */
 export function createOpencodeFormGateway(options: {
   form: {
@@ -56,8 +66,13 @@ export function createOpencodeFormGateway(options: {
     resources: string[]
   }) => Promise<void>
   onDiagnostic: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+  // Upper bound on waiting for the user to answer the created form. The
+  // default is generous enough for a user who steps away, while still
+  // guaranteeing the elicitation is answered so the agy turn always ends.
+  formWaitTimeoutMs?: number
 }): FormGateway {
   const { form, events, assert, onDiagnostic } = options
+  const formWaitTimeoutMs = options.formWaitTimeoutMs ?? FORM_WAIT_TIMEOUT_MS
   // Forms created by this gateway that are still awaiting a reply, keyed by
   // form id so they can be cancelled on session deletion and dispose.
   const pending = new Map<string, { sessionID: string; formID: string }>()
@@ -129,28 +144,43 @@ export function createOpencodeFormGateway(options: {
     }
     pending.set(formID, { sessionID: meta.openCodeSessionID, formID })
 
-    // Wait until the user replies or cancels, with no timeout bound (the same
-    // behaviour as the built-in question tool). The pending-form entry is
-    // cleared on every exit path of request, so a form abandoned by an event
-    // stream that ends mid-wait is cancelled rather than left behind for
-    // dispose or forgetSession to clean up.
-    let settled: SettledForm | undefined
+    // Wait until the user replies or cancels, bounded by formWaitTimeoutMs so
+    // a form that never settles cannot hang the agy turn. The pending-form
+    // entry is cleared on every exit path of request, so a form abandoned by
+    // an event stream that ends mid-wait is cancelled rather than left behind
+    // for dispose or forgetSession to clean up.
+    let outcome: FormWaitOutcome | "abandoned"
     try {
-      settled = await waitForFormEvent(events, formID)
+      outcome = await waitForFormSettlement(events, formID, formWaitTimeoutMs)
     } catch {
-      settled = undefined
+      outcome = "abandoned"
     }
     let result: AcpElicitationResult
-    if (settled === undefined) {
-      // The form event stream ended before the form settled: abandon and cancel.
+    if (outcome === "abandoned" || outcome.kind === "timeout") {
+      // The event stream ended before settlement, or the wait bound fired:
+      // cancel the form and answer an error so agy falls back to the numbered
+      // text question instead of waiting on an unanswered elicitation.
+      if (outcome !== "abandoned") {
+        onDiagnostic("warn", "ACP: form wait timed out; answering the elicitation with an error", {
+          openCodeSessionID: meta.openCodeSessionID,
+          formID,
+          formWaitTimeoutMs,
+        })
+      }
       await cancelForm(meta.openCodeSessionID, formID)
-      result = { action: "error", message: "the form request was abandoned" }
-    } else if (settled.type === "cancelled") {
+      result = {
+        action: "error",
+        message:
+          outcome === "abandoned"
+            ? "the form request was abandoned"
+            : `the form request timed out after ${String(formWaitTimeoutMs)} ms`,
+      }
+    } else if (outcome.settled.type === "cancelled") {
       result = (await isHeadlessRunCancellation(meta.openCodeSessionID, formID))
         ? { action: "error", message: "elicitation is not available in this run" }
         : { action: "cancel" }
     } else {
-      result = { action: "accept", content: mapFormAnswer(fields, settled.answer ?? {}) }
+      result = { action: "accept", content: mapFormAnswer(fields, outcome.settled.answer ?? {}) }
     }
     pending.delete(formID)
     return result
@@ -191,6 +221,39 @@ export function createOpencodeFormGateway(options: {
 type SettledForm =
   | { type: "replied"; answer?: Record<string, unknown> }
   | { type: "cancelled" }
+
+type FormWaitOutcome =
+  | { kind: "timeout" }
+  | { kind: "settled"; settled: SettledForm }
+
+/**
+ * Race the form event wait against the timeout bound. Resolves
+ * `{ kind: "timeout" }` when the bound fires first; rethrows when the event
+ * stream ends before settlement (the caller treats that as abandoned). The
+ * timer is always cleared, so a settled form never keeps the event loop alive
+ * for the remaining bound.
+ */
+async function waitForFormSettlement(
+  events: AsyncIterable<{
+    type: string
+    data?: { id?: string; sessionID?: string; form?: { id?: string }; answer?: Record<string, unknown> }
+  }>,
+  formID: string,
+  waitMs: number,
+): Promise<FormWaitOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<FormWaitOutcome>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "timeout" }), waitMs)
+  })
+  try {
+    return await Promise.race([
+      waitForFormEvent(events, formID).then((settled) => ({ kind: "settled" as const, settled })),
+      timeout,
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 async function waitForFormEvent(
   events: AsyncIterable<{

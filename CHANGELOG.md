@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- The plugin logger appends `warn` and `error` entries to a JSONL diagnostics file under the plugin state directory (`logs/diagnostics.log`) even when console and TUI logging are disabled, so production incidents stay diagnosable.
+
+### Changed
+- The ACP elicitation form wait is bounded (five minutes, module constant): a form that never settles no longer hangs the whole agy turn. On timeout the form is cancelled and the elicitation is answered with an error, so agy falls back to its numbered text question and the turn ends. This supersedes the 3.0.0 "no timeout" decision in a bounded form: the removed 30-second bound was too aggressive for a human answering a rendered form, while no bound at all turned an unrenderable form into a permanently stuck session (observed live on 2026-12-25 with agy 1.6.3).
+
 ## [3.0.0] - 2026-12-21
 
 ### Added

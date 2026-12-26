@@ -1,4 +1,5 @@
 import { homedir } from "node:os"
+import { join } from "node:path"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
 import { z } from "zod"
@@ -23,7 +24,7 @@ import { probeAgentPresence } from "./plugin/acp/agent-presence"
 import type { CredentialSource, ToolPartGateway } from "./plugin/acp/ports"
 import { AGY_OVERLAY_TEXT } from "./plugin/acp/agy-overlay"
 import { createPromptPolicy } from "./plugin/acp/prompt-policy"
-import { createLogger } from "./plugin/logger"
+import { configureFileSink, createLogger } from "./plugin/logger"
 import { loadConfigState } from "./plugin/config/index"
 import { writeUserConfig } from "./plugin/config/writer"
 import { resolvePluginPaths } from "./plugin/paths"
@@ -115,6 +116,9 @@ export const AntigravityV2Plugin = Plugin.define({
     // so startup can never block or fail on agy. Probe errors are reported
     // through the shared doctor report.
     const paths = resolvePluginPaths(process.env)
+    // Always-on diagnostics sink: warn and error entries survive even when
+    // console and TUI logging are disabled (incident diagnosability).
+    configureFileSink(join(paths.stateDir, "logs"))
     const { legacyAccounts } = await runStartup({
       directory: ctx.location.directory,
       env: process.env,

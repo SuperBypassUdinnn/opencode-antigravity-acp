@@ -212,8 +212,20 @@ falls back to its numbered text question. The runtime detects the pending
 headless `ask_question` tool call and completes it through a client-to-server
 `session/update` (`AcpConnection.notifyToolCallUpdate`), so agy proceeds,
 delivers the question text to the user, and ends the turn cleanly. Interactive
-elicitation flows are unchanged; an ordinary user cancellation still answers
-`cancel` so agy skips the question tool.
+elicitation shares the same termination guarantee: the form wait is bounded
+(`FORM_WAIT_TIMEOUT_MS`, five minutes, injectable as `formWaitTimeoutMs` in
+tests), and when the bound fires the form is cancelled and the elicitation is
+answered with an error, so agy falls back to its numbered text question instead
+of hanging on an unanswered elicitation (live incident 2026-12-25, agy 1.6.3: a
+client that never rendered the created form previously hung the whole turn). An
+ordinary user cancellation still answers `cancel` so agy skips the question
+tool.
+
+Plugin observability: `configureFileSink` wires an always-on JSONL diagnostics
+file at `<stateDir>/logs/diagnostics.log` (directory 0700, file 0600). Every
+`warn` and `error` entry is appended there even when console and TUI logging
+are both disabled, so production incidents stay diagnosable; the sink never
+throws, and a failed append or an unusable directory is dropped silently.
 
 ## Request Flow
 
