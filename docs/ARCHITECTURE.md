@@ -472,7 +472,7 @@ Legacy `antigravity-accounts.json` is deleted only after a verified `0600` backu
 and valid effective config; failures preserve the original and backups are never
 deleted automatically. `collectDoctorReport` reports config diagnostics,
 ignored keys, provenance, stale session mappings, benched profiles, legacy
-backups and artifacts, tool-part mode, and rename warnings, with no secrets.
+backups and artifacts, tool-part mode, rename warnings, and deid activation/vault/hook state, with no secrets.
 `runStartup` loads config, runs legacy cleanup once when usable, and starts the
 agy capability probe without awaiting it so startup never blocks on agy.
 Doctor builds a fresh report on demand through collectDoctorReport (spec 5.3:

@@ -55,6 +55,25 @@ export function resolveGeminiRoot(opts: {
   )
 }
 
+/**
+ * The deid-adapter sub-paths under a persistent gemini root, computed in one
+ * place so the doctor's read-only probes mirror activation's layout exactly
+ * (plugin bundle at <root>/config/plugins/deid-adapter, heartbeat at
+ * <root>/antigravity-cli/plugin_data/deid-adapter/heartbeat.jsonl). No writes.
+ */
+export function deidAdapterPaths(geminiRoot: string): {
+  pluginDir: string
+  dataDir: string
+  heartbeatPath: string
+} {
+  const dataDir = join(geminiRoot, "antigravity-cli", "plugin_data", PLUGIN_DIR_NAME)
+  return {
+    pluginDir: join(geminiRoot, "config", "plugins", PLUGIN_DIR_NAME),
+    dataDir,
+    heartbeatPath: join(dataDir, "heartbeat.jsonl"),
+  }
+}
+
 const PLUGIN_JSON = JSON.stringify({ name: PLUGIN_DIR_NAME }, null, 2) + "\n"
 
 function hooksJson(input: {

@@ -19,11 +19,14 @@
  * excluded, and diagnostics carry only validation reasons, paths, and URLs.
  */
 
-import { existsSync, readdirSync } from "node:fs"
+import { existsSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 import { loadConfigState, type ConfigDiagnostic, type LoadedConfig } from "./config/index"
 import type { PluginPaths } from "./paths"
+import { readHeartbeat, type ShimHeartbeat } from "./deid/shim-core"
+import { detectVault } from "./deid/engine-host"
+import { deidAdapterPaths, resolveGeminiRoot } from "./deid/provision"
 import { parseCompactionOverride, type ParsedOverride } from "./compaction/override"
 import { detectToolPartAPI } from "./acp/host/opencode-tool-part-gateway"
 import type { SessionProfileStore } from "./profiles/store"
@@ -64,6 +67,19 @@ export interface DoctorReport {
     diagnostics: ConfigDiagnostic[]
     ignoredKeys: LoadedConfig["ignoredKeys"]
     provenance: LoadedConfig["provenance"]
+  }
+  deid: {
+    integration: boolean
+    mode: "partial" | "strict"
+    active: boolean
+    vaultDetected: boolean
+    vaultReadable: boolean
+    hooks: Array<{
+      geminiRoot: string
+      provisioned: boolean
+      heartbeat: ShimHeartbeat | null
+    }>
+    diagnostics: string[]
   }
   migrationBackups: string[]
   legacyArtifacts: string[]
@@ -199,6 +215,78 @@ async function collectStaleMappings(
 }
 
 /**
+ * Collect the deid section of the Doctor report. Every probe (vault stat,
+ * gemini root resolution, heartbeat read, provision check) is wrapped so a
+ * failure yields a diagnostics entry and never crashes collection. Read-only:
+ * it detects and reads state only, never provisions or writes anything.
+ */
+async function collectDeid(loaded: LoadedConfig): Promise<DoctorReport["deid"]> {
+  const integration = Boolean(loaded.config.acp_deid_integration)
+  const mode: "partial" | "strict" = loaded.config.acp_deid_mode
+
+  let vaultDetected = false
+  let vaultReadable = false
+  const diagnostics: string[] = []
+  let vaultPath: string | null = null
+  try {
+    vaultPath = detectVault()
+    vaultDetected = vaultPath !== null
+    if (vaultPath !== null) {
+      try {
+        statSync(vaultPath)
+        vaultReadable = true
+      } catch (err) {
+        vaultReadable = false
+        diagnostics.push(
+          `deid: vault at ${vaultPath} is not readable: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
+  } catch (err) {
+    diagnostics.push(`deid: vault detection failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+
+  if (mode === "strict") {
+    diagnostics.push("deid: acp_deid_mode=strict requires phase-2 delivery; deid inactive")
+  }
+
+  const hooks: DoctorReport["deid"]["hooks"] = []
+  const profileIDs = ["default", ...Object.keys(loaded.config.profiles)]
+  for (const profileID of profileIDs) {
+    let geminiRoot = ""
+    let provisioned = false
+    let heartbeat: ShimHeartbeat | null = null
+    try {
+      const root = resolveGeminiRoot({
+        explicitGeminiDir: loaded.config.acp_gemini_dir,
+        mcpScope: loaded.config.acp_mcp_scope,
+      })
+      geminiRoot = root
+      const { pluginDir, heartbeatPath } = deidAdapterPaths(root)
+      try {
+        provisioned = existsSync(pluginDir)
+      } catch {
+        provisioned = false
+      }
+      try {
+        heartbeat = readHeartbeat(heartbeatPath)
+      } catch {
+        heartbeat = null
+      }
+    } catch (err) {
+      diagnostics.push(
+        `deid: profile "${profileID}" has no persistent gemini root: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+    hooks.push({ geminiRoot, provisioned, heartbeat })
+  }
+
+  const active = integration && vaultDetected && mode === "partial"
+
+  return { integration, mode, active, vaultDetected, vaultReadable, hooks, diagnostics }
+}
+
+/**
  * Collect the full Doctor report. All sources are read-only: config is loaded
  * through `loadConfigState`, `probeAgy` is called exactly once, the tool-part
  * API is feature-detected from the host, and legacy/backup state is listed
@@ -271,6 +359,7 @@ export async function collectDoctorReport(input: CollectDoctorReportInput): Prom
       ignoredKeys: loaded.ignoredKeys,
       provenance: loaded.provenance,
     },
+    deid: await collectDeid(loaded),
     migrationBackups: migrationBackups(paths.backupsDir),
     legacyArtifacts: listLegacyArtifacts(paths.configDir),
     ...(legacyAccountsStatus !== undefined ? { legacyAccountsStatus } : {}),
