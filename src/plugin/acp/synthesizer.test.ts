@@ -646,13 +646,14 @@ describe("SseSynthesizer", () => {
   })
 
   it("synthesizes agy 1.6.7 native call_mcp_tool lifecycle in summary and full modes", () => {
+    const toolArgs = { Arguments: { text: "acp-mcp-ok" }, ServerName: "echo-mcp", ToolName: "echo" }
     const base = {
       toolCallId: "call_mcp_1",
       name: "call_mcp_tool",
       kind: "execute",
       title: "MCP Tool echo",
-      args: { Arguments: { text: "acp-mcp-ok" }, ServerName: "echo-mcp", ToolName: "echo" },
-      rawInput: { Arguments: { text: "acp-mcp-ok" }, ServerName: "echo-mcp", ToolName: "echo" },
+      args: toolArgs,
+      rawInput: toolArgs,
     }
     const lifecycle: AcpUpdate[] = [
       { sessionId: "s1", update: { sessionUpdate: "tool_call", ...base, status: "in_progress" } },
@@ -681,7 +682,12 @@ describe("SseSynthesizer", () => {
     full.start()
     for (const u of lifecycle) full.onUpdate(u)
     full.onTurnDone(result)
-    expect(full.chunks().some((c) => c.includes("[tool] MCP Tool echo completed"))).toBe(true)
+    const fullNarrations = full.chunks().filter((c) => c.includes("[tool]"))
+    expect(fullNarrations).toHaveLength(4)
+    expect(fullNarrations[0]!).toContain("[tool] MCP Tool echo in_progress\\n")
+    expect(fullNarrations[1]!).toContain("[tool] MCP Tool echo pending\\n")
+    expect(fullNarrations[2]!).toContain("[tool] MCP Tool echo in_progress\\n")
+    expect(fullNarrations[3]!).toContain("[tool] MCP Tool echo completed\\n")
   })
 
   it("uses the agy tool summary for the narration label", () => {
