@@ -752,27 +752,47 @@ async function checkMcpMirror(): Promise<CheckResult> {
   try {
     const promptText =
       "Use the echo-mcp MCP tool to echo exactly the text acp-mcp-ok and report the result. Do not use any other tool."
-    const { body } = await runTurn(transport, [promptText])
+    const { body, logPath } = await runTurn(transport, [promptText])
+    // Assemble candidate non-thought text across SSE frames so a tool result
+    // split across chunks (e.g. "acp-" + "mcp-ok") still matches reliably.
+    let streamText = ""
+    for (const raw of parseSseFrames(body)) {
+      const frame = raw as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+      }
+      for (const part of frame.candidates?.[0]?.content?.parts ?? []) {
+        if (part.thought !== true && typeof part.text === "string") {
+          streamText += part.text
+        }
+      }
+    }
+    // Under the summary narration contract a tool call emits exactly one
+    // `[tool] <label>` line with no status suffix (the old per-status
+    // `completed` line only exists in `full` mode).
+    const narrationLines = streamText.match(/\[tool\][^\n]*/g) ?? []
+    const exactlyOne = narrationLines.length === 1
+    const noFailureWord = narrationLines.every((line) => !/failed|error|cancelled/i.test(line))
     // Strip the prompt text so the echoed value can only match a tool result,
     // not the request itself.
-    const bodyWithoutPrompt = body.replace(promptText, "")
-    const toolCompleted = /\[tool\][^\[]*completed/i.test(body)
-    const echoed = bodyWithoutPrompt.includes("acp-mcp-ok")
-    if (toolCompleted) {
+    const textWithoutPrompt = streamText.replace(promptText, "")
+    const echoed = textWithoutPrompt.includes("acp-mcp-ok")
+    if (exactlyOne && noFailureWord && echoed) {
       return {
         name: "mcp",
         status: "PASS",
-        detail: `the echo MCP tool completed through agy's call_mcp_tool${echoed ? "; its result text reached the stream" : "; the model's prose did not repeat the literal echo token (supporting detail only)"}`,
+        detail: "one summary narration line without a failure word, and the echoed acp-mcp-ok result reached the assembled stream text",
+        evidence: logPath,
       }
     }
     // The fixture now declares `protocolVersion` in its `initialize` result, so
     // agy's MCP client registers its tools. NOT PERFORMED stays reserved for a
     // missing agy binary or an unusable session (caught below); if the tool
-    // does not complete, report FAIL.
+    // does not meet the summary/echo contract, report FAIL.
     return {
       name: "mcp",
       status: "FAIL",
-      detail: `the echo MCP tool did not complete (toolCompleted=${toolCompleted})`,
+      detail: `MCP summary/echo contract not met (narrationLines=${narrationLines.length}, noFailureWord=${noFailureWord}, echoed=${echoed})`,
+      evidence: logPath,
     }
   } catch (error) {
     // An unusable session (no agy login, no model access, agy preload failure)
