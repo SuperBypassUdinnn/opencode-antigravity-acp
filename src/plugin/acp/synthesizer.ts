@@ -63,8 +63,8 @@ const CONTENT_ROLE = "model"
 const DEFAULT_TOOL_START_BARRIER_TIMEOUT_MS = 250
 
 type DeferredEntry =
-  | { kind: "frame"; frame: string }
-  | { kind: "gate"; done: boolean; frames: string[] }
+  | { kind: "frame"; frame: string; textEndsWithNewline?: boolean }
+  | { kind: "gate"; done: boolean; narrationLines: string[] }
   | { kind: "finish"; finalize: () => void }
 
 interface AccumulatedUsage {
@@ -139,6 +139,7 @@ export class SseSynthesizer {
   // FIFO queue preserving SSE ordering behind in-flight native toolPart.start
   // observations. Empty whenever no start barrier is pending.
   private deferredQueue: DeferredEntry[] = []
+  private lastEmittedEndsWithNewline = true
   private barrierTimers = new Set<ReturnType<typeof setTimeout>>()
   private flushWaiters: Array<() => void> = []
   private streamClosed = false
@@ -224,6 +225,7 @@ export class SseSynthesizer {
     this.generation += 1
     this.clearBarrierTimers()
     this.deferredQueue = []
+    this.lastEmittedEndsWithNewline = true
     this.resolveFlushWaiters()
     this.frames = []
     this.text = ""
@@ -341,7 +343,7 @@ export class SseSynthesizer {
             const gate: Extract<DeferredEntry, { kind: "gate" }> = {
               kind: "gate",
               done: false,
-              frames: [],
+              narrationLines: [],
             }
             this.deferredQueue.push(gate)
             let timer: ReturnType<typeof setTimeout> | undefined
@@ -363,8 +365,8 @@ export class SseSynthesizer {
                 this.narrateToolCall(call, toolCallIdStr, idStr, true)
                 return
               }
-              this.narrateToolCall(call, toolCallIdStr, idStr, (frame) => {
-                gate.frames.push(frame)
+              this.narrateToolCall(call, toolCallIdStr, idStr, (line) => {
+                gate.narrationLines.push(line)
               })
             }
 
@@ -456,7 +458,7 @@ export class SseSynthesizer {
     call: { title?: string; status?: string; toolSummary?: string },
     toolCallIdStr: string | undefined,
     idStr: string | undefined,
-    emit: boolean | ((frame: string) => void) = false,
+    emit: boolean | ((line: string) => void) = false,
   ): void {
     const statusStr = call.status
     const titleStr = call.title
@@ -589,11 +591,14 @@ export class SseSynthesizer {
     this.deferredQueue = []
     for (const entry of pending) {
       if (entry.kind === "gate") {
-        for (const frame of entry.frames) {
-          this.enqueue(frame)
+        for (const line of entry.narrationLines) {
+          this.enqueueNarrationLine(line, true)
         }
       } else if (entry.kind === "frame") {
         this.enqueue(entry.frame)
+        if (entry.textEndsWithNewline !== undefined) {
+          this.lastEmittedEndsWithNewline = entry.textEndsWithNewline
+        }
       }
     }
     if (this.attributed && this.onVerifiedWindow) {
@@ -689,11 +694,14 @@ export class SseSynthesizer {
       if (entry.kind === "gate" && !entry.done) return
       this.deferredQueue.shift()
       if (entry.kind === "gate") {
-        for (const frame of entry.frames) {
-          this.enqueue(frame)
+        for (const line of entry.narrationLines) {
+          this.enqueueNarrationLine(line, true)
         }
       } else if (entry.kind === "frame") {
         this.enqueue(entry.frame)
+        if (entry.textEndsWithNewline !== undefined) {
+          this.lastEmittedEndsWithNewline = entry.textEndsWithNewline
+        }
       } else if (entry.kind === "finish") {
         entry.finalize()
       }
@@ -701,13 +709,20 @@ export class SseSynthesizer {
     this.resolveFlushWaiters()
   }
 
-  private enqueueContentFrame(frame: string): void {
+  private enqueueContentFrame(frame: string, textEndsWithNewline?: boolean): void {
     if (this.cancelled || this.streamClosed) return
     if (this.deferredQueue.length > 0) {
-      this.deferredQueue.push({ kind: "frame", frame })
+      this.deferredQueue.push({
+        kind: "frame",
+        frame,
+        ...(textEndsWithNewline !== undefined ? { textEndsWithNewline } : {}),
+      })
       return
     }
     this.enqueue(frame)
+    if (textEndsWithNewline !== undefined) {
+      this.lastEmittedEndsWithNewline = textEndsWithNewline
+    }
   }
 
   private enqueue(frame: string): void {
@@ -727,15 +742,22 @@ export class SseSynthesizer {
   }
 
   /**
-   * Emits one narration line. The line is newline-terminated so consecutive
-   * tool calls occupy one line each in the transcript instead of running
-   * together, and so a following answer starts on its own line.
+   * Emits one narration line. Prepends a newline only when preceding emitted
+   * text did not end with one, and terminates with a newline so consecutive
+   * tool calls and any following answer each start on their own line.
    */
-  private enqueueNarrationLine(line: string, emit: boolean | ((frame: string) => void) = false): void {
-    this.enqueueTextDelta(`${line}\n`, emit)
+  private enqueueNarrationLine(line: string, emit: boolean | ((line: string) => void) = false): void {
+    if (typeof emit === "function") {
+      emit(line)
+      return
+    }
+    if (this.cancelled || this.streamClosed) return
+    const prefix = this.lastEmittedEndsWithNewline ? "" : "\n"
+    this.enqueueTextDelta(`${prefix}${line}\n`, emit)
   }
 
-  private enqueueTextDelta(text: string, emit: boolean | ((frame: string) => void) = false): void {
+  private enqueueTextDelta(text: string, emit = false): void {
+    const textEndsWithNewline = text.length > 0 ? text.endsWith("\n") : undefined
     const frame = `data: ${JSON.stringify({
       candidates: [
         {
@@ -744,15 +766,14 @@ export class SseSynthesizer {
         },
       ],
     })}\n\n`
-    if (typeof emit === "function") {
-      emit(frame)
-      return
-    }
     if (emit) {
       this.enqueue(frame)
+      if (textEndsWithNewline !== undefined) {
+        this.lastEmittedEndsWithNewline = textEndsWithNewline
+      }
       return
     }
-    this.enqueueContentFrame(frame)
+    this.enqueueContentFrame(frame, textEndsWithNewline)
   }
 
   private enqueueThinkingDelta(thinking: string): void {

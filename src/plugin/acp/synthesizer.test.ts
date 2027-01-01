@@ -618,6 +618,55 @@ describe("SseSynthesizer", () => {
     expect(text).toBe("[tool] first call\nthe answer")
   })
 
+  it("separates narration from preceding prose without a trailing newline", () => {
+    const s = synth()
+    s.onUpdate(messageChunk("Ditemukan adanya bug...\nAku akan investigasi di bagian fatal."))
+    s.onUpdate(toolCall("Read File a.ts", "in_progress", "call_1"))
+    s.onUpdate(toolCall("Read File b.ts", "in_progress", "call_2"))
+    s.onUpdate(messageChunk("Selesai."))
+    s.onTurnDone(result)
+    const text = s.chunks()
+      .map((chunk) => JSON.parse(chunk.slice(5).slice(0, -2)).candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      .join("")
+    expect(text).toBe(
+      "Ditemukan adanya bug...\nAku akan investigasi di bagian fatal.\n[tool] Read File a.ts\n[tool] Read File b.ts\nSelesai.",
+    )
+  })
+
+  it("does not add a blank line when preceding prose already ends with a newline", () => {
+    const s = synth()
+    s.onUpdate(messageChunk("Investigating now.\n"))
+    s.onUpdate(toolCall("Read File a.ts", "in_progress", "call_1"))
+    s.onTurnDone(result)
+    const text = s.chunks()
+      .map((chunk) => JSON.parse(chunk.slice(5).slice(0, -2)).candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      .join("")
+    expect(text).toBe("Investigating now.\n[tool] Read File a.ts\n")
+  })
+
+  it("preserves exact agent_message text without adding a trailing newline", () => {
+    const s = synth()
+    s.onUpdate(messageChunk("Only explanation."))
+    s.onUpdate(messageChunk(" Still same line."))
+    s.onTurnDone(result)
+    const text = s.chunks()
+      .map((chunk) => JSON.parse(chunk.slice(5).slice(0, -2)).candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      .join("")
+    expect(text).toBe("Only explanation. Still same line.")
+  })
+
+  it("does not let an empty text chunk clobber newline tracking before narration", () => {
+    const s = synth()
+    s.onUpdate(messageChunk("Checking."))
+    s.onUpdate(messageChunk(""))
+    s.onUpdate(toolCall("Read File a.ts", "in_progress", "call_1"))
+    s.onTurnDone(result)
+    const text = s.chunks()
+      .map((chunk) => JSON.parse(chunk.slice(5).slice(0, -2)).candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      .join("")
+    expect(text).toBe("Checking.\n[tool] Read File a.ts\n")
+  })
+
   it("emits no narration in off mode", () => {
     const s = new SseSynthesizer({ modelId: "gemini-4-neon-high", promptEstimateTokens: 0, toolNarration: "off" })
     s.start()
@@ -962,6 +1011,31 @@ describe("SseSynthesizer native tool-start SSE barrier (P-20261228-06)", () => {
     expect(afterA).toBeGreaterThanOrEqual(0)
     expect(narrateB).toBeGreaterThan(afterA)
     expect(afterB).toBeGreaterThan(narrateB)
+  })
+
+  it("separates narration fallback in native gated mode without double newlines", async () => {
+    const first = deferred<boolean>()
+    const second = deferred<boolean>()
+    const s = new SseSynthesizer({
+      modelId: "gemini-4-neon-high",
+      promptEstimateTokens: 0,
+      displayMode: "native",
+      toolNarration: "summary",
+      onToolObservation: (obs) => (obs.toolCallId === "call_1" ? first.promise : second.promise),
+    })
+    s.start()
+    s.onUpdate(messageChunk("Checking files."))
+    s.onUpdate(toolCall("Read File a.ts", "in_progress", "call_1"))
+    s.onUpdate(toolCall("Read File b.ts", "in_progress", "call_2"))
+    s.onUpdate(messageChunk("Done."))
+    first.resolve(false)
+    second.resolve(false)
+    await s.flush()
+    s.onTurnDone(result)
+    const text = s.chunks()
+      .map((chunk) => JSON.parse(chunk.slice(5).slice(0, -2)).candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      .join("")
+    expect(text).toBe("Checking files.\n[tool] Read File a.ts\n[tool] Read File b.ts\nDone.")
   })
 
   it("releases the barrier on timeout without duplicating narration when the slow host later resolves true", async () => {
