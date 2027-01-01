@@ -1,0 +1,97 @@
+{
+    "name": "@SuperBypassUdinnn/opencode-antigravity-acp",
+    "version": "3.0.0",
+    "description": "ACP-only Google Antigravity provider for OpenCode: account-isolated agy inference, quota, question forms, MCP bridge, and TUI dashboard",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/index.js"
+        },
+        "./package.json": "./package.json",
+        "./tui": {
+            "types": "./dist/src/tui.d.ts",
+            "import": "./dist/src/tui.js"
+        }
+    },
+    "type": "module",
+    "license": "MIT",
+    "author": "SuperBypassUdinnn",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/SuperBypassUdinnn/opencode-antigravity-acp.git"
+    },
+    "homepage": "https://github.com/SuperBypassUdinnn/opencode-antigravity-acp#readme",
+    "bugs": {
+        "url": "https://github.com/SuperBypassUdinnn/opencode-antigravity-acp/issues"
+    },
+    "keywords": [
+        "opencode",
+        "google",
+        "antigravity",
+        "gemini",
+        "acp",
+        "mcp",
+        "plugin",
+        "claude"
+    ],
+    "engines": {
+        "node": ">=20.0.0"
+    },
+    "files": [
+        "index.js",
+        "index.ts",
+        "tui.js",
+        "tui.ts",
+        "dist/",
+        "README.md",
+        "LICENSE"
+    ],
+    "scripts": {
+        "build": "node script/build-atomic.mjs",
+        "prepare": "npm run build || echo 'antigravity-acp: build skipped (run npm run build manually)'",
+        "build:schema": "npx tsx script/build-schema.ts",
+        "typecheck": "tsc --noEmit",
+        "typecheck:scripts": "tsc -p tsconfig.scripts.json --noEmit",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "test:ui": "vitest --ui",
+        "test:coverage": "vitest run --coverage",
+        "prepublishOnly": "npm run build",
+        "test:e2e:package": "node script/test-opencode-package.mjs",
+        "test:e2e:acp": "node script/test-acp-integration.mjs",
+        "test:e2e:agy-only": "npx tsx script/test-agy-only-e2e.ts"
+    },
+    "devDependencies": {
+        "@ai-sdk/google": "^3.0.137",
+        "@opentui/solid": "^0.9.19",
+        "@types/node": "^24.10.1",
+        "@types/proper-lockfile": "^4.1.4",
+        "@vitest/coverage-v8": "^4.1.12",
+        "@vitest/ui": "^4.1.12",
+        "knip": "^6.53.0",
+        "typescript": "^5.0.0",
+        "vitest": "^4.1.12"
+    },
+    "dependencies": {
+        "@opencode/ai": "^2.1.2",
+        "@opencode/client": "^2.1.2",
+        "@opencode/plugin": "^2.1.2",
+        "@opencode/schema": "^2.1.2",
+        "proper-lockfile": "^4.1.2",
+        "solid-js": "^1.9.12",
+        "zod": "^4.6.7"
+    },
+    "peerDependencies": {
+        "@opentui/solid": ">=0.6.6"
+    },
+    "peerDependenciesMeta": {
+        "@opentui/solid": {
+            "optional": true
+        }
+    },
+    "overrides": {
+        "zod": "^4.6.7"
+    }
+}

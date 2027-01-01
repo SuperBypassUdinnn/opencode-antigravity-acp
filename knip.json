@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": [
+    "index.ts",
+    "tui.ts",
+    "src/v2.ts",
+    "script/**/*.{ts,mjs}",
+    "scripts/**/*.{mjs,sh}"
+  ],
+  "project": ["src/**/*.ts", "script/**/*.{ts,mjs}"],
+  "ignoreIssues": {
+    "src/plugin/acp/**": ["exports", "types"],
+    "src/tui.ts": ["duplicates"]
+  },
+  "ignoreBinaries": ["opencode", "start", "wslview", "xdg-open", "agy", "sqlite3"]
+}

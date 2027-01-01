@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": 2,
+  "description": "Boundary-scoped documentation contracts and deterministic drift checks.",
+  "linkCheckDocs": [
+    "docs/ARCHITECTURE.md",
+    "docs/architecture/*.md",
+    "docs/SETTINGS.md",
+    "docs/ACP-AGENTS-OVERLAY.md",
+    "docs/COMPATIBILITY.md",
+    "AGENTS.md"
+  ],
+  "contracts": [
+    {
+      "id": "settings-registry",
+      "name": "Settings Registry & Schema",
+      "severity": "block",
+      "codePaths": [
+        "src/plugin/config/registry.ts",
+        "src/plugin/config/schema.ts"
+      ],
+      "excludePaths": [
+        "*.test.ts"
+      ],
+      "docPaths": [
+        "docs/SETTINGS.md",
+        "assets/antigravity.schema.json"
+      ],
+      "parityCheck": {
+        "type": "settings-registry",
+        "source": "src/plugin/config/registry.ts",
+        "target": "docs/SETTINGS.md"
+      },
+      "prohibitedStaleReferences": []
+    },
+    {
+      "id": "tool-exposure",
+      "name": "Tool Exposure Boundary & Bridge",
+      "severity": "block",
+      "codePaths": [
+        "src/plugin/expose/allowlist.ts",
+        "src/plugin/expose/bridge.ts",
+        "src/plugin/expose/host-server.ts"
+      ],
+      "excludePaths": [
+        "*.test.ts"
+      ],
+      "docPaths": [
+        "docs/architecture/tool-display-and-bridge.md"
+      ],
+      "prohibitedStaleReferences": []
+    },
+    {
+      "id": "agy-overlay",
+      "name": "AGY Hybrid System Overlay",
+      "severity": "block",
+      "codePaths": [
+        "src/plugin/acp/agy-overlay.ts"
+      ],
+      "excludePaths": [
+        "*.test.ts"
+      ],
+      "docPaths": [
+        "docs/ACP-AGENTS-OVERLAY.md"
+      ],
+      "prohibitedStaleReferences": []
+    },
+    {
+      "id": "automation",
+      "name": "Automation & Agent Governance",
+      "severity": "block",
+      "codePaths": [
+        "scripts/**",
+        ".githooks/**"
+      ],
+      "excludePaths": [
+        "*.test.ts",
+        "test_*.py"
+      ],
+      "docPaths": [
+        "AGENTS.md"
+      ],
+      "prohibitedStaleReferences": []
+    },
+    {
+      "id": "architecture-overview",
+      "name": "Architecture Overview (Advisory)",
+      "severity": "warn",
+      "codePaths": [
+        "src/v2.ts",
+        "src/index.ts"
+      ],
+      "excludePaths": [
+        "*.test.ts"
+      ],
+      "docPaths": [
+        "docs/ARCHITECTURE.md",
+        "docs/architecture/*.md"
+      ],
+      "prohibitedStaleReferences": [
+        "aisdk:file://"
+      ]
+    }
+  ]
+}

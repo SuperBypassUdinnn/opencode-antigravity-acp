@@ -1,0 +1,89 @@
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'index.ts'
+      - 'index.js'
+      - 'tui.ts'
+      - 'tui.js'
+      - 'src/**'
+      - 'script/**'
+      - 'scripts/**'
+      - '.githooks/**'
+      - 'assets/**'
+      - 'docs/**'
+      - 'AGENTS.md'
+      - 'CODING_STANDARDS.md'
+      - 'GLOSSARY.md'
+      - 'knip.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vitest.config.ts'
+      - 'tsconfig*.json'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'index.ts'
+      - 'index.js'
+      - 'tui.ts'
+      - 'tui.js'
+      - 'src/**'
+      - 'script/**'
+      - 'scripts/**'
+      - '.githooks/**'
+      - 'assets/**'
+      - 'docs/**'
+      - 'AGENTS.md'
+      - 'CODING_STANDARDS.md'
+      - 'GLOSSARY.md'
+      - 'knip.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vitest.config.ts'
+      - 'tsconfig*.json'
+      - '.github/workflows/ci.yml'
+
+jobs:
+  test:
+    name: Test on Node.js
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint Python governance scripts
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: 'check scripts'
+
+      - name: Governance verification (full pipeline)
+        run: python3 scripts/verify_pipeline.py
+
+      - name: Build
+        run: npm run build
+
+      - name: Dependency audit (advisory)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Verify npm package with latest OpenCode release
+        timeout-minutes: 10
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: node script/verify-package.mjs
