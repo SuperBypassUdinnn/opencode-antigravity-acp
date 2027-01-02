@@ -806,7 +806,7 @@ export function statusDescription(status: DashboardStatus): string {
   if (status.bench !== undefined && status.activeAccount !== undefined) {
     parts.push(`bench: ${status.bench.kind}: ${status.bench.message}`)
   }
-  return parts.join("; ")
+  return parts.join("\n")
 }
 
 /** Builds the menu options: five core areas plus Upgrade to Fork on upstream hosts. */
@@ -1026,7 +1026,7 @@ export async function showStatus(ctx: DashboardContext): Promise<void> {
       lines.push(NO_ACCOUNT_EMPTY_MESSAGE)
       lines.push("Runtime: ACP via agy (opencode-antigravity-provider)")
     } else {
-      lines.push(`Global default: ${formatAccountDisplayLabel(result.defaultAccount)}`)
+      const defaultLabel = formatAccountDisplayLabel(result.defaultAccount)
       if (result.activeAccount !== undefined) {
         lines.push(`Session account: ${formatAccountDisplayLabel(result.activeAccount)}${result.activeAccount.currentDefault ? " (default)" : ""}`)
       } else if (currentSessionID === undefined) {
@@ -1040,8 +1040,13 @@ export async function showStatus(ctx: DashboardContext): Promise<void> {
             // Fail open: fall back to the short account id below.
           }
           lines.push(`Pending account (next session): ${pendingEmail ?? formatAccountShortID(pendingID)}`)
+        } else {
+          lines.push(`Session account: ${defaultLabel} (default)`)
         }
+      } else {
+        lines.push(`Session account: ${defaultLabel} (default)`)
       }
+      lines.push(`Global default: ${defaultLabel}`)
       if (result.bench !== undefined) {
         lines.push(`Bench: ${result.bench.kind}: ${result.bench.message}${result.bench.appealUrl ? ` appeal: ${result.bench.appealUrl}` : ""}`)
       }

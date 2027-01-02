@@ -336,8 +336,7 @@ describe("dashboardMenuOptions", () => {
       "Settings",
       "Doctor",
     ])
-    expect(options[0]?.description).toContain("session: work@example.com")
-    expect(options[0]?.description).toContain("default: system")
+    expect(options[0]?.description).toBe("session: work@example.com\ndefault: system")
     expect(options[0]?.description).not.toContain("(plugin)")
     expect(options[0]?.description).not.toContain("/tmp/work-home")
     expect(options[0]?.description).not.toContain("/real/home")
@@ -412,8 +411,7 @@ describe("statusDescription", () => {
       defaultAccount: { id: UUID_A, home: "/tmp/a-home", builtin: false, ownership: "plugin", currentDefault: true },
       login: { signedIn: false, message: "not signed in" },
     })
-    expect(result).toContain("session: 550e8400")
-    expect(result).toContain("default: 550e8400")
+    expect(result).toBe("session: 550e8400\ndefault: 550e8400")
     expect(result).not.toContain("(plugin)")
     expect(result).not.toContain("/tmp/a-home")
     expect(result).not.toContain("login")
@@ -1741,13 +1739,17 @@ describe("showStatus (view-only dialog, zero-account empty state, r/x/esc)", () 
 
     expect(ui.dialog.select).not.toHaveBeenCalled()
     expect(ui.dialog.set).toHaveBeenCalledWith({ size: "medium", centered: true })
+    expect(dialogSnapshots[0]).toContain("Session account: me@example.com (default)")
     expect(dialogSnapshots[0]).toContain("Global default: me@example.com")
+    expect(dialogSnapshots[0]!.indexOf("Session account:")).toBeLessThan(dialogSnapshots[0]!.indexOf("Global default:"))
     expect(dialogSnapshots[0]).not.toContain("(plugin)")
     expect(dialogSnapshots[0]).not.toContain("Login:")
     expect(dialogSnapshots[0]).not.toContain("login:")
     expect(dialogSnapshots[0]).toContain("refresh")
     expect(dialogSnapshots[0]).not.toContain("esc close")
+    expect(dialogSnapshots[1]).toContain("Session account: fresh@example.com (default)")
     expect(dialogSnapshots[1]).toContain("Global default: fresh@example.com")
+    expect(dialogSnapshots[1]!.indexOf("Session account:")).toBeLessThan(dialogSnapshots[1]!.indexOf("Global default:"))
     expect(dialogSnapshots[1]).not.toContain("(plugin)")
     expect(rpc.status).toHaveBeenNthCalledWith(1, { sessionID: "sess-1" })
     expect(rpc.status).toHaveBeenNthCalledWith(2, { sessionID: "sess-1", force: true })
