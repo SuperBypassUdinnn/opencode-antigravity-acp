@@ -871,3 +871,96 @@ describe("ProfileRequestRouter bench guard", () => {
     }
   })
 })
+
+describe("ProfileRequestRouter.resolveTurnStack", () => {
+  it("resolves the bound profile and its stack identically to fetch", async () => {
+    const { router, manager, sessionBindings, defaultInfo, alphaInfo, profileService } = makeFixture()
+    await profileService.bindSession("ses_1", "alpha")
+    const defaultStack = manager.getStack(defaultInfo)
+    const alphaStack = manager.getStack(alphaInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+    vi.spyOn(alphaStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    const result = await router.resolveTurnStack("ses_1", "gemini-4-neon-high")
+    expect(result.profile).toMatchObject({ id: "alpha" })
+    expect(result.stack).toBe(alphaStack)
+    expect(result.stack).not.toBe(defaultStack)
+    expect(await sessionBindings.get("ses_1")).toBe("alpha")
+    await manager.dispose()
+  })
+
+  it("binds an unmapped session to the default profile and resolves its stack", async () => {
+    const { router, manager, sessionBindings, defaultInfo } = makeFixture()
+    const defaultStack = manager.getStack(defaultInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    const result = await router.resolveTurnStack("ses_1", "gemini-4-neon-high")
+    expect(result.profile).toMatchObject({ id: "system" })
+    expect(result.stack).toBe(defaultStack)
+    expect(await sessionBindings.get("ses_1")).toBe("system")
+    await manager.dispose()
+  })
+
+  it("resolves the current default profile for a headerless session without persisting", async () => {
+    const { router, manager, sessionBindings, defaultInfo } = makeFixture()
+    const defaultStack = manager.getStack(defaultInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    const result = await router.resolveTurnStack(undefined, "gemini-4-neon-high")
+    expect(result.profile).toMatchObject({ id: "system" })
+    expect(result.stack).toBe(defaultStack)
+    expect(await sessionBindings.bindings()).toEqual({})
+    await manager.dispose()
+  })
+
+  it("fetch delegates to resolveTurnStack for model requests with zero duplication", async () => {
+    const { router, manager, defaultInfo } = makeFixture()
+    const resolveTurnStackSpy = vi.spyOn(router, "resolveTurnStack")
+    const defaultStack = manager.getStack(defaultInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    const res = await router.fetch(postInput("ses_1").input, postInput("ses_1").init)
+    expect(res.status).toBe(200)
+    expect(resolveTurnStackSpy).toHaveBeenCalledWith("ses_1", "gemini-4-neon-high")
+    expect(defaultStack.transport.fetch).toHaveBeenCalledTimes(1)
+    await manager.dispose()
+  })
+
+  it("refuses immediately with NO_ACCOUNT_ERROR_MESSAGE when zero accounts exist", async () => {
+    const { router, manager, writeConfig, paths, getSpawnCount } = makeFixture()
+    writeConfig({ ...DEFAULT_CONFIG, config_version: 3, default_account: "", accounts: {} })
+    const freshSystemHome = join(paths.profilesDir, "nonexistent-new")
+    try {
+      await expect(router.resolveTurnStack("ses_empty", "gemini-4-neon-high")).rejects.toThrow(
+        NO_ACCOUNT_ERROR_MESSAGE,
+      )
+      await expect(router.resolveTurnStack(undefined, "gemini-4-neon-high")).rejects.toThrow(
+        NO_ACCOUNT_ERROR_MESSAGE,
+      )
+      expect(getSpawnCount()).toBe(0)
+      expect(existsSync(freshSystemHome)).toBe(false)
+    } finally {
+      await manager.dispose()
+    }
+  })
+
+  it("rejects benched accounts before resolving the stack", async () => {
+    const { router, manager, healthStore, defaultInfo } = makeFixture()
+    await healthStore.bench("system", {
+      kind: "tos_disabled",
+      message: "tos disabled this account",
+      appealUrl: "https://antigravity.google.com/appeal",
+    })
+    const defaultStack = manager.getStack(defaultInfo)
+    vi.spyOn(defaultStack.transport, "fetch").mockResolvedValue(new Response("ok", { headers: { "content-type": "text/plain" } }))
+
+    await expect(router.resolveTurnStack("ses_1", "gemini-4-neon-high")).rejects.toThrow(
+      /tos disabled this account/,
+    )
+    await expect(router.resolveTurnStack("ses_1", "gemini-4-neon-high")).rejects.toThrow(
+      /https:\/\/antigravity\.google\.com\/appeal/,
+    )
+    expect(defaultStack.transport.fetch).not.toHaveBeenCalled()
+    await manager.dispose()
+  })
+})

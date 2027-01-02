@@ -7,7 +7,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { AcpModelInfo } from "../acp/types"
-import type { AcpTransportConfig } from "../acp/transport"
+import type { AcpTransportConfig, TurnLiveConfig } from "../acp/transport"
 import { AcpTransport } from "../acp/transport"
 import type { AcpRuntime } from "../acp/runtime"
 import { createFakeAgy } from "../acp/testing/fake-agy"
@@ -91,6 +91,7 @@ function makeManager(overrides: {
   baseEnv?: NodeJS.ProcessEnv
   blockedVariables?: readonly string[]
   transportConfig?: Partial<AcpTransportConfig>
+  resolveTurnConfig?: () => TurnLiveConfig
   sharedConversationsDir?: string
   builtinProfileID?: string | (() => string)
   policyEnforcer?: {
@@ -141,14 +142,14 @@ function makeManager(overrides: {
   const spawnedFakes: ReturnType<typeof createFakeAgy>[] = []
   const spawnedEnvs: NodeJS.ProcessEnv[] = []
   const spawnedArgs: string[][] = []
-  const spawnProcess: SpawnAcpProcess = (opts) => {
+  const spawnProcess: SpawnAcpProcess = overrides.spawnProcess ?? ((opts) => {
     spawnCount += 1
     spawnedEnvs.push(opts.env ?? {})
     spawnedArgs.push(opts.args ?? [])
     const fake = createFakeAgy("catalog")
     spawnedFakes.push(fake)
     return fake
-  }
+  })
   const manager = new ProfileRuntimeManager({
     sessionBindings,
     storage: opencodeStorage,
@@ -166,6 +167,7 @@ function makeManager(overrides: {
     ...(overrides.onAvailableModels !== undefined ? { onAvailableModels: overrides.onAvailableModels } : {}),
     ...(overrides.onMcpMirrorEvent !== undefined ? { onMcpMirrorEvent: overrides.onMcpMirrorEvent } : {}),
     ...(overrides.onSessionCleared !== undefined ? { onSessionCleared: overrides.onSessionCleared } : {}),
+    ...(overrides.resolveTurnConfig !== undefined ? { resolveTurnConfig: overrides.resolveTurnConfig } : {}),
   })
   return {
     manager,
@@ -1577,6 +1579,78 @@ describe("ProfileRuntimeManager bridge mirror handling", () => {
         await manager.dispose()
       }
     })
+  })
+})
+
+describe("ProfileRuntimeManager resolveTurnConfig plumbing", () => {
+  it("passes resolveTurnConfig into every created AcpTransport so live Tier 1 values apply per turn without respawn", async () => {
+    const home = tempProfileHome()
+    let current: (() => TurnLiveConfig) | undefined = () => ({ toolNarration: "summary" })
+    const { manager } = makeManager({
+      transportConfig: { ...baseConfig },
+      resolveTurnConfig: () => current!(),
+      spawnProcess: () => createFakeAgy("catalog", { sessionCount: 100 }),
+    })
+    try {
+      const alpha = manager.getStack(stackInfo("alpha", home))
+      const headers = new Headers({ "x-opencode-session-id": "ses_alpha_1" })
+
+      // Turn 1: live config reports summary.
+      const session1 = await alpha.transport.startStructuredTurn(
+        {
+          modelId: "gemini-4-neon",
+          contents: [{ role: "user", parts: [{ text: "hi" }] }],
+          headers,
+          body: {},
+        },
+        { onUpdate: () => undefined },
+      )
+      expect(session1.toolNarration).toBe("summary")
+      expect(session1.toolDisplay).toBe("auto")
+
+      // Turn 2: live config changes on the same transport/runtime (no respawn).
+      current = () => ({ toolNarration: "full", toolDisplay: "narration" })
+      const session2 = await alpha.transport.startStructuredTurn(
+        {
+          modelId: "gemini-4-neon",
+          contents: [{ role: "user", parts: [{ text: "hi" }] }],
+          headers,
+          body: {},
+        },
+        { onUpdate: () => undefined },
+      )
+      expect(session2.toolNarration).toBe("full")
+      expect(session2.toolDisplay).toBe("narration")
+
+      await manager.dispose()
+    } catch (error) {
+      await manager.dispose()
+      throw error
+    }
+  })
+
+  it("applies the static config defaults when resolveTurnConfig is not provided", async () => {
+    const home = tempProfileHome()
+    const { manager } = makeManager({
+      transportConfig: { ...baseConfig, toolNarration: "full" },
+    })
+    try {
+      const alpha = manager.getStack(stackInfo("alpha", home))
+      const session = await alpha.transport.startStructuredTurn(
+        {
+          modelId: "gemini-4-neon",
+          contents: [{ role: "user", parts: [{ text: "hi" }] }],
+          headers: new Headers({ "x-opencode-session-id": "ses_static" }),
+          body: {},
+        },
+        { onUpdate: () => undefined },
+      )
+      expect(session.toolNarration).toBe("full")
+      await manager.dispose()
+    } catch (error) {
+      await manager.dispose()
+      throw error
+    }
   })
 })
 

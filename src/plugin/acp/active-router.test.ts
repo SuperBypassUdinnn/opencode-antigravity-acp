@@ -7,10 +7,50 @@
 
 import { describe, expect, it, vi } from "vitest"
 
-import { activeFetch, clearActiveRouter, setActiveRouter } from "./active-router"
+import type { AcpTurnHandle } from "./runtime"
+import type { AcpRequestKind, AcpSessionKey } from "./ports"
+import type {
+  StructuredTurnParams,
+  StructuredTurnSession,
+} from "./transport"
+import {
+  activeFetch,
+  activeTurnResolver,
+  clearActiveRouter,
+  clearActiveTurnResolver,
+  DISPOSED_MESSAGE,
+  setActiveRouter,
+  setActiveTurnResolver,
+  type TurnStackResolver,
+} from "./active-router"
 
 const fetchA = async () => new Response("a")
 const fetchB = async () => new Response("b")
+
+const emptySession: StructuredTurnSession = {
+  handle: {
+    done: Promise.resolve({ sessionId: "s", modelId: "m" }),
+    cancel: undefined,
+  } as unknown as AcpTurnHandle,
+  key: { kind: "primary", openCodeSessionID: "s" } as AcpSessionKey,
+  sessionID: "s",
+  requestKind: "primary" as AcpRequestKind,
+  isCompaction: false,
+  modelId: "m",
+  promptEstimateTokens: 0,
+  toolDisplay: "auto",
+  toolNarration: "summary",
+  recordVerifiedWindow: () => undefined,
+  notifyParentTurnEnd: () => undefined,
+}
+
+const resolverA: TurnStackResolver = async () => ({
+  stack: { transport: { startStructuredTurn: async () => emptySession } },
+})
+
+const resolverB: TurnStackResolver = async () => ({
+  stack: { transport: { startStructuredTurn: async () => emptySession } },
+})
 
 describe("active router indirection", () => {
   it("delegates to the newest registered fetch", () => {
@@ -90,5 +130,100 @@ describe("active router indirection", () => {
 
     second.clearActiveRouter(genSecond)
     expect(() => first.activeFetch()).toThrow(/disposed/)
+  })
+})
+
+describe("active turn resolver indirection", () => {
+  it("delegates to the newest registered turn resolver", () => {
+    const genA = setActiveTurnResolver(resolverA)
+    const genB = setActiveTurnResolver(resolverB)
+    expect(genB).toBe(genA + 1)
+    expect(activeTurnResolver()).toBe(resolverB)
+    clearActiveTurnResolver(genB)
+    expect(() => activeTurnResolver()).toThrow(DISPOSED_MESSAGE)
+    clearActiveTurnResolver(genA)
+  })
+
+  it("a stale cleanup does not clear a newer registration", () => {
+    const genA = setActiveTurnResolver(resolverA)
+    const genB = setActiveTurnResolver(resolverB)
+    expect(activeTurnResolver()).toBe(resolverB)
+    // genA is stale; clearing it must not remove resolverB.
+    clearActiveTurnResolver(genA)
+    expect(activeTurnResolver()).toBe(resolverB)
+    clearActiveTurnResolver(genB)
+    expect(() => activeTurnResolver()).toThrow(DISPOSED_MESSAGE)
+  })
+
+  it("clearing the active generation leaves no resolver and throws the disposed diagnostic", () => {
+    const gen = setActiveTurnResolver(resolverA)
+    clearActiveTurnResolver(gen)
+    expect(() => activeTurnResolver()).toThrow(DISPOSED_MESSAGE)
+  })
+
+  it("isolates sibling locations so setup in one location never hijacks another", () => {
+    const locA = "/workspace/repo-a"
+    const locB = "/workspace/repo-b"
+    const genA1 = setActiveTurnResolver(resolverA, locA)
+    const genB = setActiveTurnResolver(resolverB, locB)
+
+    expect(activeTurnResolver(locA)).toBe(resolverA)
+    expect(activeTurnResolver(locB)).toBe(resolverB)
+
+    const resolverA2: TurnStackResolver = async () => resolverB(undefined, "gemini-4-neon")
+    const genA2 = setActiveTurnResolver(resolverA2, locA)
+    clearActiveTurnResolver(genA1, locA)
+    expect(activeTurnResolver(locA)).toBe(resolverA2)
+    expect(activeTurnResolver(locB)).toBe(resolverB)
+
+    clearActiveTurnResolver(genA2, locA)
+    expect(() => activeTurnResolver(locA)).toThrow(DISPOSED_MESSAGE)
+    expect(activeTurnResolver(locB)).toBe(resolverB)
+
+    const genA3 = setActiveTurnResolver(resolverA, locA)
+    expect(genA3).toBeGreaterThan(genA2)
+    clearActiveTurnResolver(genA2, locA)
+    expect(activeTurnResolver(locA)).toBe(resolverA)
+
+    clearActiveTurnResolver(genA3, locA)
+    clearActiveTurnResolver(genB, locB)
+  })
+
+  it("shares the registry across module re-evaluations", async () => {
+    vi.resetModules()
+    const first = await import("./active-router")
+    vi.resetModules()
+    const second = await import("./active-router")
+    expect(first).not.toBe(second)
+
+    const genFirst = first.setActiveTurnResolver(resolverA)
+    expect(second.activeTurnResolver()).toBe(resolverA)
+    expect(first.activeTurnResolver()).toBe(resolverA)
+
+    const genSecond = second.setActiveTurnResolver(resolverB)
+    expect(first.activeTurnResolver()).toBe(resolverB)
+
+    first.clearActiveTurnResolver(genFirst)
+    expect(first.activeTurnResolver()).toBe(resolverB)
+
+    second.clearActiveTurnResolver(genSecond)
+    expect(() => first.activeTurnResolver()).toThrow(DISPOSED_MESSAGE)
+  })
+
+  it("the resolved turn resolver can start a structured turn", async () => {
+    const gen = setActiveTurnResolver(resolverA)
+    try {
+      const resolver = activeTurnResolver()
+      const result = await resolver(undefined, "gemini-4-neon")
+      expect(result.stack.transport.startStructuredTurn).toBeDefined()
+      const session = await result.stack.transport.startStructuredTurn(
+        { modelId: "gemini-4-neon", contents: [], headers: new Headers(), body: {} },
+        { onUpdate: () => undefined },
+      )
+      expect(session.modelId).toBe("m")
+      expect(session.toolNarration).toBe("summary")
+    } finally {
+      clearActiveTurnResolver(gen)
+    }
   })
 })

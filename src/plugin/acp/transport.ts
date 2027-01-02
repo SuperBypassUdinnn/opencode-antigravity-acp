@@ -39,15 +39,18 @@
  *     SseSynthesizer), createMemorySessionStore(), emptyMcpCatalog.
  */
 import { AcpRuntime } from "./runtime"
+import type { AcpTurnHandle, AcpTurnSink } from "./runtime"
 import type { ChildRegistry } from "./child-registry"
 import type { AcpConnection, SpawnAcpProcess } from "./connection"
 import { SseSynthesizer } from "./synthesizer"
 import { estimatePromptTokens } from "./turn-usage"
 import type { AcpToolNarrationMode } from "./dialect"
 import type { GeminiContent } from "./session-map"
+import type { VerifiedWindow } from "./verified-window"
 import { createOpencodeSessionIdentity, requestKindFromHeader } from "./host/opencode-session-identity"
 import type {
   AcpRequestKind,
+  AcpSessionKey,
   AcpSessionRecord,
   AcpToolCallObservation,
   CompactionEpochSignal,
@@ -327,7 +330,65 @@ export interface AcpTransportConfig {
   revertCheckpoints?: number
   revertMaxForksPerProcess?: number
   revertPruneOnRecycle?: boolean
+  // Resolves live Tier 1 turn-level config on every turn. Each field is
+  // optional and falls back to the matching static AcpTransportConfig field
+  // when absent. Kept out of `AcpRuntime` reads so existing runtime behavior
+  // is unchanged; only `startStructuredTurn` (and the `fetch` path that shares
+  // it) consumes it.
+  resolveTurnConfig?: () => TurnLiveConfig
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
+}
+
+/**
+ * Tier 1 turn-level knobs that `AcpTransport` / `SseSynthesizer` /
+ * `AcpLanguageModelV3` can read dynamically per turn through
+ * `resolveTurnConfig`. Every field is optional and falls back to the static
+ * `AcpTransportConfig.*` default when absent.
+ */
+export interface TurnLiveConfig {
+  toolDisplay?: "auto" | "native" | "narration"
+  toolNarration?: AcpToolNarrationMode
+  auxRequests?: "agy" | "skip"
+  compactionStrategy?: "in-place" | "aux"
+  thoughtLevel?: string
+  permissionFallback?: "deny" | "allow"
+  revertCheckpoints?: number
+  revertMaxForksPerProcess?: number
+  revertPruneOnRecycle?: boolean
+  subagentShadowSessions?: boolean
+}
+
+/**
+ * Parameters for a direct structured turn through `AcpTransport.startStructuredTurn`.
+ * The caller parses the request into `GeminiContent[]` and supplies the sink that
+ * receives agy updates; the transport resolves session identity, Tier 1 config,
+ * and turn establishment.
+ */
+export interface StructuredTurnParams {
+  modelId: string
+  contents: GeminiContent[]
+  systemPrompt?: string
+  headers: Headers
+  body?: Record<string, unknown>
+  signal?: AbortSignal
+}
+
+/**
+ * Result of `AcpTransport.startStructuredTurn`: the established turn handle,
+ * session key, and bookkeeping callbacks the caller wires into turn completion.
+ */
+export interface StructuredTurnSession {
+  handle: AcpTurnHandle
+  key: AcpSessionKey
+  sessionID?: string
+  requestKind: AcpRequestKind
+  isCompaction: boolean
+  modelId: string
+  promptEstimateTokens: number
+  toolDisplay: "auto" | "native" | "narration"
+  toolNarration: AcpToolNarrationMode
+  recordVerifiedWindow: (modelId: string, window: VerifiedWindow) => void
+  notifyParentTurnEnd: (outcome: "completed" | "cancelled" | "failed") => void
 }
 
 /** Derives the synthesizer display mode from the detected tool-part capability:
@@ -426,6 +487,118 @@ export class AcpTransport {
     await this.runtime.dispose()
   }
 
+  /**
+   * Establish a direct structured turn shared by `fetch()` and the AISDK
+   * `AcpLanguageModelV3` path. Reads live Tier 1 overrides on every turn
+   * (falling back to static config), enforces `acp_aux_requests === "skip"`
+   * for non-primary turns before any agy session is established or spawned,
+   * and returns a `StructuredTurnSession` whose `recordVerifiedWindow` is a
+   * no-op on compaction turns and whose idempotent `notifyParentTurnEnd`
+   * guards `parentTurnEnded` and `subagentShadowSessions !== false`.
+   */
+  async startStructuredTurn(params: StructuredTurnParams, sink: AcpTurnSink): Promise<StructuredTurnSession> {
+    // Read live Tier 1 overrides on every turn, falling back to static config.
+    const live = this.config.resolveTurnConfig?.() ?? {}
+    const toolDisplay = live.toolDisplay ?? "auto"
+    const toolNarration = live.toolNarration ?? this.config.toolNarration ?? "summary"
+    const auxRequests = live.auxRequests ?? this.config.auxRequests ?? "agy"
+    const subagentShadowSessions = live.subagentShadowSessions !== false
+
+    const headers = params.headers
+    const body = params.body ?? {}
+    const variantHeader = headers.get("x-opencode-model-variant") ?? undefined
+    // Header first, body thinking config as fallback, then the live/static
+    // acp_thought_level default. An advertised tier always wins.
+    const thoughtLevel = resolveAcpThoughtLevel(variantHeader, body) ?? live.thoughtLevel ?? this.config.acp_thought_level
+    const turnModelId = composeAcpModelId(params.modelId, thoughtLevel)
+    const sessionID = headers.get("x-opencode-session-id") ?? headers.get("x-opencode-session") ?? undefined
+    const requestKind = requestKindFromHeader(headers.get("x-opencode-acp-kind") ?? undefined)
+    const isCompaction = requestKind === "compaction"
+
+    // Auxiliary requests are rejected locally before any agy session is
+    // established or spawned when acp_aux_requests is "skip".
+    if (auxRequests === "skip" && requestKind !== "primary") {
+      throw new Error(
+        `auxiliary ${requestKind} requests are disabled: acp_aux_requests is set to "skip"`,
+      )
+    }
+
+    const agentHeader = headers.get("x-opencode-agent") ?? undefined
+    const mode = resolveAcpMode(agentHeader, requestKind)
+    const headless = headers.get("x-opencode-client") === null || this.config.formsAvailable === false
+    const compactionEpoch =
+      requestKind === "primary" ? parseCompactionEpochHeader(headers.get("x-opencode-compaction-epoch")) : undefined
+    const key = this.identity.resolve({ sessionID, requestKind })
+
+    const promptEstimateTokens = estimatePromptTokens(params.systemPrompt, params.contents)
+
+    let sessionCwd: string | undefined
+    if (sessionID !== undefined && this.config.cwdForSession !== undefined) {
+      sessionCwd = await this.config.cwdForSession(sessionID).catch((error: unknown) => {
+        this.config.onDiagnostic?.("warn", "ACP: cwdForSession failed; using the runtime cwd", {
+          sessionID,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return undefined
+      })
+    }
+
+    const handle = await this.runtime.startTurn(
+      {
+        key,
+        modelId: turnModelId,
+        contents: params.contents,
+        systemPrompt: params.systemPrompt,
+        headless,
+        thoughtLevel,
+        mode,
+        profile: this.profile,
+        cwd: sessionCwd,
+        ...(compactionEpoch !== undefined ? { compactionEpoch } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      },
+      { onUpdate: (update) => sink.onUpdate(update) },
+    )
+
+    const isPrimaryTurn = requestKind === "primary" && !isCompaction
+    let parentTurnEnded = false
+    const notifyParentTurnEnd = (outcome: "completed" | "cancelled" | "failed"): void => {
+      if (!isPrimaryTurn || !sessionID || parentTurnEnded || !subagentShadowSessions) return
+      parentTurnEnded = true
+      try {
+        this.config.subagentSessions?.onParentTurnEnd?.({ openCodeSessionID: sessionID, outcome })
+      } catch (error) {
+        this.config.onDiagnostic?.("debug", "ACP: shadow subagent onParentTurnEnd failed", {
+          openCodeSessionID: sessionID,
+          outcome,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+
+    const recordVerifiedWindow: StructuredTurnSession["recordVerifiedWindow"] = (
+      modelId: string,
+      window: VerifiedWindow,
+    ): void => {
+      if (isCompaction) return
+      void this.runtime.recordVerifiedWindow(modelId, window)
+    }
+
+    return {
+      handle,
+      key,
+      sessionID,
+      requestKind,
+      isCompaction,
+      modelId: turnModelId,
+      promptEstimateTokens,
+      toolDisplay,
+      toolNarration,
+      recordVerifiedWindow,
+      notifyParentTurnEnd,
+    }
+  }
+
   async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
     let url: URL
     let bodyStr: string | undefined
@@ -455,39 +628,24 @@ export class AcpTransport {
           ? new Headers(init.headers)
           : new Headers()
 
-    const variantHeader = headers.get("x-opencode-model-variant") ?? undefined
-    const thoughtLevel = resolveAcpThoughtLevel(variantHeader, body)
-    // The resolved tier (header first, body thinking config as fallback) is
-    // also what composes the tiered wire model id, so hosts that forward the
-    // tier only in the body still select the tiered agy model.
-    const turnModelId = composeAcpModelId(modelId, thoughtLevel)
     const sessionID = headers.get("x-opencode-session-id") ?? headers.get("x-opencode-session") ?? undefined
     const requestKind = requestKindFromHeader(headers.get("x-opencode-acp-kind") ?? undefined)
-    // The compaction epoch is authoritative only on primary requests from a
-    // fork host; auxiliary requests (title/compaction/generate) never carry it.
-    const compactionEpoch =
-      requestKind === "primary" ? parseCompactionEpochHeader(headers.get("x-opencode-compaction-epoch")) : undefined
-    const key = this.identity.resolve({ sessionID, requestKind })
-    // With acp_aux_requests=skip, auxiliary request kinds are rejected locally
-    // before any agy session is established or spawned. Primary requests are
-    // unaffected.
-    if (this.config.auxRequests === "skip" && requestKind !== "primary") {
-      throw new Error(
-        `auxiliary ${requestKind} requests are disabled: acp_aux_requests is set to "skip"`,
-      )
-    }
-    const agentHeader = headers.get("x-opencode-agent") ?? undefined
-    const mode = resolveAcpMode(agentHeader, requestKind)
-    // A turn is pre-classified as headless when no OpenCode client header is
-    // present (direct callers) or the host exposes no form bridge at all
-    // (`formsAvailable`). `opencode run` sends the client header and the server
-    // form bridge exists, so its non-interactive status is detected by the form
-    // gateway when the run client auto-cancels the created form; the gateway
-    // answers the elicitation with an error so agy falls back to the numbered
-    // text question instead of waiting on an unanswered form.
-    const headless = headers.get("x-opencode-client") === null || this.config.formsAvailable === false
-
     const isCompaction = requestKind === "compaction"
+
+    // Live Tier 1 config read once per turn; startStructuredTurn reads the same
+    // source so the synthesizer and the turn stay consistent.
+    const live = this.config.resolveTurnConfig?.() ?? {}
+    const toolDisplay = live.toolDisplay ?? "auto"
+    const toolNarration = live.toolNarration ?? this.config.toolNarration ?? "summary"
+    const displayMode = isCompaction
+      ? "narration"
+      : toolDisplay === "narration"
+        ? "narration"
+        : toolDisplay === "native"
+          ? "native"
+          : synthesizerDisplayMode(this.config.toolParts)
+    const synthesizerToolNarration = isCompaction ? "off" : toolNarration
+
     const toolParts = this.config.toolParts
     const editAttribution = this.config.editAttribution
     const subagentSessions = this.config.subagentSessions
@@ -496,8 +654,8 @@ export class AcpTransport {
     const synthesizer = new SseSynthesizer({
       modelId,
       promptEstimateTokens,
-      displayMode: isCompaction ? "narration" : synthesizerDisplayMode(toolParts),
-      toolNarration: isCompaction ? "off" : (this.config.toolNarration ?? "summary"),
+      displayMode,
+      toolNarration: synthesizerToolNarration,
       onCancel: () => {
         cancelTurn?.()
       },
@@ -508,7 +666,7 @@ export class AcpTransport {
       // alongside the reflection and never influences its narration result.
       // Compaction turns suppress tool observation so no tool cards, edit
       // attribution, or shadow subagents are recorded.
-      ...(!isCompaction && sessionID && (toolParts || editAttribution || subagentSessions)
+      ...(!isCompaction && sessionID && toolDisplay !== "narration" && (toolParts || editAttribution || subagentSessions)
         ? {
             onToolObservation: async (observation: AcpToolCallObservation) => {
               if (editAttribution) editAttribution.record(observation, { openCodeSessionID: sessionID })
@@ -531,61 +689,29 @@ export class AcpTransport {
     })
     synthesizer.start()
 
-    // Per-session agy workdir (Phase 2c, spec 8.2): resolve the session's
-    // project directory once per turn; a failed resolution is surfaced as a
-    // diagnostic and falls back to the runtime cwd inside the runtime.
-    let sessionCwd: string | undefined
-    if (sessionID !== undefined && this.config.cwdForSession !== undefined) {
-      sessionCwd = await this.config.cwdForSession(sessionID).catch((error: unknown) => {
-        this.config.onDiagnostic?.("warn", "ACP: cwdForSession failed; using the runtime cwd", {
-          sessionID,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        return undefined
-      })
-    }
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-    const handle = await this.runtime.startTurn(
+    const session = await this.startStructuredTurn(
       {
-        key,
-        modelId: turnModelId,
+        modelId,
         contents,
         systemPrompt,
-        headless,
-        thoughtLevel,
-        mode,
-        profile: this.profile,
-        cwd: sessionCwd,
-        ...(compactionEpoch !== undefined ? { compactionEpoch } : {}),
+        headers,
+        body,
         ...(signal ? { signal } : {}),
       },
       { onUpdate: (update) => synthesizer.onUpdate(update) },
     )
-    cancelTurn = handle.cancel
+    cancelTurn = session.handle.cancel
     // The prompt frame was written to agy when startTurn resolved: attribute
     // usage_update observations to this turn only from here on (spec 7.1.1).
     synthesizer.markPromptWritten()
-    const isPrimaryTurn = requestKind === "primary" && !isCompaction
-    let parentTurnEnded = false
-    const notifyParentTurnEnd = (outcome: "completed" | "cancelled" | "failed"): void => {
-      if (!isPrimaryTurn || !sessionID || parentTurnEnded) return
-      parentTurnEnded = true
-      try {
-        subagentSessions?.onParentTurnEnd?.({ openCodeSessionID: sessionID, outcome })
-      } catch (error) {
-        this.config.onDiagnostic?.("debug", "ACP: shadow subagent onParentTurnEnd failed", {
-          openCodeSessionID: sessionID,
-          outcome,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
-    }
-    handle.done.then((outcome) => {
+
+    session.handle.done.then((outcome) => {
       synthesizer.onTurnDone(outcome.result ?? { stopReason: "end_turn" })
-      notifyParentTurnEnd(turnEndOutcome(outcome.result?.stopReason))
+      session.notifyParentTurnEnd(turnEndOutcome(outcome.result?.stopReason))
     }).catch((error) => {
       synthesizer.fail(error)
-      notifyParentTurnEnd(isAbortOrCancelError(error) ? "cancelled" : "failed")
+      session.notifyParentTurnEnd(isAbortOrCancelError(error) ? "cancelled" : "failed")
     })
 
     if (stream) {
@@ -593,9 +719,9 @@ export class AcpTransport {
         headers: { "content-type": "text/event-stream" },
       })
     }
-    const outcome = await handle.done
+    const outcome = await session.handle.done
     synthesizer.onTurnDone(outcome.result ?? { stopReason: "end_turn" })
-    notifyParentTurnEnd(turnEndOutcome(outcome.result?.stopReason))
+    session.notifyParentTurnEnd(turnEndOutcome(outcome.result?.stopReason))
     await synthesizer.flush()
     const chunks = synthesizer.chunks()
     let text = ""
