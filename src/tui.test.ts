@@ -2879,4 +2879,152 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
     expect(snapshotCalls).toEqual(["ses_live", "ses_live"])
     expect(reg.sessionCacheState!("ses_live")).toEqual({ state: "cold", reason: "restart" })
   })
+
+  it("keeps per-session footer email and quota intact across tab switches with slow non-default status responses", async () => {
+    let resolveNonDefault!: (value: unknown) => void
+    const statusMock = vi.fn().mockImplementation((input?: { sessionID?: string }) => {
+      if (input?.sessionID === "ses_non_default") {
+        return new Promise((resolve) => {
+          resolveNonDefault = resolve
+        })
+      }
+      return Promise.resolve({
+        accountCount: 2,
+        defaultAccount: { ...account("default-acc"), accountEmail: "default@example.com" },
+        login: { signedIn: true, message: "ok", accountEmail: "default@example.com" },
+      })
+    })
+    const quotaMock = vi.fn().mockImplementation((input: { accountID: string }) =>
+      Promise.resolve({
+        ok: true,
+        accountID: input.accountID,
+        fetchedAt: Date.now(),
+        buckets: [
+          {
+            label: "5h",
+            group: "Gemini Models",
+            window: "5h",
+            remainingPercent: input.accountID === "non-default" ? 42 : 88,
+          },
+        ],
+      }),
+    )
+
+    const h = host({
+      route: { type: "session", sessionID: "ses_default" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-4-neon" },
+      rpc: {
+        status: statusMock,
+        quotaGet: quotaMock,
+      },
+    })
+    const promptClaim = h.ui.slot.mock.calls.find(
+      (call): call is [Extract<SlotClaim, { append: "prompt.footer.status" }>] =>
+        call[0].append === "prompt.footer.status",
+    )?.[0]
+
+    await createRoot(async (dispose) => {
+      const renderSlot = (sessionID: string) =>
+        renderedText(promptClaim!.render({ sessionID, mode: "normal", showDetails: false }))
+
+      await vi.waitFor(() => {
+        expect(renderSlot("ses_default")).toContain("default@example.com")
+      })
+
+      // Switch to non-default session tab while its rpc.status is slow.
+      h.ui.router.current.mockReturnValue({ type: "session", sessionID: "ses_non_default" })
+      expect(renderSlot("ses_non_default")).toBe("")
+      await vi.waitFor(() => {
+        expect(statusMock).toHaveBeenCalledWith({ sessionID: "ses_non_default" })
+      })
+
+      // Switch back to ses_default before ses_non_default resolves: cached email stays visible immediately.
+      h.ui.router.current.mockReturnValue({ type: "session", sessionID: "ses_default" })
+      expect(renderSlot("ses_default")).toContain("default@example.com")
+
+      // Slow ses_non_default response lands while user is viewing ses_default: must NOT clobber ses_default!
+      resolveNonDefault({
+        accountCount: 2,
+        activeAccount: { ...account("non-default"), currentDefault: false, accountEmail: "alt@example.com" },
+        defaultAccount: { ...account("default-acc"), accountEmail: "default@example.com" },
+        login: { signedIn: true, message: "ok", accountEmail: "alt@example.com" },
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(renderSlot("ses_default")).toContain("default@example.com")
+
+      // Switching back to ses_non_default immediately shows alt@example.com + 42% quota without blanking out.
+      h.ui.router.current.mockReturnValue({ type: "session", sessionID: "ses_non_default" })
+      await vi.waitFor(() => {
+        const text = renderSlot("ses_non_default")
+        expect(text).toContain("alt@example.com")
+        expect(text).toContain("42%")
+      })
+      dispose()
+    })
+  })
+
+  it("retries non-default account footer quota after a transient quotaGet failure", async () => {
+    vi.useFakeTimers()
+    try {
+      const quotaMock = vi.fn()
+        .mockResolvedValueOnce({ ok: false, message: "transient failure" })
+        .mockResolvedValueOnce({
+          ok: true,
+          accountID: "alt-acc",
+          fetchedAt: Date.now() + 20_000,
+          buckets: [
+            {
+              label: "5h",
+              group: "Gemini Models",
+              window: "5h",
+              remainingPercent: 73,
+            },
+          ],
+        })
+
+      const h = host({
+        route: { type: "session", sessionID: "ses_retry" },
+        model: { providerID: "antigravity-provider", modelID: "gemini-4-neon" },
+        rpc: {
+          status: vi.fn().mockResolvedValue({
+            accountCount: 2,
+            activeAccount: { ...account("alt-acc"), currentDefault: false, accountEmail: "alt@example.com" },
+            defaultAccount: { ...account("default-acc"), accountEmail: "default@example.com" },
+            login: { signedIn: true, message: "ok", accountEmail: "alt@example.com" },
+          }),
+          quotaGet: quotaMock,
+        },
+      })
+      const promptClaim = h.ui.slot.mock.calls.find(
+        (call): call is [Extract<SlotClaim, { append: "prompt.footer.status" }>] =>
+          call[0].append === "prompt.footer.status",
+      )?.[0]
+
+      await createRoot(async (dispose) => {
+        const renderSlot = () =>
+          renderedText(promptClaim!.render({ sessionID: "ses_retry", mode: "normal", showDetails: false }))
+
+        await vi.advanceTimersByTimeAsync(10)
+        expect(quotaMock).toHaveBeenCalledTimes(1)
+        expect(renderSlot()).toContain("alt@example.com")
+        expect(renderSlot()).not.toContain("73%")
+
+        // Before retry cooldown (15s), quotaGet is not spammed.
+        h.emit("session.usage.updated", { data: { sessionID: "ses_retry" } })
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(quotaMock).toHaveBeenCalledTimes(1)
+
+        // After cooldown expires, quotaGet retries and restores the quota display.
+        await vi.advanceTimersByTimeAsync(11_000)
+        h.emit("session.usage.updated", { data: { sessionID: "ses_retry" } })
+        await vi.advanceTimersByTimeAsync(10)
+        expect(quotaMock).toHaveBeenCalledTimes(2)
+        expect(renderSlot()).toContain("73%")
+        dispose()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

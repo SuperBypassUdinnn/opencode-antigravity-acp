@@ -514,7 +514,13 @@ export const AntigravityTuiPlugin = {
       })
     }
 
-    const [badge, setBadge] = createSignal<BadgeSnapshot | undefined>(undefined)
+    const FOOTER_QUOTA_RETRY_MS = 15_000
+    const MAX_CACHED_SESSION_BADGES = 128
+
+    const [badgeBySession, setBadgeBySession] = createSignal<
+      Readonly<Record<string, BadgeSnapshot>>
+    >({})
+    const [homeBadge, setHomeBadge] = createSignal<BadgeSnapshot | undefined>(undefined)
     const [footerPrefs, setFooterPrefs] = createSignal<FooterDisplayPrefs>(DEFAULT_FOOTER_DISPLAY_PREFS)
     const [quotaByAccount, setQuotaByAccount] = createSignal<
       Readonly<Record<string, FooterQuotaSnapshot>>
@@ -525,16 +531,45 @@ export const AntigravityTuiPlugin = {
     const modelFetchInFlight = new Set<string>()
     const modelFetchAttempted = new Set<string>()
     const quotaFetchInFlight = new Map<string, number>()
-    const quotaFetchAttempted = new Map<string, number>()
+    const quotaRetryAfter = new Map<string, number>()
     let quotaGeneration = 0
     let footerPrefsSeq = 0
-    let badgeForSessionID: string | undefined
-    let refreshSeq = 0
-    let inFlight = false
-    let scheduled = false
-    let scheduledAllowNonAcp = false
-    let lastRefreshKey: string | undefined
-    let inFlightRefreshKey: string | undefined
+    const refreshSeqByScope = new Map<string, number>()
+    const lastRefreshKeys = new Map<string, string>()
+    const inFlightRefreshKeys = new Map<string, string>()
+    const scheduledScopes = new Map<string, { sessionID?: string; allowNonAcp: boolean }>()
+
+    const scopeKeyFor = (sessionID: string | undefined): string => sessionID ?? "home"
+
+    const currentBadge = (sessionID: string | undefined = currentSessionID()): BadgeSnapshot | undefined =>
+      sessionID !== undefined ? badgeBySession()[sessionID] : homeBadge()
+
+    const setScopedBadge = (
+      sessionID: string | undefined,
+      snapshot: BadgeSnapshot | undefined,
+    ): void => {
+      if (sessionID === undefined) {
+        setHomeBadge(snapshot)
+        return
+      }
+      setBadgeBySession((prev) => {
+        if (snapshot === undefined) {
+          if (!(sessionID in prev)) return prev
+          const next = { ...prev }
+          delete next[sessionID]
+          return next
+        }
+        const next: Record<string, BadgeSnapshot> = { ...prev }
+        delete next[sessionID]
+        next[sessionID] = snapshot
+        const keys = Object.keys(next)
+        if (keys.length > MAX_CACHED_SESSION_BADGES) {
+          const oldest = keys[0]
+          if (oldest !== undefined) delete next[oldest]
+        }
+        return next
+      })
+    }
 
     const refreshFooterPrefs = async (): Promise<FooterDisplayPrefs> => {
       if (typeof rpc.settingsList !== "function") return footerPrefs()
@@ -555,6 +590,7 @@ export const AntigravityTuiPlugin = {
     }
 
     const applyQuotaSnapshot = (snapshot: FooterQuotaSnapshot): void => {
+      quotaRetryAfter.delete(snapshot.accountID)
       setQuotaByAccount((prev) => {
         const existing = prev[snapshot.accountID]
         if (existing !== undefined && existing.fetchedAt > snapshot.fetchedAt) return prev
@@ -565,24 +601,31 @@ export const AntigravityTuiPlugin = {
     const fetchFooterQuota = async (accountID: string): Promise<void> => {
       if (typeof rpc.quotaGet !== "function") return
       if (!footerPrefs().showQuota) return
+      const now = Date.now()
       const existing = quotaByAccount()[accountID]
       if (existing !== undefined) {
-        const ageMs = Date.now() - existing.fetchedAt
+        const ageMs = now - existing.fetchedAt
         if (ageMs >= 0 && ageMs < FOOTER_QUOTA_TTL_MS) return
       }
+      const retryUntil = quotaRetryAfter.get(accountID)
+      if (retryUntil !== undefined && now < retryUntil) return
       const force = existing !== undefined
       const generation = quotaGeneration
       if (quotaFetchInFlight.get(accountID) === generation) return
       quotaFetchInFlight.set(accountID, generation)
-      quotaFetchAttempted.set(accountID, generation)
       try {
         const res = await rpc.quotaGet({ accountID, force })
         if (generation !== quotaGeneration) return
         if (res?.ok && Array.isArray(res.buckets)) {
           applyQuotaSnapshot(toFooterQuotaSnapshot(accountID, res.buckets, res.fetchedAt))
+        } else {
+          quotaRetryAfter.set(accountID, Date.now() + FOOTER_QUOTA_RETRY_MS)
         }
       } catch (error) {
-        // Fail open silently: keep any previous valid snapshot or omit quota segment.
+        // Fail open silently: keep any previous valid snapshot and allow bounded retry.
+        if (generation === quotaGeneration) {
+          quotaRetryAfter.set(accountID, Date.now() + FOOTER_QUOTA_RETRY_MS)
+        }
         void error
       } finally {
         if (quotaFetchInFlight.get(accountID) === generation) {
@@ -619,15 +662,19 @@ export const AntigravityTuiPlugin = {
       }
     }
 
-    const refreshBadge = async (opts: { force?: boolean; allowNonAcp?: boolean } = {}): Promise<void> => {
+    const refreshBadge = async (
+      opts: { force?: boolean; allowNonAcp?: boolean; sessionID?: string } = {},
+    ): Promise<void> => {
       const { force = false, allowNonAcp = false } = opts
-      if (!allowNonAcp && activeProviderID() !== ACP_PROVIDER_ID) return
-      const seq = ++refreshSeq
-      inFlight = true
-      const sessionID = currentSessionID()
+      const hasExplicitSession = Object.prototype.hasOwnProperty.call(opts, "sessionID")
+      const sessionID = hasExplicitSession ? opts.sessionID : currentSessionID()
+      if (!allowNonAcp && activeProviderID() !== ACP_PROVIDER_ID && !hasExplicitSession) return
+      const scope = scopeKeyFor(sessionID)
+      const seq = (refreshSeqByScope.get(scope) ?? 0) + 1
+      refreshSeqByScope.set(scope, seq)
       const pendingID = sessionID === undefined ? pendingProfile.get() : undefined
-      const key = `${sessionID ?? "home"}:${pendingID ?? ""}:${ACP_PROVIDER_ID}`
-      inFlightRefreshKey = key
+      const key = `${scope}:${pendingID ?? ""}:${ACP_PROVIDER_ID}`
+      inFlightRefreshKeys.set(scope, key)
 
       try {
         if (pendingID !== undefined) {
@@ -637,12 +684,11 @@ export const AntigravityTuiPlugin = {
               ? rpc.accountLoginStatus({ accountID: pendingID, force: true })
               : rpc.accountLoginStatus({ accountID: pendingID }),
           ])
-          if (seq !== refreshSeq) return
+          if (refreshSeqByScope.get(scope) !== seq) return
           const entry = accountsRes.accounts.find((a) => a.id === pendingID)
           if (entry !== undefined) {
-            badgeForSessionID = undefined
-            lastRefreshKey = key
-            setBadge({
+            lastRefreshKeys.set(scope, key)
+            setScopedBadge(undefined, {
               accountCount: accountsRes.accounts.length,
               accountID: entry.id,
               ...(loginRes.accountEmail !== undefined
@@ -660,10 +706,9 @@ export const AntigravityTuiPlugin = {
           }
           pendingProfile.set(undefined)
           if (accountsRes.accounts.length === 0) {
-            badgeForSessionID = sessionID
-            lastRefreshKey = `${sessionID ?? "home"}::${ACP_PROVIDER_ID}`
+            lastRefreshKeys.set(scope, `${scope}::${ACP_PROVIDER_ID}`)
             setQuotaByAccount({})
-            setBadge({ accountCount: 0, pending: false, signedIn: false, benched: false })
+            setScopedBadge(sessionID, { accountCount: 0, pending: false, signedIn: false, benched: false })
             return
           }
         }
@@ -671,21 +716,19 @@ export const AntigravityTuiPlugin = {
         const status = force
           ? await rpc.status({ sessionID, force: true })
           : await rpc.status({ sessionID })
-        if (seq !== refreshSeq) return
+        if (refreshSeqByScope.get(scope) !== seq) return
         const resolvedKey =
-          pendingID !== undefined ? `${sessionID ?? "home"}::${ACP_PROVIDER_ID}` : key
+          pendingID !== undefined ? `${scope}::${ACP_PROVIDER_ID}` : key
         const account = status.activeAccount ?? status.defaultAccount
         if (status.accountCount === 0 || account === undefined) {
-          badgeForSessionID = sessionID
-          lastRefreshKey = resolvedKey
+          lastRefreshKeys.set(scope, resolvedKey)
           setQuotaByAccount({})
-          setBadge({ accountCount: 0, pending: false, signedIn: false, benched: false })
+          setScopedBadge(sessionID, { accountCount: 0, pending: false, signedIn: false, benched: false })
           return
         }
-        badgeForSessionID = sessionID
-        lastRefreshKey = resolvedKey
+        lastRefreshKeys.set(scope, resolvedKey)
         const email = status.login?.accountEmail ?? account.accountEmail
-        setBadge({
+        setScopedBadge(sessionID, {
           accountCount: status.accountCount,
           accountID: account.id,
           ...(email !== undefined ? { accountEmail: email } : {}),
@@ -696,28 +739,33 @@ export const AntigravityTuiPlugin = {
         void fetchAccountModels(account.id)
         void fetchFooterQuota(account.id)
       } catch (error) {
-        // Keep the previous snapshot on transient RPC failure; never log accountEmail.
-        // Leave lastRefreshKey uncommitted so the next render retries.
-        if (seq !== refreshSeq) return
-        if (lastRefreshKey === key) lastRefreshKey = undefined
+        // Keep the previous cached snapshot on transient RPC failure; never log accountEmail.
+        // Leave lastRefreshKeys uncommitted for this scope so the next render retries.
+        if (refreshSeqByScope.get(scope) !== seq) return
+        if (lastRefreshKeys.get(scope) === key) lastRefreshKeys.delete(scope)
         void error
       } finally {
-        if (seq === refreshSeq) {
-          inFlight = false
-          inFlightRefreshKey = undefined
+        if (refreshSeqByScope.get(scope) === seq) {
+          inFlightRefreshKeys.delete(scope)
         }
       }
     }
 
-    const scheduleRefresh = (opts: { allowNonAcp?: boolean } = {}) => {
-      if (opts.allowNonAcp === true) scheduledAllowNonAcp = true
-      if (scheduled) return
-      scheduled = true
+    const scheduleRefresh = (opts: { allowNonAcp?: boolean; sessionID?: string } = {}) => {
+      const hasExplicitSession = Object.prototype.hasOwnProperty.call(opts, "sessionID")
+      const sessionID = hasExplicitSession ? opts.sessionID : currentSessionID()
+      const scope = scopeKeyFor(sessionID)
+      const existing = scheduledScopes.get(scope)
+      if (existing !== undefined) {
+        if (opts.allowNonAcp === true) existing.allowNonAcp = true
+        return
+      }
+      scheduledScopes.set(scope, { sessionID, allowNonAcp: opts.allowNonAcp === true })
       queueMicrotask(() => {
-        const allowNonAcp = scheduledAllowNonAcp
-        scheduled = false
-        scheduledAllowNonAcp = false
-        void refreshBadge({ allowNonAcp })
+        const entry = scheduledScopes.get(scope)
+        if (entry === undefined) return
+        scheduledScopes.delete(scope)
+        void refreshBadge({ sessionID: entry.sessionID, allowNonAcp: entry.allowNonAcp })
       })
     }
 
@@ -738,24 +786,34 @@ export const AntigravityTuiPlugin = {
             void fetchAccountModels(id)
             void fetchFooterQuota(id)
           }
-          void refreshBadge({ allowNonAcp: true })
+          void refreshBadge({ sessionID: undefined, allowNonAcp: true })
         },
       },
       onStateChanged: (info) => {
         modelFetchAttempted.clear()
         quotaGeneration += 1
-        quotaFetchAttempted.clear()
+        quotaRetryAfter.clear()
+        lastRefreshKeys.clear()
         setQuotaByAccount({})
+        const activeSessionID = currentSessionID()
         if (info?.accountCount === 0) {
-          setBadge({ accountCount: 0, pending: false, signedIn: false, benched: false })
+          const empty: BadgeSnapshot = { accountCount: 0, pending: false, signedIn: false, benched: false }
+          setBadgeBySession(activeSessionID !== undefined ? { [activeSessionID]: empty } : {})
+          setHomeBadge(empty)
+        } else {
+          setBadgeBySession({})
+          setHomeBadge(undefined)
         }
         void refreshFooterPrefs().then((prefs) => {
-          const currentAccountID = badge()?.accountID
+          const currentAccountID = currentBadge(activeSessionID)?.accountID
           if (prefs.showQuota && currentAccountID !== undefined) {
             void fetchFooterQuota(currentAccountID)
           }
         })
-        void refreshBadge({ allowNonAcp: true })
+        void refreshBadge({ sessionID: activeSessionID, allowNonAcp: true })
+        if (activeSessionID !== undefined) {
+          void refreshBadge({ sessionID: undefined, allowNonAcp: true })
+        }
       },
       onQuotaUpdated: (snapshot) => {
         applyQuotaSnapshot(toFooterQuotaSnapshot(snapshot.accountID, snapshot.buckets, snapshot.fetchedAt))
@@ -767,25 +825,26 @@ export const AntigravityTuiPlugin = {
       const providerID = activeProviderID()
       if (!shouldRenderBadgeSlot(expectedRoute, route.type, providerID)) return undefined
       const sessionID = route.type === "session" ? route.sessionID : undefined
+      const scope = scopeKeyFor(sessionID)
       const pendingID = sessionID === undefined ? pendingProfile.get() : undefined
-      const key = `${sessionID ?? "home"}:${pendingID ?? ""}:${providerID}`
-      if (key !== lastRefreshKey && key !== inFlightRefreshKey) {
-        scheduleRefresh()
+      const key = `${scope}:${pendingID ?? ""}:${providerID}`
+      if (key !== lastRefreshKeys.get(scope) && key !== inFlightRefreshKeys.get(scope)) {
+        scheduleRefresh({ sessionID })
       }
-      if (sessionID !== undefined && badgeForSessionID !== sessionID) return undefined
-      const snapshot = badge()
+      const snapshot = currentBadge(sessionID)
       if (snapshot === undefined) return undefined
       const prefs = footerPrefs()
       const width = terminalWidth()
       const formatted = formatProfileBadge(snapshot, width, prefs)
       const accountID = snapshot.accountCount > 0 ? snapshot.accountID : undefined
       const quotaSnapshot = accountID !== undefined ? quotaByAccount()[accountID] : undefined
+      const retryUntil = accountID !== undefined ? quotaRetryAfter.get(accountID) : undefined
       if (
         prefs.showQuota &&
         accountID !== undefined &&
         quotaSnapshot === undefined &&
         quotaFetchInFlight.get(accountID) !== quotaGeneration &&
-        quotaFetchAttempted.get(accountID) !== quotaGeneration
+        (retryUntil === undefined || Date.now() >= retryUntil)
       ) {
         queueMicrotask(() => {
           void fetchFooterQuota(accountID)
@@ -859,7 +918,7 @@ export const AntigravityTuiPlugin = {
             quotaColor: item.quotaColor,
             separatorColor: item.separatorColor,
             onClick: () => {
-              if ((badge()?.accountCount ?? 0) === 0) {
+              if ((currentBadge()?.accountCount ?? 0) === 0) {
                 void showAccounts(makeDashboardContext())
                 return
               }
@@ -942,14 +1001,14 @@ export const AntigravityTuiPlugin = {
       }
       const refreshFooterQuotaOnly = (sessionID: string) => {
         if (sessionID !== currentSessionID() && !isDescendantOfCurrentSession(sessionID)) return
-        const currentAccountID = badge()?.accountID
+        const currentAccountID = currentBadge()?.accountID
         if (currentAccountID !== undefined && footerPrefs().showQuota) {
           void fetchFooterQuota(currentAccountID)
         }
       }
       const refreshBadgeAndFooterQuota = (sessionID: string) => {
         if (sessionID === currentSessionID()) {
-          scheduleRefresh()
+          scheduleRefresh({ sessionID })
         }
         refreshFooterQuotaOnly(sessionID)
       }
@@ -999,6 +1058,9 @@ export const AntigravityTuiPlugin = {
         for (const id of known) {
           fetchSessionCacheState(id)
         }
+        quotaRetryAfter.clear()
+        lastRefreshKeys.delete(scopeKeyFor(active))
+        scheduleRefresh({ sessionID: active })
       })
     }
 
@@ -1011,9 +1073,11 @@ export const AntigravityTuiPlugin = {
           category: "Popular",
           searchText: "antigravity agy gemini google acp account",
           status: () => {
-            const snapshot = badge()
-            if (snapshot === undefined && !inFlight) {
-              scheduleRefresh({ allowNonAcp: true })
+            const activeSessionID = currentSessionID()
+            const scope = scopeKeyFor(activeSessionID)
+            const snapshot = currentBadge(activeSessionID) ?? homeBadge()
+            if (snapshot === undefined && !inFlightRefreshKeys.has(scope)) {
+              scheduleRefresh({ sessionID: activeSessionID, allowNonAcp: true })
             }
             return formatAuthEntryStatus(snapshot)
           },
@@ -1023,20 +1087,24 @@ export const AntigravityTuiPlugin = {
         },
         filterModel: ({ providerID, modelID, sessionID }) => {
           if (providerID !== ACP_PROVIDER_ID) return true
-          const snapshot = badge()
-          if (snapshot?.accountCount === 0) return false
           let targetAccountID: string | undefined
           if (sessionID !== undefined) {
-            if (badgeForSessionID !== sessionID) return true
+            const snapshot = badgeBySession()[sessionID]
+            if (snapshot?.accountCount === 0) return false
             targetAccountID = snapshot?.accountID
           } else {
             const route = ctx.ui.router.current()
             if (route.type === "home") {
+              const snapshot = homeBadge()
+              if (snapshot?.accountCount === 0) return false
               targetAccountID = pendingProfile.get() ?? snapshot?.accountID
             } else if (route.type === "session") {
-              if (badgeForSessionID !== route.sessionID) return true
+              const snapshot = badgeBySession()[route.sessionID]
+              if (snapshot?.accountCount === 0) return false
               targetAccountID = snapshot?.accountID
             } else {
+              const snapshot = currentBadge() ?? homeBadge()
+              if (snapshot?.accountCount === 0) return false
               targetAccountID = snapshot?.accountID
             }
           }
@@ -1057,7 +1125,7 @@ export const AntigravityTuiPlugin = {
           const res = await rpc.accountSelect({ sessionID: input.sessionID, accountID: pending })
           if (res.ok) {
             pendingProfile.set(undefined)
-            void refreshBadge({ allowNonAcp: true })
+            void refreshBadge({ sessionID: input.sessionID, allowNonAcp: true })
             return
           }
           if (res.code === "profile-not-found") {

@@ -27,7 +27,13 @@ import { contentFingerprint, legacyContentFingerprint, TOOL_CALL_TAG, TOOL_RESUL
 import type { AcpNotice } from "./dialect"
 import { AcpConnection, type SpawnAcpProcess } from "./connection"
 import { createFakeAgy, type FakeAgy } from "./testing/fake-agy"
-import { AcpRuntime, IN_PLACE_NO_TOOLS_NOTE } from "./runtime"
+import {
+  AcpRuntime,
+  DEFAULT_CLAUDE_CACHE_TTL_MS,
+  DEFAULT_GEMINI_CACHE_TTL_MS,
+  IN_PLACE_NO_TOOLS_NOTE,
+  resolveCacheTtlMs,
+} from "./runtime"
 import type { AcpTransportConfig } from "./transport"
 import { mcpSignature } from "./mcp-mirror"
 import { createAuxiliaryToolGuard, AUX_PERMISSIONS_DENY } from "./aux-guard"
@@ -6576,6 +6582,7 @@ describe("AcpRuntime onAvailableModels (Batch B Task 2)", () => {
     const promptSpy = vi.spyOn(AcpConnection.prototype, "prompt").mockResolvedValue({ stopReason: "end_turn" })
     const runtime = buildRuntime(createFakeAgy("pong"), {
       spawnProcess: () => createFakeAgy("pong"),
+      config: { mcpScope: "isolated" },
       cacheTtlMs: 40,
       onSessionCacheStateChange: (updates) => {
         events.push(updates.map(({ sessionID, state, reason }) => ({ sessionID, state, reason })))
@@ -6638,6 +6645,57 @@ describe("AcpRuntime onAvailableModels (Batch B Task 2)", () => {
       newSpy.mockRestore()
       setModelSpy.mockRestore()
       promptSpy.mockRestore()
+    }
+  })
+
+  it("uses model-aware cache TTL (60m Gemini, 5m Claude) and preserves warm state on persistent-root idle recycle", async () => {
+    expect(resolveCacheTtlMs("gemini-4-neon")).toBe(DEFAULT_GEMINI_CACHE_TTL_MS)
+    expect(resolveCacheTtlMs("gemini-helium-high")).toBe(DEFAULT_GEMINI_CACHE_TTL_MS)
+    expect(resolveCacheTtlMs(undefined)).toBe(DEFAULT_GEMINI_CACHE_TTL_MS)
+    expect(resolveCacheTtlMs("claude-sonnet-5-5")).toBe(DEFAULT_CLAUDE_CACHE_TTL_MS)
+    expect(resolveCacheTtlMs("claude-opus-4-6-thinking")).toBe(DEFAULT_CLAUDE_CACHE_TTL_MS)
+    expect(resolveCacheTtlMs("gemini-4-neon", 40)).toBe(40)
+    expect(resolveCacheTtlMs("claude-sonnet-5-5", 0)).toBe(0)
+
+    const persistentRoot = mkdtempSync(join(tmpdir(), "agy-cache-persistent-"))
+    const events: Array<Array<{ sessionID: string; state: string; reason?: string }>> = []
+    const newSpy = vi
+      .spyOn(AcpConnection.prototype, "newSession")
+      .mockReset()
+      .mockResolvedValue({
+        sessionId: "00000000-0000-0000-0000-000000000303",
+        models: { currentModelId: modelId, availableModels: [] },
+      })
+    const setModelSpy = vi.spyOn(AcpConnection.prototype, "setModel").mockResolvedValue()
+    const promptSpy = vi.spyOn(AcpConnection.prototype, "prompt").mockResolvedValue({ stopReason: "end_turn" })
+    const runtime = buildRuntime(createFakeAgy("pong"), {
+      spawnProcess: () => createFakeAgy("pong"),
+      config: { mcpScope: "custom", geminiDir: persistentRoot },
+      onSessionCacheStateChange: (updates) => {
+        events.push(updates.map(({ sessionID, state, reason }) => ({ sessionID, state, reason })))
+      },
+    })
+    const sink = { onUpdate: (_update: AcpUpdate): void => {} }
+    try {
+      await (await runtime.startTurn({ key: { kind: "primary", openCodeSessionID: "ses_p1" }, modelId, contents }, sink)).done
+      expect(runtime.getSessionCacheState("ses_p1")?.state).toBe("warm")
+
+      // Idle child recycle on a persistent root keeps server-side cache warm
+      // (session/load resumes cleanly without marking cold/idle or cold/closed).
+      await runtime.close("idle")
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(runtime.getSessionCacheState("ses_p1")?.state).toBe("warm")
+      expect(events).toEqual([[{ sessionID: "ses_p1", state: "warm", reason: undefined }]])
+
+      // Explicit dispose still marks cold/closed.
+      await runtime.dispose()
+      expect(runtime.getSessionCacheState("ses_p1")).toMatchObject({ state: "cold", reason: "closed" })
+    } finally {
+      newSpy.mockRestore()
+      setModelSpy.mockRestore()
+      promptSpy.mockRestore()
+      rmSync(persistentRoot, { recursive: true, force: true })
     }
   })
 })
