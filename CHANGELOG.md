@@ -5,6 +5,11 @@ All notable changes to `opencode-antigravity-provider` are documented in this fi
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2027-01-02
+
+### Changed
+- **Release workflow:** replaced deprecated `actions/create-release@v1` with `gh release create --verify-tag` to eliminate Node 20 and `set-output` deprecation warnings, and switched npm publishing to OIDC Trusted Publishing (Node.js 22, no `NPM_TOKEN` secret).
+
 ## [0.1.0] - 2027-01-02
 
 Initial standalone public release of `opencode-antigravity-provider` (plugin ID

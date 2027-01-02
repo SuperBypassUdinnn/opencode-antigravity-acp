@@ -13,7 +13,7 @@ Add the ACP-only plugin to `~/.config/opencode/opencode.json`:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-antigravity-provider@0.1.0"]
+  "plugins": ["opencode-antigravity-provider@0.1.1"]
 }
 ```
 
@@ -33,7 +33,7 @@ Remove the old package before installing the new one:
 
 ```sh
 npm uninstall -g opencode-antigravity-auth
-npm install -g opencode-antigravity-provider@0.1.0
+npm install -g opencode-antigravity-provider@0.1.1
 ```
 
 OpenCode config references the plugin by id, so updating the `plugins` array in

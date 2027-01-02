@@ -66,7 +66,7 @@ Add `opencode-antigravity-provider` to your OpenCode user config (`$XDG_CONFIG_H
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-antigravity-provider@0.1.0"]
+  "plugins": ["opencode-antigravity-provider@0.1.1"]
 }
 ```
 
