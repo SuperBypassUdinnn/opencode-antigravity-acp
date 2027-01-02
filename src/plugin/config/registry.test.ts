@@ -36,6 +36,7 @@ const REGISTRY_KEYS = [
   "acp_max_concurrent_children",
   "acp_thought_level",
   "acp_tool_narration",
+  "acp_tool_display",
   "acp_deid_integration",
   "acp_deid_mode",
   "acp_deid_strict_media_extensions",
@@ -112,9 +113,9 @@ const schemaPath = new URL("../../../assets/antigravity.schema.json", import.met
 const docsPath = new URL("../../../docs/SETTINGS.md", import.meta.url);
 
 describe("setting registry key count and coverage", () => {
-  it("has exactly 37 verified v3 keys with unique names", () => {
-    expect(SETTINGS).toHaveLength(37);
-    expect(new Set(SETTINGS.map((def) => def.key)).size).toBe(37);
+  it("has exactly 38 verified v3 keys with unique names", () => {
+    expect(SETTINGS).toHaveLength(38);
+    expect(new Set(SETTINGS.map((def) => def.key)).size).toBe(38);
     for (const def of SETTINGS) {
       expect(def.status).toBe("verified");
     }
@@ -159,6 +160,7 @@ describe("setting defaults", () => {
     expect(DEFAULT_CONFIG.acp_mcp_exclude).toEqual([]);
     expect(DEFAULT_CONFIG.acp_max_concurrent_children).toBe(4);
     expect(DEFAULT_CONFIG.acp_tool_narration).toBe("summary");
+    expect(DEFAULT_CONFIG.acp_tool_display).toBe("auto");
     expect(DEFAULT_CONFIG.acp_deid_integration).toBe(true);
     expect(DEFAULT_CONFIG.acp_deid_mode).toBe("partial");
     expect(DEFAULT_CONFIG.acp_deid_strict_media_extensions).toEqual(
@@ -280,6 +282,31 @@ describe("acp_compaction_strategy", () => {
     expect(() =>
       AntigravityConfigSchema.parse({ acp_compaction_strategy: 1 as unknown as string }),
     ).toThrow();
+  });
+});
+
+describe("acp_tool_display", () => {
+  it("defaults to auto", () => {
+    expect(AntigravityConfigSchema.parse({}).acp_tool_display).toBe("auto");
+    expect(DEFAULT_CONFIG.acp_tool_display).toBe("auto");
+  });
+  it.each(["auto", "native", "narration"])("accepts %s", (value) => {
+    expect(AntigravityConfigSchema.parse({ acp_tool_display: value }).acp_tool_display).toBe(value);
+  });
+  it("rejects values outside auto|native|narration", () => {
+    expect(() => AntigravityConfigSchema.parse({ acp_tool_display: "off" as unknown as string })).toThrow();
+    expect(() => AntigravityConfigSchema.parse({ acp_tool_display: 1 as unknown as string })).toThrow();
+  });
+  it("exposes turn-scoped acp-config metadata for both scopes", () => {
+    expect(settingDefinition("acp_tool_display")).toMatchObject({
+      key: "acp_tool_display",
+      defaultValue: "auto",
+      channel: "acp-config",
+      applies: "turn",
+      status: "verified",
+      since: "1.6.7",
+      scope: "both",
+    });
   });
 });
 

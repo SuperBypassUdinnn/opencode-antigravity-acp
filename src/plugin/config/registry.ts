@@ -78,6 +78,7 @@ const acpMcpExcludeSchema = z.array(z.string()).default([]);
 const acpMaxConcurrentChildrenSchema = z.number().int().min(1).default(4);
 const acpThoughtLevelSchema = z.enum(["low", "medium", "high", "xhigh"]).optional();
 const acpToolNarrationSchema = z.enum(["summary", "full", "off"]).default("summary");
+const acpToolDisplaySchema = z.enum(["auto", "native", "narration"]).default("auto");
 const acpDeidIntegrationSchema = z.boolean().default(true);
 const acpSubagentShadowSessionsSchema = z.boolean().default(true);
 const acpRevertCheckpointsSchema = z.number().int().min(0).max(20).default(5);
@@ -121,6 +122,7 @@ export const AntigravityConfigSchema = z.object({
   acp_max_concurrent_children: acpMaxConcurrentChildrenSchema,
   acp_thought_level: acpThoughtLevelSchema,
   acp_tool_narration: acpToolNarrationSchema,
+  acp_tool_display: acpToolDisplaySchema,
   acp_deid_integration: acpDeidIntegrationSchema,
   acp_deid_mode: acpDeidModeSchema,
   acp_deid_strict_media_extensions: acpDeidStrictMediaExtensionsSchema,
@@ -386,6 +388,17 @@ export const SETTINGS: readonly SettingDefinition[] = [
     since: "1.6.0",
     scope: "both",
     description: "How agy tool calls are narrated into the transcript: summary (one line per call), full (per status change), or off. Fallback while native tool parts are unavailable.",
+  },
+  {
+    key: "acp_tool_display",
+    schema: acpToolDisplaySchema,
+    defaultValue: "auto",
+    channel: "acp-config",
+    applies: "turn",
+    status: "verified",
+    since: "1.6.7",
+    scope: "both",
+    description: "Controls how agy tool calls are presented to the user: \"auto\" uses native tool parts (ctx.session.toolPart on OpenCode fork hosts, LanguageModelV3 on stock upstream OpenCode 2.7.0+), \"native\" explicitly requests native tool parts with narration as the only fallback, and \"narration\" forces text narration via acp_tool_narration, bypassing native tool parts entirely on stock upstream OpenCode when the round-trip bridge is inactive. Applies on the next turn with zero restart and zero agy respawn.",
   },
   {
     key: "acp_deid_integration",
