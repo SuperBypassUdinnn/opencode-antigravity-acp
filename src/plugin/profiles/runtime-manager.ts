@@ -28,7 +28,16 @@ import { childRegistry } from "../acp/child-registry"
 import { createOpencodeSessionIdentity } from "../acp/host/opencode-session-identity"
 import { createSharedAwareSessionStore, type OpencodeStorage } from "../acp/host/opencode-session-store"
 import { createVerifiedWindowStore } from "../acp/verified-window"
-import type { AcpRequestKind, FormGateway, McpCatalog, PermissionGateway, SessionIdentity, SessionStore } from "../acp/ports"
+import type {
+  AcpRequestKind,
+  FormGateway,
+  McpCatalog,
+  PermissionGateway,
+  SessionCacheReason,
+  SessionCacheStateUpdate,
+  SessionIdentity,
+  SessionStore,
+} from "../acp/ports"
 import { sessionKeyId } from "../acp/ports"
 import { createAuxiliaryToolGuard } from "../acp/aux-guard"
 import { createDeidActivation } from "../deid/activation"
@@ -89,6 +98,8 @@ export interface ProfileRuntimeManagerOptions {
   // Invoked whenever a profile stack receives non-empty availableModels from
   // session/new, session/load, or session/fork.
   onAvailableModels?: (profileID: string, models: readonly AcpModelInfo[]) => void
+  // Invoked with batched session cache-state transitions from any profile stack.
+  onSessionCacheStateChange?: (updates: SessionCacheStateUpdate[]) => void
   // Persistent health store used to bench a profile when its runtime surfaces
   // a TOS, verification, or license notice.
   healthStore?: ProfileHealthStore
@@ -151,6 +162,7 @@ export class ProfileRuntimeManager {
   }) => void) | undefined
   private readonly onSessionCleared: ((sessionID: string, scope: "all" | AcpRequestKind) => void) | undefined
   private readonly onAvailableModels: ((profileID: string, models: readonly AcpModelInfo[]) => void) | undefined
+  private readonly onSessionCacheStateChange: ((updates: SessionCacheStateUpdate[]) => void) | undefined
   private readonly buildProfileRuntimeEnvironment: typeof buildProfileRuntimeEnvironment
   private readonly baseEnv: NodeJS.ProcessEnv
   private readonly blockedVariables: readonly string[]
@@ -162,6 +174,9 @@ export class ProfileRuntimeManager {
   private readonly provisionPolicyEnforcerHook: boolean
   // Per-profile gemini roots backing the subagent-reporter bundle (option 3b).
   private readonly subagentRoots = new Map<string, string>()
+  // Last emitted cache state per OpenCode session id, so snapshot queries
+  // right after an account switch return cold/account before Turn 1 on the new stack.
+  private readonly lastSessionCacheStates = new Map<string, SessionCacheStateUpdate>()
   private disposed = false
   constructor(opts: ProfileRuntimeManagerOptions) {
     this.sessionBindings = opts.sessionBindings
@@ -178,6 +193,7 @@ export class ProfileRuntimeManager {
     this.onMcpMirrorEvent = opts.onMcpMirrorEvent
     this.onSessionCleared = opts.onSessionCleared
     this.onAvailableModels = opts.onAvailableModels
+    this.onSessionCacheStateChange = opts.onSessionCacheStateChange
     this.buildProfileRuntimeEnvironment = opts.buildProfileRuntimeEnvironment
     this.baseEnv = opts.baseEnv ?? process.env
     this.blockedVariables = opts.blockedVariables ?? []
@@ -425,6 +441,46 @@ export class ProfileRuntimeManager {
       clearedKeysCount += await this.clearSessionRecords(previousProfileID, sessionID, kind)
     }
     return { clearedKeysCount, preservedPrimary: true }
+  }
+
+  getSessionCacheState(profileID: string, sessionID: string): SessionCacheStateUpdate | undefined {
+    const stack = this.stacks.get(profileID)
+    const state = stack?.runtime.getSessionCacheState(sessionID)
+    if (state === undefined) return undefined
+    return {
+      sessionID,
+      state: state.state,
+      ...(state.state === "cold" && state.reason !== undefined ? { reason: state.reason } : {}),
+      ...(state.state !== "unknown" && state.updatedAt !== undefined ? { updatedAt: state.updatedAt } : {}),
+    }
+  }
+
+  getLastSessionCacheState(sessionID: string): SessionCacheStateUpdate | undefined {
+    return this.lastSessionCacheStates.get(sessionID)
+  }
+
+  markSessionCold(profileID: string, sessionID: string, reason: SessionCacheReason): void {
+    const stack = this.stacks.get(profileID)
+    if (stack !== undefined) {
+      stack.runtime.markSessionCold(sessionID, reason)
+      return
+    }
+    this.emitSessionCacheStateChange([{ sessionID, state: "cold", reason, updatedAt: Date.now() }])
+  }
+
+  emitSessionCacheStateChange(updates: SessionCacheStateUpdate[]): void {
+    if (updates.length === 0) return
+    for (const update of updates) {
+      this.lastSessionCacheStates.set(update.sessionID, update)
+    }
+    if (this.onSessionCacheStateChange === undefined) return
+    try {
+      this.onSessionCacheStateChange(updates)
+    } catch (error) {
+      this.onDiagnostic("debug", "ACP: onSessionCacheStateChange callback failed", {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
   }
 
   async clearSessionRecords(
@@ -730,6 +786,13 @@ export class ProfileRuntimeManager {
       deidMaskText: activation?.maskText,
       inboundTransform: activation?.transformInbound,
       postTurn: activation?.postTurn,
+      ...(this.onSessionCacheStateChange !== undefined
+        ? {
+            onSessionCacheStateChange: (updates: SessionCacheStateUpdate[]) => {
+              this.emitSessionCacheStateChange(updates)
+            },
+          }
+        : {}),
       ...(this.policyController !== undefined
         ? {
             onConversationMapped: (conversationId: string, openCodeSessionID: string) => {

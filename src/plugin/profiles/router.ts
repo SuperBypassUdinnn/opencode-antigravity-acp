@@ -13,6 +13,7 @@
  * requests fail immediately with `NO_ACCOUNT_ERROR_MESSAGE`.
  */
 
+import type { SessionCacheStateUpdate } from "../acp/ports"
 import type { ProfileInfo } from "./service"
 import { NO_ACCOUNT_ERROR_MESSAGE, ProfileService } from "./service"
 import { ProfileRuntimeManager } from "./runtime-manager"
@@ -143,6 +144,7 @@ export class ProfileRequestRouter {
     if (hasStored && sharedContinuity && previous !== undefined) {
       const { clearedKeysCount } = await this.manager.prepareProfileSwitch(previous, profileID, sessionID)
       await this.profileService.bindSession(sessionID, profileID)
+      this.manager.markSessionCold(previous, sessionID, "account")
       this.onDiagnostic("debug", "ACP: session profile switched", {
         openCodeSessionID: sessionID,
         previousProfileID: previous,
@@ -174,6 +176,9 @@ export class ProfileRequestRouter {
       previous !== undefined ? await this.manager.clearSessionRecords(previous, sessionID) : 0
 
     await this.profileService.bindSession(sessionID, profileID)
+    if (previous !== undefined && previous !== profileID) {
+      this.manager.markSessionCold(previous, sessionID, "account")
+    }
     this.onDiagnostic(
       hasStored ? "warn" : "debug",
       "ACP: session profile switched",
@@ -192,6 +197,25 @@ export class ProfileRequestRouter {
       hadStoredSession: hasStored,
       ...(hasStored ? { continuedConversation: false } : {}),
     }
+  }
+
+  async getSessionCacheState(sessionID: string): Promise<SessionCacheStateUpdate> {
+    const profileID = await this.sessionBindings.get(sessionID)
+    if (profileID === undefined) {
+      return { sessionID, state: "unknown" }
+    }
+    const live = this.manager.getSessionCacheState(profileID, sessionID)
+    if (live !== undefined) {
+      return live
+    }
+    const last = this.manager.getLastSessionCacheState(sessionID)
+    if (last !== undefined && last.state === "cold" && last.reason === "account") {
+      return last
+    }
+    const hasStored = await this.manager.hasStoredSession(profileID, sessionID)
+    return hasStored
+      ? { sessionID, state: "cold", reason: "restart" }
+      : { sessionID, state: "unknown" }
   }
 
   async dispose(): Promise<void> {

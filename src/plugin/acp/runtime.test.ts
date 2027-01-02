@@ -177,6 +177,8 @@ function buildRuntime(
     forms: FormGateway
     onNotice?: (notice: AcpNotice) => void
     onAvailableModels?: (models: readonly AcpModelInfo[]) => void
+    cacheTtlMs?: number
+    onSessionCacheStateChange?: (updates: Array<{ sessionID: string; state: "warm" | "cold" | "unknown"; reason?: string; updatedAt?: number }>) => void
     verifiedWindowStore: { read(modelId: string): Promise<{ used: number; size: number } | undefined>; write(modelId: string, window: { used: number; size: number }): Promise<void> }
     auxiliaryTools?: { prepare(input: { conn: unknown; sessionId: string; profile: unknown }): Promise<void> } | undefined
     auxGeminiDir?: string
@@ -217,6 +219,8 @@ function buildRuntime(
     onDiagnostic: overrides.onDiagnostic,
     onNotice: overrides.onNotice,
     onAvailableModels: overrides.onAvailableModels,
+    cacheTtlMs: overrides.cacheTtlMs,
+    onSessionCacheStateChange: overrides.onSessionCacheStateChange,
     verifiedWindowStore: overrides.verifiedWindowStore,
     auxiliaryTools: overrides.auxiliaryTools,
     auxGeminiDir: overrides.auxGeminiDir,
@@ -6553,6 +6557,84 @@ describe("AcpRuntime onAvailableModels (Batch B Task 2)", () => {
       expect(onAvailableModels).toHaveBeenCalledTimes(1)
     } finally {
       await runtime.dispose()
+      newSpy.mockRestore()
+      setModelSpy.mockRestore()
+      promptSpy.mockRestore()
+    }
+  })
+
+  it("tracks session cache state through warm, ttl expiry, close, reset, account, and dispose", async () => {
+    const events: Array<Array<{ sessionID: string; state: string; reason?: string }>> = []
+    const newSpy = vi
+      .spyOn(AcpConnection.prototype, "newSession")
+      .mockReset()
+      .mockResolvedValue({
+        sessionId: "00000000-0000-0000-0000-000000000301",
+        models: { currentModelId: modelId, availableModels: [] },
+      })
+    const setModelSpy = vi.spyOn(AcpConnection.prototype, "setModel").mockResolvedValue()
+    const promptSpy = vi.spyOn(AcpConnection.prototype, "prompt").mockResolvedValue({ stopReason: "end_turn" })
+    const runtime = buildRuntime(createFakeAgy("pong"), {
+      spawnProcess: () => createFakeAgy("pong"),
+      cacheTtlMs: 40,
+      onSessionCacheStateChange: (updates) => {
+        events.push(updates.map(({ sessionID, state, reason }) => ({ sessionID, state, reason })))
+      },
+    })
+    const sink = { onUpdate: (_update: AcpUpdate): void => {} }
+    try {
+      await (await runtime.startTurn({ key: { kind: "primary", openCodeSessionID: "ses_c1" }, modelId, contents }, sink)).done
+      expect(runtime.getSessionCacheState("ses_c1")?.state).toBe("warm")
+      expect(events.at(-1)).toEqual([{ sessionID: "ses_c1", state: "warm", reason: undefined }])
+
+      // Wait for local 5-minute TTL (shortened to 40ms in test) to mark cold/ttl.
+      await new Promise((resolve) => setTimeout(resolve, 75))
+      expect(runtime.getSessionCacheState("ses_c1")).toMatchObject({ state: "cold", reason: "ttl" })
+
+      // Next turn re-warms; close("idle") marks cold/idle in a single batch.
+      await (await runtime.startTurn({ key: { kind: "primary", openCodeSessionID: "ses_c1" }, modelId, contents }, sink)).done
+      expect(runtime.getSessionCacheState("ses_c1")?.state).toBe("warm")
+      await runtime.close("idle")
+      expect(runtime.getSessionCacheState("ses_c1")).toMatchObject({ state: "cold", reason: "idle" })
+
+      // Account switch marks cold/account and forgetSession marks cold/reset.
+      await (await runtime.startTurn({ key: { kind: "primary", openCodeSessionID: "ses_c1" }, modelId, contents }, sink)).done
+      runtime.markSessionCold("ses_c1", "account")
+      expect(runtime.getSessionCacheState("ses_c1")).toMatchObject({ state: "cold", reason: "account" })
+      runtime.forgetSession("ses_c1", "primary")
+      expect(runtime.getSessionCacheState("ses_c1")).toMatchObject({ state: "cold", reason: "reset" })
+    } finally {
+      await runtime.dispose()
+      newSpy.mockRestore()
+      setModelSpy.mockRestore()
+      promptSpy.mockRestore()
+    }
+  })
+
+  it("emits cold/closed for warm sessions on dispose", async () => {
+    const events: Array<Array<{ sessionID: string; state: string; reason?: string }>> = []
+    const newSpy = vi
+      .spyOn(AcpConnection.prototype, "newSession")
+      .mockReset()
+      .mockResolvedValue({
+        sessionId: "00000000-0000-0000-0000-000000000302",
+        models: { currentModelId: modelId, availableModels: [] },
+      })
+    const setModelSpy = vi.spyOn(AcpConnection.prototype, "setModel").mockResolvedValue()
+    const promptSpy = vi.spyOn(AcpConnection.prototype, "prompt").mockResolvedValue({ stopReason: "end_turn" })
+    const runtime = buildRuntime(createFakeAgy("pong"), {
+      cacheTtlMs: 0,
+      onSessionCacheStateChange: (updates) => {
+        events.push(updates.map(({ sessionID, state, reason }) => ({ sessionID, state, reason })))
+      },
+    })
+    const sink = { onUpdate: (_update: AcpUpdate): void => {} }
+    try {
+      await (await runtime.startTurn({ key: { kind: "primary", openCodeSessionID: "ses_d1" }, modelId, contents }, sink)).done
+      await runtime.dispose()
+      expect(runtime.getSessionCacheState("ses_d1")).toMatchObject({ state: "cold", reason: "closed" })
+      expect(events.at(-1)).toEqual([{ sessionID: "ses_d1", state: "cold", reason: "closed" }])
+    } finally {
       newSpy.mockRestore()
       setModelSpy.mockRestore()
       promptSpy.mockRestore()

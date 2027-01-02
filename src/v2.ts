@@ -25,7 +25,7 @@ import { ACP_STATIC_CATALOG, mergeCatalog } from "./plugin/acp/catalog"
 import { acpModelLimits } from "./plugin/acp/model-limits"
 import { acpRepresentativeWireId, acpVariantSettings, groupAcpModelFamilies } from "./plugin/acp/model-families"
 import { probeAgentPresence } from "./plugin/acp/agent-presence"
-import type { CredentialSource, McpCatalog, ToolPartGateway } from "./plugin/acp/ports"
+import type { CredentialSource, McpCatalog, SessionCacheStateUpdate, ToolPartGateway } from "./plugin/acp/ports"
 import { AGY_OVERLAY_TEXT, buildAgyOverlay } from "./plugin/acp/agy-overlay"
 import { createPromptPolicy } from "./plugin/acp/prompt-policy"
 import { filterExposedTools, isHardDenylisted, isToolAllowlisted } from "./plugin/expose/allowlist"
@@ -627,6 +627,7 @@ export const AntigravityV2Plugin = Plugin.define({
       run: runCommand,
       agyPath: acpConfig.agy_path,
     })
+    let emitSessionCacheStateChanged: ((updates: SessionCacheStateUpdate[]) => void) | undefined
     manager = new ProfileRuntimeManager({
       sessionBindings,
       storage: ctx.storage,
@@ -640,6 +641,9 @@ export const AntigravityV2Plugin = Plugin.define({
       onDiagnostic,
       onAvailableModels: (profileID, models) => {
         modelCatalogService.observe(profileID, models)
+      },
+      onSessionCacheStateChange: (updates) => {
+        emitSessionCacheStateChanged?.(updates)
       },
       buildProfileRuntimeEnvironment,
       baseEnv: process.env,
@@ -994,6 +998,7 @@ export const AntigravityV2Plugin = Plugin.define({
       agyPath: acpConfig.agy_path,
       run: runCommand,
       settings: settingsService,
+      onDiagnostic,
       doctor: async () => {
         try {
           return await collectFreshDoctorReport()
@@ -1002,6 +1007,7 @@ export const AntigravityV2Plugin = Plugin.define({
         }
       },
     })
+    emitSessionCacheStateChanged = dashboardRpc.emitSessionCacheStateChanged
 
     const startupAccounts = await profileService.list()
     const legacyMode = acpConfig.acp_gemini_dir !== "" || acpConfig.acp_mcp_scope !== "managed"

@@ -409,6 +409,11 @@ interface MockProviderUiRegistration {
     sessionID: string
     model: { providerID: string; modelID: string }
   }) => void | Promise<void>
+  sessionCacheState?: (sessionID: string) =>
+    | { state: "warm"; updatedAt?: number }
+    | { state: "cold"; reason?: string; updatedAt?: number }
+    | { state: "unknown" }
+    | undefined
 }
 
 function host(overrides: {
@@ -2720,5 +2725,60 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
       { providerID: "antigravity-acp", modelID: "gemini-helium", variant: "high" },
       { recent: true },
     )
+  })
+
+  it("registers reactive sessionCacheState with snapshot hydration, push events, sequence guard, and reconnect resync", async () => {
+    let emitCacheEvent:
+      | ((event: { data: { updates: Array<{ sessionID: string; state: "warm" | "cold" | "unknown"; reason?: string }> } }) => void)
+      | undefined
+    let resolveLateSnapshot!: (value: { sessionID: string; state: "warm" }) => void
+    const snapshotCalls: string[] = []
+    const sessionCacheStateMock = vi.fn().mockImplementation((input: { sessionID: string }) => {
+      snapshotCalls.push(input.sessionID)
+      if (snapshotCalls.length === 1) {
+        return new Promise<{ sessionID: string; state: "warm" }>((resolve) => {
+          resolveLateSnapshot = resolve
+        })
+      }
+      return Promise.resolve({ sessionID: input.sessionID, state: "cold", reason: "restart" })
+    })
+    const h = host({
+      withProviderUi: true,
+      route: { type: "session", sessionID: "ses_live" },
+      rpc: {
+        status: vi.fn().mockResolvedValue({ accountCount: 1, defaultAccount: account("pro"), login: { signedIn: true, message: "ok" } }),
+        accounts: vi.fn().mockResolvedValue({ accounts: [account("pro")] }),
+        sessionCacheState: sessionCacheStateMock,
+        events: {
+          on: vi.fn().mockImplementation((name: string, handler: typeof emitCacheEvent) => {
+            if (name === "sessionCacheStateChanged") emitCacheEvent = handler
+            return () => {}
+          }),
+          subscribe: vi.fn(),
+        },
+      } as Partial<RpcClient<typeof AntigravityDashboardRpc>>,
+    })
+    const reg = h.getRegistration()!
+    expect(reg.sessionCacheState).toBeDefined()
+
+    // First read kicks off snapshot fetch and returns undefined until resolved.
+    expect(reg.sessionCacheState!("ses_live")).toBeUndefined()
+    expect(snapshotCalls).toEqual(["ses_live"])
+
+    // Push event arrives before the first snapshot resolves; stale reply must lose.
+    emitCacheEvent?.({ data: { updates: [{ sessionID: "ses_live", state: "cold", reason: "ttl" }] } })
+    expect(reg.sessionCacheState!("ses_live")).toEqual({ state: "cold", reason: "ttl" })
+
+    resolveLateSnapshot({ sessionID: "ses_live", state: "warm" })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(reg.sessionCacheState!("ses_live")).toEqual({ state: "cold", reason: "ttl" })
+
+    // Reconnect re-fetches active session snapshot.
+    h.emit("server.connected", {})
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(snapshotCalls).toEqual(["ses_live", "ses_live"])
+    expect(reg.sessionCacheState!("ses_live")).toEqual({ state: "cold", reason: "restart" })
   })
 })

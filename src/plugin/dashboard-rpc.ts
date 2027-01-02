@@ -34,6 +34,7 @@ import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import type { DoctorReport } from "./doctor"
 import type { PluginPaths } from "./paths"
 import { classifyNoticeText } from "./acp/dialect"
+import type { SessionCacheStateUpdate } from "./acp/ports"
 import type { BenchRecord, ProfileHealthService } from "./profiles/health"
 import {
   isDefaultHomeProfile,
@@ -252,9 +253,24 @@ const Account = z.object({
   accountEmail: z.string().optional(),
 })
 
+const SessionCacheReasonSchema = z.enum(["idle", "ttl", "restart", "reset", "closed", "account"])
+
+const SessionCacheStateEntrySchema = z.object({
+  sessionID: z.string(),
+  state: z.enum(["warm", "cold", "unknown"]),
+  reason: SessionCacheReasonSchema.optional(),
+  updatedAt: z.number().optional(),
+})
+
 export const AntigravityDashboardRpc = Rpc.define({
   id: "antigravity.dashboard",
-  events: {},
+  events: {
+    sessionCacheStateChanged: {
+      schema: z.object({
+        updates: z.array(SessionCacheStateEntrySchema),
+      }),
+    },
+  },
   methods: {
     status: {
       input: z.object({
@@ -468,6 +484,12 @@ export const AntigravityDashboardRpc = Rpc.define({
       input: z.object({}),
       output: z.custom<DoctorReport>(),
     },
+    sessionCacheState: {
+      input: z.object({
+        sessionID: z.string().min(1),
+      }),
+      output: SessionCacheStateEntrySchema,
+    },
   },
 })
 
@@ -495,6 +517,7 @@ export interface DashboardRpcServices {
   tokenRename?: typeof renameSync
   settings: SettingsService
   doctor: () => Promise<DoctorReport>
+  onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
 export async function registerDashboardRpc(
@@ -503,11 +526,22 @@ export async function registerDashboardRpc(
       register(
         definition: typeof AntigravityDashboardRpc,
         handlers: RpcHandlers<typeof AntigravityDashboardRpc>,
-      ): Promise<{ dispose(): Promise<void> }>
+      ): Promise<{
+        dispose(): Promise<void>
+        events?: {
+          emit(
+            name: "sessionCacheStateChanged",
+            payload: { updates: SessionCacheStateUpdate[] },
+          ): Promise<void>
+        }
+      }>
     }
   },
   services: DashboardRpcServices,
-): Promise<{ dispose(): Promise<void> }> {
+): Promise<{
+  dispose(): Promise<void>
+  emitSessionCacheStateChanged(updates: SessionCacheStateUpdate[]): void
+}> {
   const {
     paths,
     profiles,
@@ -523,6 +557,7 @@ export async function registerDashboardRpc(
     tokenRename,
     settings,
     doctor,
+    onDiagnostic,
   } = services
 
   const handlers: RpcHandlers<typeof AntigravityDashboardRpc> = {
@@ -1127,6 +1162,9 @@ export async function registerDashboardRpc(
         activeProfile: { ...active, accountEmail },
       }
     },
+    sessionCacheState: async (input) => {
+      return await router.getSessionCacheState(input.sessionID)
+    },
   }
 
   // The RPC JSON encoder rejects values containing explicitly-undefined keys
@@ -1161,9 +1199,20 @@ export async function registerDashboardRpc(
     settingsSave: wrap("settingsSave"),
     migrate: wrap("migrate"),
     doctor: wrap("doctor"),
+    sessionCacheState: wrap("sessionCacheState"),
   })
 
   return {
+    emitSessionCacheStateChanged: (updates: SessionCacheStateUpdate[]) => {
+      if (updates.length === 0 || registration.events === undefined) return
+      void registration.events
+        .emit("sessionCacheStateChanged", { updates: jsonReady(updates) })
+        .catch((error: unknown) => {
+          onDiagnostic?.("debug", "ACP: failed to emit sessionCacheStateChanged event", {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        })
+    },
     dispose: async () => {
       for (const key of [...pendingAddLogins.keys()]) {
         cancelPendingAddLogin(key)
