@@ -18,9 +18,8 @@ export interface BridgePlanInput {
   toolExposeEnabled: boolean
   allowlist: readonly string[]
   sessionToolAvailable: boolean
-  /** Stock upstream: the AISDK LanguageModelV3 round-trip bridge is available
-   * (ctx.aisdk.hook("language") exists), so a suspended-HTTP SessionToolAPI can
-   * back bridge execution even without ctx.session.tool. */
+  /** Stock upstream: a suspended-HTTP round-trip execution adapter can back
+   * SessionToolAPI even without ctx.session.tool. */
   roundTripBridgeAvailable?: boolean
   mcpHost: { available: boolean; missing: ReadonlyArray<string> }
 }
