@@ -1,5 +1,6 @@
 // Purpose: Convert an AI SDK v3 `LanguageModelV3Prompt` into Gemini contents for the structured ACP turn seam.
 // Data & Logic Flow: system messages join into `systemPrompt`; user messages map to `role: "user"` contents (text + inlineData files); assistant messages map to `role: "model"` (text, thought reasoning, functionCall, functionResponse); `role: "tool"` messages map to `role: "user"` functionResponse parts so `AcpSessionMap` fingerprints stay deterministic across delta/replayFresh/freshCompaction.
+// Key Components: ExtractedToolResult, convertV3PromptToGemini, extractTrailingToolResults.
 
 import type { GeminiContent, GeminiPart } from "../session-map"
 import type {

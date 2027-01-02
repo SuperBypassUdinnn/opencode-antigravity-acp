@@ -1,19 +1,6 @@
-// Purpose: `SessionToolAPI` implementation for the stock upstream round-trip
-// host-tool bridge. `RoundTripToolCatalog` snapshots live `SessionToolDefinition`s
-// per OpenCode session from `event.tools` (captured in the `context` hook before
-// `doStream` runs) and from `options.tools` (observed inside `doStream`),
-// normalizing unambiguous `<ns>__<tool>` / `mcp__<ns>__<tool>` MCP naming into
-// `namespace` without mis-splitting snake_case tool names so `filterExposedTools`
-// and `selectMcpToolDefinitions` work consistently across context and model snapshots.
-// `createRoundTripSessionToolAdapter` wires `definitions()` to the catalog and
-// `execute()` to `RoundTripCoordinator.suspendCall`, generating a `callID` when the
-// host omits one and failing closed when no turn bridge is active.
-// Data & Logic Flow: `recordContextTools` replaces the session snapshot from the
-// context-hook tool map and refreshes the most recent global fallback snapshot;
-// `recordModelTools` upserts `function` tools observed during `doStream` into the
-// session snapshot; `definitions(sessionID)` returns a copy of the session snapshot
-// or the most recent global snapshot, never mutating caller arrays; `clearSession`
-// drops a session snapshot; `execute` delegates to `coordinator.suspendCall`.
+// Purpose: `SessionToolAPI` implementation for the stock upstream round-trip host-tool bridge.
+// Data & Logic Flow: `RoundTripToolCatalog` snapshots live `SessionToolDefinition`s from context `event.tools` and `doStream` `options.tools` (splitting MCP namespaces only on `"__"`); `createRoundTripSessionToolAdapter` wires `definitions()` to the catalog and `execute()` to `RoundTripCoordinator.suspendCall`.
+// Key Components: RoundTripToolCatalog, createRoundTripSessionToolAdapter.
 
 import { randomUUID } from "node:crypto"
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider"

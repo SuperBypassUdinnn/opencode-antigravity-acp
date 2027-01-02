@@ -1,15 +1,6 @@
-// Purpose: AI SDK v3 `LanguageModelV3` adapter that routes model calls through the
-// structured ACP turn seam (`AcpTransport.startStructuredTurn`), with optional
-// round-trip host-tool resume via `RoundTripModelHook`.
-// Data & Logic Flow: `doStream` builds a case-insensitive `Headers` from
-// `options.headers`, extracts the session id, notifies `onToolsObserved` when tools
-// are present, optionally resumes a suspended round-trip turn (returning its stream
-// immediately without starting a new `agy` turn), otherwise converts the v3 prompt to
-// Gemini contents and starts a structured turn through a buffering sink so early
-// `onUpdate` frames are never dropped. The returned `ReadableStream` carries
-// `AcpV3StreamAdapter` parts; `ReadableStream.cancel()` propagates to
-// `handle.cancel()` and `roundTrip.onStreamCancel()`. `doGenerate` collects
-// `doStream` into a single generate result.
+// Purpose: AI SDK v3 `LanguageModelV3` adapter routing stock upstream model calls through `AcpTransport.startStructuredTurn`.
+// Data & Logic Flow: `doStream` extracts session headers, notifies `onToolsObserved`, resumes suspended round-trip turns when matching, or converts v3 prompts to Gemini contents and streams ACP updates via `AcpV3StreamAdapter`; `doGenerate` collects `doStream`.
+// Key Components: RoundTripModelHook, AcpLanguageModelDeps, createAcpLanguageModelV3.
 
 import type { AcpTransport } from "../transport"
 import type { AcpTurnHandle, AcpTurnOutcome, AcpTurnSink } from "../runtime"

@@ -1,5 +1,6 @@
 // Purpose: Translate ACP turn updates and outcomes into `LanguageModelV3StreamPart` events on a `ReadableStream`.
 // Data & Logic Flow: `onUpdate` consumes AcpUpdate notifications (text/thought/tool_call/usage); the adapter emits lazy text/reasoning blocks and native providerExecuted tool parts; `onTurnDone`/`fail` close the stream; `emitRoundTripToolCalls`/`attachNextStream` support the suspended round-trip bridge without resetting turn state.
+// Key Components: ACP_TOOL_PROVIDER_METADATA, ZERO_V3_USAGE, AcpV3StreamAdapterOptions, AcpV3StreamAdapter.
 
 import { toolFailureStatus, type AcpToolNarrationMode } from "../dialect"
 import type { BridgedCallTracker } from "../../expose/host-server"

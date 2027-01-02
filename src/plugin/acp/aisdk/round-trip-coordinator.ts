@@ -1,21 +1,6 @@
-// Purpose: Fail-closed per-session turn-bridge state machine for the stock upstream
-// round-trip host-tool bridge. `suspendCall` parks host-tool calls behind an
-// `AcpV3StreamAdapter` step closed with `finishReason: "tool-calls"`; `tryResume`
-// resolves them from trailing `tool-result` prompt parts and returns the next stream
-// so the same `agy` turn continues. Every failure mode tears the bridge down
-// fail-closed: user cancel (F1), orphaned prompt mismatch (F2a), session abort
-// (F2b), per-call watchdog timeout (F2c), and `agy` turn termination (F3), plus
-// plugin disposal (F5).
-// Data & Logic Flow: `registerTurn` installs one `TurnStreamBridge` per session,
-// tearing down any superseded orphan first; `suspendCall` arms a per-call watchdog,
-// buffers the call in `batchBuffer`, and flushes to `pendingCalls` via
-// `adapter.emitRoundTripToolCalls` when the 25 ms coalesce timer fires or `maxBatch`
-// is reached; calls arriving while `"awaiting_resume"` go to `queuedCalls`;
-// `tryResume` matches pending calls against `extractTrailingToolResults`, resolves
-// matched calls with normalized `SessionToolExecuteResult`s, drains queued calls, and
-// returns `adapter.attachNextStream()`; teardown paths reject every buffered,
-// pending, and queued call, cancel `agy`, clear all timers, and remove the bridge
-// entry. All timers are unref'd so they never leak event loop handles.
+// Purpose: Fail-closed per-session turn-bridge state machine for the stock upstream round-trip host-tool bridge.
+// Data & Logic Flow: `registerTurn` tracks one `TurnStreamBridge` per session; `suspendCall` coalesces parallel calls (25 ms, cap 8), arms a 5-minute watchdog, and closes the step via `adapter.emitRoundTripToolCalls`; `tryResume` matches trailing `tool-result` parts, resolves suspended calls, and returns `adapter.attachNextStream()`; F1-F5 teardown paths fail closed and cancel `agy`.
+// Key Components: ROUND_TRIP_TIMEOUT_MS, ROUND_TRIP_COALESCE_MS, ROUND_TRIP_MAX_BATCH, ROUND_TRIP_MAX_BUFFERED_UPDATES, RoundTripCoordinatorOptions, RoundTripCoordinator.
 
 import type { AcpTurnHandle } from "../runtime"
 import type { AcpV3StreamAdapter } from "./stream-adapter"
