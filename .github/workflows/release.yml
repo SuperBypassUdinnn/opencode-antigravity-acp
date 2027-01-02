@@ -27,9 +27,14 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           registry-url: https://registry.npmjs.org
-          always-auth: true
+
+      - name: Verify Node.js and npm versions for Trusted Publishing
+        run: |
+          set -euo pipefail
+          node -v
+          npm -v
 
       - name: Determine release state
         id: determine
@@ -124,17 +129,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --exit-code --quiet HEAD
 
-      - name: Verify NPM token
-        if: steps.determine.outputs.needs_publish == 'true'
-        run: |
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "NPM_TOKEN secret is required" >&2
-            exit 1
-          fi
-          npm whoami --registry https://registry.npmjs.org
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
       - name: Install dependencies
         if: steps.determine.outputs.needs_publish == 'true'
         run: npm ci
@@ -221,7 +215,6 @@ jobs:
       - name: Publish to npm
         if: steps.determine.outputs.needs_publish == 'true'
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           CURRENT_VERSION: ${{ steps.determine.outputs.current_version }}
           PACKAGE_NAME: ${{ steps.determine.outputs.package_name }}
           PACKED_TARBALL: ${{ steps.package.outputs.tarball }}

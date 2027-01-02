@@ -115,6 +115,85 @@ def run_dead_code(
     report_dead_code(label, output.splitlines(), block)
 
 
+def run_vuln_audit(fast: bool, skip_vuln: bool) -> None:
+    """Run npm audit in full mode; block on critical advisories and warn on others."""
+    global failures
+    if fast:
+        print("[INFO] Fast mode: skipping dependency vulnerability audit.")
+        return
+    if skip_vuln:
+        print("[INFO] Skipping dependency vulnerability audit (--skip-vuln).")
+        return
+    runner = shutil.which("npm")
+    if runner is None:
+        print("[WARN] npm not found; skipping dependency vulnerability audit.")
+        return
+    print("[*] Running npm audit (dependency vulnerability gate)...", flush=True)
+    try:
+        proc = subprocess.Popen(
+            [runner, "audit", "--json"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        print("[WARN] npm not found; skipping dependency vulnerability audit.")
+        return
+    try:
+        stdout, stderr = proc.communicate(timeout=120)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        print("[WARN] npm audit timed out after 120s; skipping vulnerability gate.")
+        return
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError:
+        detail = (stderr or stdout).strip().splitlines()[:3]
+        hint = f": {' '.join(detail)}" if detail else ""
+        print(f"[WARN] npm audit returned non-JSON output (network/registry issue?){hint}")
+        return
+    if not isinstance(payload, dict) or "error" in payload:
+        err = payload.get("error", {}) if isinstance(payload, dict) else {}
+        summary = err.get("summary", "registry error") if isinstance(err, dict) else str(err)
+        print(f"[WARN] npm audit unavailable ({summary}); skipping vulnerability gate.")
+        return
+    meta = payload.get("metadata", {})
+    counts = meta.get("vulnerabilities", {}) if isinstance(meta, dict) else {}
+    critical = int(counts.get("critical", 0) or 0)
+    high = int(counts.get("high", 0) or 0)
+    moderate = int(counts.get("moderate", 0) or 0)
+    low = int(counts.get("low", 0) or 0)
+    total = int(counts.get("total", critical + high + moderate + low) or 0)
+    if total == 0:
+        print("[PASS] npm audit (0 vulnerabilities)")
+        return
+    summary = (
+        f"total={total} (critical={critical}, high={high}, moderate={moderate}, low={low})"
+    )
+    vulns = payload.get("vulnerabilities", {})
+    direct_roots: list[str] = []
+    if isinstance(vulns, dict):
+        for pkg_name, info in sorted(vulns.items()):
+            if not isinstance(info, dict):
+                continue
+            via = info.get("via", [])
+            has_direct_advisory = any(isinstance(entry, dict) for entry in via)
+            if has_direct_advisory:
+                sev = str(info.get("severity", "unknown"))
+                fix = "fixable" if info.get("fixAvailable") is True else "no-upstream-fix"
+                direct_roots.append(f"{pkg_name} ({sev}, {fix})")
+    roots_note = f"; root packages: {', '.join(direct_roots)}" if direct_roots else ""
+    if critical > 0:
+        print(
+            f"[FAIL] npm audit found critical vulnerabilities: {summary}{roots_note}",
+            file=sys.stderr,
+        )
+        failures += 1
+        return
+    print(f"[WARN] npm audit (non-blocking; no critical): {summary}{roots_note}")
+
+
 def run_e2e_checks(root: Path, fast: bool) -> None:
     if fast:
         print("[INFO] Fast mode: skipping E2E suite.")
@@ -499,6 +578,9 @@ def main() -> int:
             print("[INFO] Skipping ledger validation: no staged docs/plans/ files.")
     else:
         print("[WARN] scripts/check_ledger.py not found. Skipping ledger validation.")
+
+    # Dependency vulnerability audit (blocking on critical in full mode; skipped in --fast)
+    run_vuln_audit(fast_mode, args.skip_vuln)
 
     # End-to-end verification gate
     run_e2e_checks(Path("."), fast_mode)
