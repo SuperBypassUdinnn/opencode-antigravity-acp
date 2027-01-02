@@ -184,6 +184,37 @@ function parseSseFrames(body: string): unknown[] {
 }
 
 /**
+ * Assemble candidate non-thought text and capture the latest usage counters
+ * across all SSE frames of one turn body.
+ */
+function extractSseTextAndUsage(body: string): {
+  text: string
+  promptTokens: number
+  cachedTokens: number
+  rawBody: string
+} {
+  let text = ""
+  let promptTokens = 0
+  let cachedTokens = 0
+  for (const raw of parseSseFrames(body)) {
+    const frame = raw as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+      usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number }
+    }
+    for (const part of frame.candidates?.[0]?.content?.parts ?? []) {
+      if (part.thought !== true && typeof part.text === "string") text += part.text
+    }
+    if (typeof frame.usageMetadata?.promptTokenCount === "number") {
+      promptTokens = frame.usageMetadata.promptTokenCount
+    }
+    if (typeof frame.usageMetadata?.cachedContentTokenCount === "number") {
+      cachedTokens = frame.usageMetadata.cachedContentTokenCount
+    }
+  }
+  return { text: text.trim(), promptTokens, cachedTokens, rawBody: body }
+}
+
+/**
  * A permission answer must actually let the tool run. agy rejects the flat
  * `{ optionId }` shape and only honours the ACP schema shape
  * `{ outcome: { outcome: "selected", optionId } }`.
@@ -324,23 +355,6 @@ async function checkRevertCheckpoint(): Promise<CheckResult> {
     cwd: work,
     store,
   })
-  const extractTextAndUsage = (body: string): { text: string; promptTokens: number } => {
-    let text = ""
-    let promptTokens = 0
-    for (const raw of parseSseFrames(body)) {
-      const frame = raw as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
-        usageMetadata?: { promptTokenCount?: number }
-      }
-      for (const part of frame.candidates?.[0]?.content?.parts ?? []) {
-        if (part.thought !== true && typeof part.text === "string") text += part.text
-      }
-      if (typeof frame.usageMetadata?.promptTokenCount === "number") {
-        promptTokens = frame.usageMetadata.promptTokenCount
-      }
-    }
-    return { text: text.trim(), promptTokens }
-  }
   const sendContents = async (contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>) => {
     const response = await transport.fetch(
       `https://antigravity-acp.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
@@ -350,7 +364,7 @@ async function checkRevertCheckpoint(): Promise<CheckResult> {
         body: JSON.stringify({ contents }),
       },
     )
-    return extractTextAndUsage(await response.text())
+    return extractSseTextAndUsage(await response.text())
   }
   try {
     const u1 = { role: "user" as const, parts: [{ text: "Remember ALPHA-111. Do not use any tools. Reply only: OK1" }] }
@@ -463,29 +477,6 @@ async function checkInPlaceCompaction(): Promise<CheckResult> {
     cwd: work,
     store,
   })
-  const extractTextAndUsage = (
-    body: string,
-  ): { text: string; promptTokens: number; cachedTokens: number; rawBody: string } => {
-    let text = ""
-    let promptTokens = 0
-    let cachedTokens = 0
-    for (const raw of parseSseFrames(body)) {
-      const frame = raw as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
-        usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number }
-      }
-      for (const part of frame.candidates?.[0]?.content?.parts ?? []) {
-        if (part.thought !== true && typeof part.text === "string") text += part.text
-      }
-      if (typeof frame.usageMetadata?.promptTokenCount === "number") {
-        promptTokens = frame.usageMetadata.promptTokenCount
-      }
-      if (typeof frame.usageMetadata?.cachedContentTokenCount === "number") {
-        cachedTokens = frame.usageMetadata.cachedContentTokenCount
-      }
-    }
-    return { text: text.trim(), promptTokens, cachedTokens, rawBody: body }
-  }
   const sendContents = async (
     contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>,
     extraHeaders: Record<string, string> = {},
@@ -506,7 +497,7 @@ async function checkInPlaceCompaction(): Promise<CheckResult> {
     if (!response.ok) {
       throw new Error(`transport returned HTTP ${response.status}: ${rawBody.slice(0, 300)}`)
     }
-    return extractTextAndUsage(rawBody)
+    return extractSseTextAndUsage(rawBody)
   }
   try {
     const seedLines = Array.from({ length: 240 }, (_, idx) => {
@@ -752,27 +743,39 @@ async function checkMcpMirror(): Promise<CheckResult> {
   try {
     const promptText =
       "Use the echo-mcp MCP tool to echo exactly the text acp-mcp-ok and report the result. Do not use any other tool."
-    const { body } = await runTurn(transport, [promptText])
+    const { body, logPath } = await runTurn(transport, [promptText])
+    // Assemble candidate non-thought text across SSE frames so a tool result
+    // split across chunks (e.g. "acp-" + "mcp-ok") still matches reliably.
+    const { text: streamText } = extractSseTextAndUsage(body)
+    // Under the summary narration contract a tool call emits exactly one
+    // standalone `[tool] <label>` line with no status suffix (the old
+    // per-status `completed` line only exists in `full` mode). Anchor to line
+    // start so model prose quoting `[tool]` mid-sentence cannot false-fail.
+    const narrationLines = streamText.match(/^\[tool\][^\n]*/gm) ?? []
+    const echoLines = narrationLines.filter((line) => /\becho\b/i.test(line))
+    const exactlyOne = narrationLines.length === 1 && echoLines.length === 1
+    const noFailureWord = echoLines.every((line) => !/failed|error|cancelled/i.test(line))
     // Strip the prompt text so the echoed value can only match a tool result,
     // not the request itself.
-    const bodyWithoutPrompt = body.replace(promptText, "")
-    const toolCompleted = /\[tool\][^\[]*completed/i.test(body)
-    const echoed = bodyWithoutPrompt.includes("acp-mcp-ok")
-    if (toolCompleted) {
+    const textWithoutPrompt = streamText.replace(promptText, "")
+    const echoed = textWithoutPrompt.includes("acp-mcp-ok")
+    if (exactlyOne && noFailureWord && echoed) {
       return {
         name: "mcp",
         status: "PASS",
-        detail: `the echo MCP tool completed through agy's call_mcp_tool${echoed ? "; its result text reached the stream" : "; the model's prose did not repeat the literal echo token (supporting detail only)"}`,
+        detail: "one summary narration line naming echo without a failure word, and the echoed acp-mcp-ok result reached the assembled stream text",
+        evidence: logPath,
       }
     }
     // The fixture now declares `protocolVersion` in its `initialize` result, so
     // agy's MCP client registers its tools. NOT PERFORMED stays reserved for a
     // missing agy binary or an unusable session (caught below); if the tool
-    // does not complete, report FAIL.
+    // does not meet the summary/echo contract, report FAIL.
     return {
       name: "mcp",
       status: "FAIL",
-      detail: `the echo MCP tool did not complete (toolCompleted=${toolCompleted})`,
+      detail: `MCP summary/echo contract not met (narrationLines=${narrationLines.length}, echoLines=${echoLines.length}, noFailureWord=${noFailureWord}, echoed=${echoed})`,
+      evidence: logPath,
     }
   } catch (error) {
     // An unusable session (no agy login, no model access, agy preload failure)
