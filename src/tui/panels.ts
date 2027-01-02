@@ -410,7 +410,7 @@ async function openSelectCard(
   },
 ): Promise<string | undefined> {
   const { ui } = ctx
-  const size = opts.size ?? "large"
+  const size = opts.size ?? "medium"
   if (!hasCustomDialog(ui)) {
     return openSelectDialog(
       ui.dialog,
@@ -871,7 +871,7 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
             onCancel: () => finish(undefined),
           }),
         undefined,
-        { size: "large", centered: true },
+        { size: "medium", centered: true },
       )
     } else {
       choice = await openSelectDialog(ui.dialog, {
@@ -1474,7 +1474,7 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
       current: selectedAccountID,
       options,
       compactRows: true,
-      size: "large",
+      size: "medium",
       actions,
     })
     if (triggered === "clear-pending") {
@@ -1696,8 +1696,7 @@ export async function showQuickAccountPicker(ctx: DashboardContext): Promise<voi
     title: "Switch Antigravity account",
     options,
     current: currentSessionID !== undefined ? activeAccountID : pendingID,
-    compactRows: true,
-    size: "large",
+    size: "medium",
   })
   if (choice === undefined) return
   if (choice === CLEAR_PENDING_VALUE) {
@@ -2302,7 +2301,7 @@ async function showAdvancedSettings(ctx: DashboardContext): Promise<void> {
         value: view.key,
         description: formatSettingListDescription(view),
       })),
-      size: "large",
+      size: "medium",
     })
     if (choice === undefined) return
     selectedKey = choice
@@ -2358,7 +2357,7 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
       title: "Settings",
       current: selectedSettingKey,
       options,
-      size: "large",
+      size: "medium",
     })
     if (choice === undefined) return
     selectedSettingKey = choice

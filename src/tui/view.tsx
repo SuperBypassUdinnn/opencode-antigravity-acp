@@ -909,7 +909,9 @@ export function renderSelectListView(props: {
             </text>
             <text fg={props.theme?.textBase} flexShrink={0}>{option.title}</text>
             {option.description !== undefined && option.description !== "" ? (
-              <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
+              <box flexGrow={1}>
+                <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
+              </box>
             ) : null}
           </box>
         )
@@ -931,7 +933,9 @@ export function renderSelectListView(props: {
             <text fg={props.theme?.textBase} flexShrink={0}>
               {reactiveText(() => (focusedIndex() === idx() ? "> " : "  "))}
             </text>
-            <text fg={props.theme?.textBase}>{option.title}</text>
+            <box flexGrow={1}>
+              <text fg={props.theme?.textBase} wrapMode="word">{option.title}</text>
+            </box>
           </box>
           {option.description !== undefined && option.description !== "" ? (
             <box paddingLeft={2}>

@@ -3101,4 +3101,60 @@ describe("restored regression suites (panels)", () => {
     expect(forkHost.dialogSnapshots[0]).not.toContain("Running on stock OpenCode")
     expect(formatForkUpgradeGuide().join("\n")).toContain("read-only")
   })
+
+  it("uses uniform medium width across Dashboard, Accounts, Quick Picker, and Settings cards", async () => {
+    const { ctx, ui, dialogSteps } = makePanelHarness({
+      rpc: {
+        status: vi.fn().mockResolvedValue({
+          accountCount: 1,
+          hostKind: "fork",
+          defaultAccount: makeAccount("alpha", { currentDefault: true, accountEmail: "alpha@example.com" }),
+          login: { signedIn: true, message: "signed in" },
+        }),
+        accounts: vi.fn().mockResolvedValue({
+          defaultAccountID: "alpha",
+          accounts: [makeAccount("alpha", { currentDefault: true, accountEmail: "alpha@example.com" })],
+        }),
+        settingsList: vi.fn().mockResolvedValue({
+          settings: [
+            view({
+              key: "acp_tool_narration",
+              valueType: "enum",
+              effective: "summary",
+              defaultValue: "summary",
+              applies: "turn",
+            }),
+            view({
+              key: "acp_min_version",
+              valueType: "string",
+              effective: "1.5.22",
+              defaultValue: "1.5.22",
+              applies: "spawn",
+            }),
+          ],
+          diagnostics: [],
+          ignoredKeys: [],
+        }),
+      },
+    })
+    dialogSteps.push(
+      { kind: "click", label: "Accounts" },
+      { kind: "close" },
+      { kind: "click", label: "Settings" },
+      { kind: "click", label: "Advanced settings..." },
+      { kind: "close" },
+      { kind: "close" },
+      { kind: "close" },
+    )
+
+    await showDashboard(ctx)
+    dialogSteps.push({ kind: "close" })
+    await showQuickAccountPicker(ctx)
+
+    const setCalls = (ui.dialog.set as ReturnType<typeof vi.fn>).mock.calls.map(([arg]) => arg)
+    expect(setCalls.length).toBeGreaterThanOrEqual(5)
+    for (const call of setCalls) {
+      expect(call).toEqual({ size: "medium", centered: true })
+    }
+  })
 })
