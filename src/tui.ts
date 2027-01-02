@@ -7,6 +7,11 @@ import type { RpcClient } from "@opencode/client"
 import type { JSX } from "@opentui/solid"
 import { createComponent, createMemo, createSignal, Show } from "solid-js"
 import { AntigravityDashboardRpc } from "./plugin/dashboard-rpc"
+import {
+  normalizeSessionCacheUpdate,
+  type SessionCacheState,
+  type SessionCacheStateUpdate,
+} from "./plugin/acp/ports"
 import { copyTextToClipboard, openUrlInBrowser } from "./tui/desktop-helpers"
 import {
   formatAccountShortID,
@@ -121,6 +126,7 @@ interface ExperimentalProviderUiRegistration {
     readonly sessionID: string
     readonly model: { readonly providerID: string; readonly modelID: string }
   }) => void | Promise<void>
+  readonly sessionCacheState?: (sessionID: string) => SessionCacheState | undefined
 }
 
 interface ExperimentalProviderUi {
@@ -447,6 +453,38 @@ export const AntigravityTuiPlugin = {
     const activeProviderID = () => ctx.ui.model?.current?.()?.providerID
 
     const [terminalWidth, setTerminalWidth] = createSignal(resolveInitialTerminalWidth(ctx))
+    const [sessionCacheStates, setSessionCacheStates] = createSignal<Record<string, SessionCacheState>>({})
+    const cacheStateTurns = new Map<string, number>()
+    const cacheStateRequested = new Set<string>()
+    const applySessionCacheUpdate = (update: SessionCacheStateUpdate): void => {
+      const next = normalizeSessionCacheUpdate(update)
+      setSessionCacheStates((current) => ({ ...current, [update.sessionID]: next }))
+    }
+    const fetchSessionCacheState = (sessionID: string): void => {
+      if (typeof rpc.sessionCacheState !== "function") return
+      const turn = (cacheStateTurns.get(sessionID) ?? 0) + 1
+      cacheStateTurns.set(sessionID, turn)
+      cacheStateRequested.add(sessionID)
+      void rpc.sessionCacheState({ sessionID }).then(
+        (res) => {
+          if (cacheStateTurns.get(sessionID) !== turn) return
+          applySessionCacheUpdate(res)
+        },
+        () => {
+          // Non-critical: degrade to no cache suffix when RPC is unavailable.
+          cacheStateRequested.delete(sessionID)
+        },
+      )
+    }
+    if (typeof rpc.events?.on === "function") {
+      rpc.events.on("sessionCacheStateChanged", (event) => {
+        for (const update of event.data.updates) {
+          cacheStateTurns.set(update.sessionID, (cacheStateTurns.get(update.sessionID) ?? 0) + 1)
+          cacheStateRequested.add(update.sessionID)
+          applySessionCacheUpdate(update)
+        }
+      })
+    }
 
     const handleTerminalResize = (nextWidth: number | undefined): void => {
       if (typeof nextWidth === "number" && Number.isFinite(nextWidth) && nextWidth > 0) {
@@ -954,6 +992,15 @@ export const AntigravityTuiPlugin = {
       ctx.data.on("session.idle", (event) => {
         refreshBadgeAndFooterQuota(event.data.sessionID)
       })
+      ;(ctx.data.on as (type: string, handler: () => void) => void)("server.connected", () => {
+        const known = new Set<string>(cacheStateRequested)
+        const active = currentSessionID()
+        if (active !== undefined) known.add(active)
+        cacheStateRequested.clear()
+        for (const id of known) {
+          fetchSessionCacheState(id)
+        }
+      })
     }
 
     if (providerUi !== undefined) {
@@ -1025,6 +1072,13 @@ export const AntigravityTuiPlugin = {
             void refreshBadge({ allowNonAcp: true })
           }
           throw new Error(res.message)
+        },
+        sessionCacheState: (sessionID) => {
+          const current = sessionCacheStates()[sessionID]
+          if (!cacheStateRequested.has(sessionID)) {
+            fetchSessionCacheState(sessionID)
+          }
+          return current
         },
       })
     } else if (typeof ctx.data?.on === "function") {

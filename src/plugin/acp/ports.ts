@@ -185,6 +185,34 @@ export interface CredentialSource {
   describe(): Promise<{ accountId?: string; label?: string }>
 }
 
+export type SessionCacheReason = "idle" | "ttl" | "restart" | "reset" | "closed" | "account"
+
+export type SessionCacheState =
+  | { readonly state: "warm"; readonly updatedAt?: number }
+  | { readonly state: "cold"; readonly reason?: SessionCacheReason; readonly updatedAt?: number }
+  | { readonly state: "unknown" }
+
+export interface SessionCacheStateUpdate {
+  readonly sessionID: string
+  readonly state: "warm" | "cold" | "unknown"
+  readonly reason?: SessionCacheReason
+  readonly updatedAt?: number
+}
+
+export function normalizeSessionCacheUpdate(update: SessionCacheStateUpdate): SessionCacheState {
+  if (update.state === "warm") {
+    return { state: "warm", ...(update.updatedAt !== undefined ? { updatedAt: update.updatedAt } : {}) }
+  }
+  if (update.state === "cold") {
+    return {
+      state: "cold",
+      ...(update.reason !== undefined ? { reason: update.reason } : {}),
+      ...(update.updatedAt !== undefined ? { updatedAt: update.updatedAt } : {}),
+    }
+  }
+  return { state: "unknown" }
+}
+
 export function sessionKeyId(key: AcpSessionKey): string {
   return key.kind === "primary"
     ? `primary:${key.openCodeSessionID}`

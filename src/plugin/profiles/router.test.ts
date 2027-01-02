@@ -822,4 +822,52 @@ describe("ProfileRequestRouter bench guard", () => {
       await manager.dispose()
     }
   })
+
+  it("reports unknown, cold/restart, and persists cold/account snapshot after profile switch", async () => {
+    const { router, manager, storage, profileService } = makeFixture()
+    const emitSpy = vi.spyOn(manager, "emitSessionCacheStateChange")
+    try {
+      expect(await router.getSessionCacheState("ses_unbound")).toEqual({
+        sessionID: "ses_unbound",
+        state: "unknown",
+      })
+
+      await profileService.bindSession("ses_restart", "system")
+      expect(await router.getSessionCacheState("ses_restart")).toEqual({
+        sessionID: "ses_restart",
+        state: "unknown",
+      })
+
+      storage.set("acp/session/system/primary:ses_restart", {
+        v: 1,
+        keyID: "primary:ses_restart",
+        openCodeSessionID: "ses_restart",
+        agySessionID: "agy-restart-1",
+        modelID: "gemini-4-neon-high",
+        fingerprints: [],
+        mcpServers: [],
+        mcpSignature: "",
+        updatedAt: new Date().toISOString(),
+      })
+      expect(await router.getSessionCacheState("ses_restart")).toEqual({
+        sessionID: "ses_restart",
+        state: "cold",
+        reason: "restart",
+      })
+
+      const switched = await router.selectSessionProfile("ses_restart", "alpha")
+      expect(switched.ok).toBe(true)
+      expect(emitSpy).toHaveBeenCalledWith([
+        expect.objectContaining({ sessionID: "ses_restart", state: "cold", reason: "account" }),
+      ])
+      expect(await router.getSessionCacheState("ses_restart")).toMatchObject({
+        sessionID: "ses_restart",
+        state: "cold",
+        reason: "account",
+      })
+    } finally {
+      emitSpy.mockRestore()
+      await manager.dispose()
+    }
+  })
 })

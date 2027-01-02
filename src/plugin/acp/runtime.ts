@@ -81,10 +81,13 @@ import type {
   FormGateway,
   McpCatalog,
   PermissionGateway,
+  SessionCacheReason,
+  SessionCacheState,
+  SessionCacheStateUpdate,
   SessionIdentity,
   SessionStore,
 } from "./ports"
-import { isPrimaryKey, sessionKeyId } from "./ports"
+import { isPrimaryKey, normalizeSessionCacheUpdate, sessionKeyId } from "./ports"
 import { mcpSignature } from "./mcp-mirror"
 import type { AuxiliaryToolGuard } from "./aux-guard"
 import type { VerifiedWindow } from "./verified-window"
@@ -118,6 +121,13 @@ export const REPLAY_TIMEOUT_MS = 60_000
  * failure once. Injectable via `AcpRuntimeOptions.loadRetryDelayMs` for tests.
  */
 export const LOAD_RETRY_DELAY_MS = 500
+
+/**
+ * Default inactivity window (ms) after which a warm primary session is marked
+ * cold (reason: "ttl") in local cache-state tracking. Matches Anthropic's
+ * strict 5-minute TTL and Gemini's documented 5-minute baseline minimum.
+ */
+export const DEFAULT_CACHE_TTL_MS = 5 * 60_000
 
 /**
  * Suffix appended to warm in-place compaction prompts to instruct agy not to
@@ -238,6 +248,12 @@ export interface AcpRuntimeOptions {
   // Delay (ms) before retrying a transient cold-start session/load failure
   // once. Defaults to LOAD_RETRY_DELAY_MS (500 ms); tests inject 0.
   loadRetryDelayMs?: number
+  // Local inactivity TTL (ms) before a warm primary session is emitted as
+  // cold (reason: "ttl"). Defaults to DEFAULT_CACHE_TTL_MS (5 minutes); 0 disables.
+  cacheTtlMs?: number
+  // Called with a batch of session cache-state transitions (warm / cold).
+  // Fail-open: callback errors never interrupt turns or lifecycle cleanup.
+  onSessionCacheStateChange?: (updates: SessionCacheStateUpdate[]) => void
   // Tool exposure resolved from acp_tool_expose / acp_tool_expose_allowlist.
   // When enabled with a non-empty allowlist, a single opencode-tools bridge
   // server is appended to every resolved MCP list. When bridgeUrl and
@@ -395,6 +411,10 @@ export class AcpRuntime {
   private readonly forms: FormGateway | undefined
   private readonly permissionWaitMs: number
   private readonly loadRetryDelayMs: number
+  private readonly cacheTtlMs: number
+  private readonly onSessionCacheStateChange?: (updates: SessionCacheStateUpdate[]) => void
+  private readonly sessionCacheStates = new Map<string, SessionCacheState>()
+  private readonly cacheTtlTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly registry: ChildRegistry
   private connection: AcpConnection | null = null
   private auxiliaryConnection: AcpConnection | null = null
@@ -520,6 +540,11 @@ export class AcpRuntime {
       opts.loadRetryDelayMs !== undefined && opts.loadRetryDelayMs >= 0
         ? opts.loadRetryDelayMs
         : LOAD_RETRY_DELAY_MS
+    this.cacheTtlMs =
+      opts.cacheTtlMs !== undefined && opts.cacheTtlMs >= 0
+        ? opts.cacheTtlMs
+        : DEFAULT_CACHE_TTL_MS
+    this.onSessionCacheStateChange = opts.onSessionCacheStateChange
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
     this.onNotice = opts.onNotice
@@ -2150,6 +2175,11 @@ export class AcpRuntime {
         })
         throw error
       }
+      if (isPrimaryKey(input.key)) {
+        this.setSessionCacheStates([
+          { sessionID: input.key.openCodeSessionID, state: "warm", updatedAt: Date.now() },
+        ])
+      }
     }
   }
 
@@ -2222,6 +2252,7 @@ export class AcpRuntime {
     }
     if (scope === "all" || scope === "primary") {
       this.pendingInPlaceCompactions.delete(openCodeSessionID)
+      this.markSessionCold(openCodeSessionID, "reset")
     }
     void this.forms?.cancelAll(openCodeSessionID).catch((error) => {
       this.onDiagnostic("warn", "ACP: failed to cancel pending forms", {
@@ -2247,6 +2278,10 @@ export class AcpRuntime {
    * removal failures log a warning and are otherwise ignored.
    */
   private invalidateAllSessions(): void {
+    const affected = new Set<string>(this.sessionCacheStates.keys())
+    for (const openCodeSessionID of this.sessionOpenCodeIDs.values()) {
+      affected.add(openCodeSessionID)
+    }
     this.sessionMap.invalidateAll()
     for (const keyID of this.sessionOpenCodeIDs.keys()) {
       void this.store.remove(keyID).catch((error) => {
@@ -2265,6 +2300,12 @@ export class AcpRuntime {
     // so no stale load or per-session config tracking may survive it.
     this.clearConnectionState(this.connection)
     this.clearConnectionState(this.auxiliaryConnection)
+    if (affected.size > 0) {
+      const updatedAt = Date.now()
+      this.setSessionCacheStates(
+        [...affected].map((sessionID) => ({ sessionID, state: "cold", reason: "reset", updatedAt })),
+      )
+    }
   }
 
   private createCancelSender(
@@ -2682,6 +2723,7 @@ export class AcpRuntime {
     if (UUID_RE.test(pending.preSnapshotID)) this.pendingPruneIDs.add(pending.preSnapshotID)
     this.sessionMap.delete(primaryKeyID)
     this.sessionOpenCodeIDs.delete(primaryKeyID)
+    this.markSessionCold(openCodeSessionID, "reset")
     this.onDiagnostic("warn", "ACP: in-place compaction rollback failed; invalidated primary mapping", {
       keyID: primaryKeyID,
       openCodeSessionID,
@@ -2934,21 +2976,32 @@ export class AcpRuntime {
     }
   }
 
-  async close(): Promise<void> {
+  async close(reason: "idle" | "closed" = "closed"): Promise<void> {
     this.removeIsolatedDir()
     this.primaryForkCount = 0
     this.activeCompactionAgySessionIds.clear()
     this.pendingInPlaceCompactions.clear()
-    if (this.connection !== null) {
+    const affected = this.openCodeSessionsOnConnection(this.connection)
+    const conn = this.connection
+    if (conn !== null) {
       try {
-        await this.connection.close()
+        await conn.close()
         this.onDiagnostic("debug", "ACP child closed")
       } catch (error) {
         this.onDiagnostic("warn", "ACP child close failed", {
           error: String(error),
         })
       }
-      this.connection = null
+      this.clearConnectionState(conn)
+      if (this.connection === conn) {
+        this.connection = null
+      }
+    }
+    if (affected.length > 0) {
+      const updatedAt = Date.now()
+      this.setSessionCacheStates(
+        affected.map((sessionID) => ({ sessionID, state: "cold", reason, updatedAt })),
+      )
     }
     this.releaseSlot()
   }
@@ -3039,10 +3092,13 @@ export class AcpRuntime {
         })
       }
     }
+    const primaryConn = this.connection
+    const auxConn = this.auxiliaryConnection
+    const affected = this.openCodeSessionsOnConnection(primaryConn)
     this.removeIsolatedDir()
-    if (this.connection !== null) {
+    if (primaryConn !== null) {
       try {
-        await this.connection.close()
+        await primaryConn.close()
         this.onDiagnostic("debug", "ACP child closed")
       } catch (error) {
         this.onDiagnostic("warn", "ACP child close failed", {
@@ -3051,9 +3107,9 @@ export class AcpRuntime {
       }
       this.connection = null
     }
-    if (this.auxiliaryConnection !== null) {
+    if (auxConn !== null) {
       try {
-        await this.auxiliaryConnection.close()
+        await auxConn.close()
         this.onDiagnostic("debug", "ACP auxiliary child closed")
       } catch (error) {
         this.onDiagnostic("warn", "ACP auxiliary child close failed", {
@@ -3070,8 +3126,15 @@ export class AcpRuntime {
     this.pendingInPlaceCompactions.clear()
     // The connections (and every agy session they held) are disposed, so drop
     // all per-connection load and config tracking.
-    this.clearConnectionState(this.connection)
-    this.clearConnectionState(this.auxiliaryConnection)
+    this.clearConnectionState(primaryConn)
+    this.clearConnectionState(auxConn)
+    this.clearCacheTtlTimers()
+    if (affected.length > 0) {
+      const updatedAt = Date.now()
+      this.setSessionCacheStates(
+        affected.map((sessionID) => ({ sessionID, state: "cold", reason: "closed", updatedAt })),
+      )
+    }
   }
 
   private armIdleTimer(): void {
@@ -3096,7 +3159,7 @@ export class AcpRuntime {
     }
     this.clearIdleTimer()
     if (this.connection !== null) {
-      void this.close()
+      void this.close("idle")
         .then(() => {
           if (this.config.revertPruneOnRecycle === true) {
             this.pruneExpiredSessions()
@@ -3208,12 +3271,19 @@ export class AcpRuntime {
       this.activityCount = 0
       this.armIdleTimer()
       connection.process.exited().then(() => {
+        const affected = this.openCodeSessionsOnConnection(connection)
         this.removeIsolatedDir()
         this.releaseSlot()
         this.clearConnectionState(connection)
         if (this.connection === connection) {
           this.connection = null
           this.primaryForkCount = 0
+        }
+        if (affected.length > 0) {
+          const updatedAt = Date.now()
+          this.setSessionCacheStates(
+            affected.map((sessionID) => ({ sessionID, state: "cold", reason: "closed", updatedAt })),
+          )
         }
       })
       return connection
@@ -3445,6 +3515,94 @@ export class AcpRuntime {
       this.appliedConfig.set(conn, map)
     }
     return map
+  }
+
+  getSessionCacheState(openCodeSessionID: string): SessionCacheState | undefined {
+    return this.sessionCacheStates.get(openCodeSessionID)
+  }
+
+  markSessionCold(openCodeSessionID: string, reason: SessionCacheReason): void {
+    this.setSessionCacheStates([
+      { sessionID: openCodeSessionID, state: "cold", reason, updatedAt: Date.now() },
+    ])
+  }
+
+  private openCodeSessionsOnConnection(conn: AcpConnection | null): string[] {
+    const affected = new Set<string>()
+    if (conn !== null) {
+      const loaded = this.loadedSessions.get(conn)
+      if (loaded !== undefined) {
+        for (const agySessionId of loaded) {
+          if (this.auxAgySessionIds.has(agySessionId)) continue
+          const openCodeSessionID = this.agyToOpenCodeSession.get(agySessionId)
+          if (openCodeSessionID !== undefined) affected.add(openCodeSessionID)
+        }
+      }
+    }
+    if (conn === this.connection) {
+      for (const [sessionID, state] of this.sessionCacheStates) {
+        if (state.state === "warm") affected.add(sessionID)
+      }
+    }
+    return [...affected]
+  }
+
+  private clearCacheTtlTimer(sessionID: string): void {
+    const existing = this.cacheTtlTimers.get(sessionID)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      this.cacheTtlTimers.delete(sessionID)
+    }
+  }
+
+  private clearCacheTtlTimers(): void {
+    for (const timer of this.cacheTtlTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.cacheTtlTimers.clear()
+  }
+
+  private setSessionCacheStates(updates: SessionCacheStateUpdate[]): void {
+    if (updates.length === 0) return
+    const emitted: SessionCacheStateUpdate[] = []
+    for (const update of updates) {
+      const next = normalizeSessionCacheUpdate(update)
+      const prev = this.sessionCacheStates.get(update.sessionID)
+      this.sessionCacheStates.set(update.sessionID, next)
+      if (next.state === "warm") {
+        this.clearCacheTtlTimer(update.sessionID)
+        if (this.cacheTtlMs > 0 && !this.disposed) {
+          const timer = setTimeout(() => {
+            this.cacheTtlTimers.delete(update.sessionID)
+            const current = this.sessionCacheStates.get(update.sessionID)
+            if (current?.state === "warm") {
+              this.setSessionCacheStates([
+                { sessionID: update.sessionID, state: "cold", reason: "ttl", updatedAt: Date.now() },
+              ])
+            }
+          }, this.cacheTtlMs)
+          timer.unref?.()
+          this.cacheTtlTimers.set(update.sessionID, timer)
+        }
+      } else {
+        this.clearCacheTtlTimer(update.sessionID)
+      }
+      const changed =
+        prev === undefined ||
+        prev.state !== next.state ||
+        (prev.state === "cold" && next.state === "cold" && prev.reason !== next.reason)
+      if (changed) {
+        emitted.push(update)
+      }
+    }
+    if (emitted.length === 0 || this.onSessionCacheStateChange === undefined) return
+    try {
+      this.onSessionCacheStateChange(emitted)
+    } catch (error) {
+      this.onDiagnostic("debug", "ACP: onSessionCacheStateChange callback failed", {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
   }
 
   private clearConnectionState(conn: AcpConnection | null): void {

@@ -381,6 +381,7 @@ describe("AntigravityDashboardRpc v3 surface", () => {
       "settingsSave",
       "migrate",
       "doctor",
+      "sessionCacheState",
     ]
     const methods = (AntigravityDashboardRpc as { methods: Record<string, unknown> }).methods
     expect(Object.keys(methods).sort()).toEqual([...expected].sort())
@@ -1778,5 +1779,46 @@ describe("extractLoginVerification and login verification URL surfacing", () => 
     expect(complete.manualCommand).toBe(`HOME="${workHome}" agy login --no-browser`)
     expect(JSON.stringify(complete)).not.toContain("reauth-raw-leak")
     expect(JSON.stringify(complete)).not.toContain("REAUTH-SECRET")
+  })
+
+  it("exposes sessionCacheState snapshot handler and emits sessionCacheStateChanged batches", async () => {
+    const services = makeServices()
+    const routerWithCache = Object.assign(services.router, {
+      getSessionCacheState: vi.fn().mockResolvedValue({ sessionID: "ses_rpc", state: "cold", reason: "restart" }),
+    })
+    services.router = routerWithCache
+    const emit = vi.fn().mockResolvedValue(undefined)
+    let capturedHandlers: Record<string, (input: unknown, context: unknown) => Promise<unknown>> | undefined
+    const ctx = {
+      rpc: {
+        register: vi.fn().mockImplementation(async (_def: unknown, handlers: typeof capturedHandlers) => {
+          capturedHandlers = handlers
+          return {
+            dispose: vi.fn().mockResolvedValue(undefined),
+            events: { emit },
+          }
+        }),
+      },
+    }
+    const { registerDashboardRpc } = await import("./dashboard-rpc")
+    const registered = await registerDashboardRpc(
+      ctx as Parameters<typeof registerDashboardRpc>[0],
+      services as unknown as Parameters<typeof registerDashboardRpc>[1],
+    )
+    const snapshot = await call<{ sessionID: string; state: string; reason?: string }>(
+      capturedHandlers!,
+      "sessionCacheState",
+      { sessionID: "ses_rpc" },
+    )
+    expect(snapshot).toEqual({ sessionID: "ses_rpc", state: "cold", reason: "restart" })
+    expect(routerWithCache.getSessionCacheState).toHaveBeenCalledWith("ses_rpc")
+
+    registered.emitSessionCacheStateChanged([
+      { sessionID: "ses_rpc", state: "cold", reason: "ttl", updatedAt: 12345 },
+    ])
+    expect(emit).toHaveBeenCalledWith("sessionCacheStateChanged", {
+      updates: [{ sessionID: "ses_rpc", state: "cold", reason: "ttl", updatedAt: 12345 }],
+    })
+    await registered.dispose()
   })
 })
