@@ -72,15 +72,11 @@ jobs:
         with:
           args: 'check scripts'
 
-      - name: Governance verification (full pipeline)
+      - name: Governance verification (full pipeline, includes npm audit)
         run: python3 scripts/verify_pipeline.py
 
       - name: Build
         run: npm run build
-
-      - name: Dependency audit (advisory)
-        continue-on-error: true
-        run: npm audit --omit=dev --audit-level=high
 
       - name: Verify npm package with latest OpenCode release
         timeout-minutes: 10
