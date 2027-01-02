@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/opencode-antigravity-provider)](https://www.npmjs.com/package/opencode-antigravity-provider)
 [![CI](https://github.com/SuperBypassUdinnn/opencode-antigravity-provider/actions/workflows/ci.yml/badge.svg)](https://github.com/SuperBypassUdinnn/opencode-antigravity-provider/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![OpenCode](https://img.shields.io/badge/OpenCode-v2.6.7%2B-18181b)](https://opencode.ai)
+[![OpenCode](https://img.shields.io/badge/OpenCode-v2.7.0%2B-18181b)](https://opencode.ai)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933)](https://nodejs.org)
 
 Use your Google Antigravity models inside [OpenCode](https://opencode.ai) through
@@ -19,12 +19,15 @@ in-place compaction, and a single-owner MCP bridge.
 
 > [!TIP]
 > **Best experience on the OpenCode fork:** This plugin works out of the box on
-> official upstream OpenCode `2.6.7+` (text tool narration + native MCP
-> mirroring), and works even better on the companion OpenCode fork
+> official upstream OpenCode `2.7.0+`, which now renders native tool cards
+> (`LanguageModelV3`), applies `#57044` cross-provider history safety, supports
+> action-aware narration (`acp_tool_display`), reloads Tier 1 settings live, and
+> offers opt-in host-tool round-trip bridging. The companion OpenCode fork
 > ([`SuperBypassUdinnn/opencode`](https://github.com/SuperBypassUdinnn/opencode) ·
-> [latest releases](https://github.com/SuperBypassUdinnn/opencode/releases/latest)),
-> which unlocks native tool cards with diffs, the single-owner MCP bridge, live
-> session cache state, interactive question forms, and subagent shadow sessions.
+> [latest releases](https://github.com/SuperBypassUdinnn/opencode/releases/latest))
+> still unlocks the additional host-level capabilities: structured edit diff
+> cards, progressive mid-turn usage, MCP resources and prompts, interactive
+> question forms, shadow subagents, and live cache-state badges.
 > See [Stock OpenCode vs. Fork](#stock-opencode-vs-opencode-fork) for details.
 
 ## Why ACP-Only?
@@ -46,7 +49,7 @@ flowchart LR
 
 ### Prerequisites
 
-- **[OpenCode](https://opencode.ai)** `2.6.7+` (required for `http.request` `event.response`)
+- **[OpenCode](https://opencode.ai)** `2.7.0+` (required for `http.request` `event.response`)
 - **Node.js** `20+`
 - **[Google Antigravity CLI (`agy`)](https://antigravity.google/docs/cli/acp/)** `1.5.22+` (`1.6.5+` recommended for bridged MCP, `--gemini-dir` isolation, and revert checkpoints)
 
@@ -128,19 +131,19 @@ Open `/models` and choose any **`antigravity-provider/*`** model (for example
 ## Stock OpenCode vs. OpenCode Fork
 
 `opencode-antigravity-provider` works out of the box on stock upstream OpenCode
-`2.6.7+`. For the best experience, pair it with the companion OpenCode fork
+`2.7.0+`. For the best experience, pair it with the companion OpenCode fork
 ([`SuperBypassUdinnn/opencode`](https://github.com/SuperBypassUdinnn/opencode) ·
 [latest releases](https://github.com/SuperBypassUdinnn/opencode/releases/latest)),
 which unlocks additional host-level capabilities:
 
-| Capability | Stock Upstream OpenCode (`2.6.7+`) | Companion OpenCode Fork |
+| Capability | Stock Upstream OpenCode (`2.7.0+`) | Companion OpenCode Fork |
 | --- | --- | --- |
 | ACP inference, multi-account isolation, `/ag` dashboard, quota, Doctor | Supported | Supported |
-| OpenCode MCP servers (`acp_mcp_transport: "auto"`) | Automatic `"native"` MCP mirroring | Single-owner loopback `"bridge"` (`tools`, `resources`, `prompts`) |
-| Tool call rendering | Clean text narration (`summary` / `full` / `off`) | Native display-only tool cards with minimal unified diffs |
+| OpenCode MCP servers (`acp_mcp_transport: "auto"`) | Automatic `"native"` MCP mirroring; explicit `"bridge"` tools-only via round-trip adapter | Single-owner loopback `"bridge"` (`tools`, `resources`, `prompts`) |
+| Tool call rendering | Native tool cards via `LanguageModelV3` (`providerExecuted: true`) with `acp_tool_display` narration escape hatch | Native display-only tool cards with minimal unified diffs |
 | Interactive `ask_question` forms | Automatic numbered text fallback | Native OpenCode interactive form prompts |
 | Live session cache state (`warm` / `cold · reason`) | Standard historical `% cached` | Reactive live sidebar & footer labels (no new turn required) |
-| Subagent shadow sessions & Mode A `policy-enforcer` guards | Locked / disabled safely in Settings | Supported (`ctx.session.tool` + read-only external sessions) |
+| Subagent shadow sessions & Mode A `policy-enforcer` guards | Mode A native subagent guard unlocked via round-trip bridge; shadow subagent sessions locked | Supported (`ctx.session.tool` + read-only external sessions) |
 | `/auth` & `/models` account picker hooks | Standard `/ag` & `/ag-account` commands | Native `/auth`, `/models` `filterModel`, and `ui.model.set` |
 
 When running on stock upstream OpenCode, the main `/ag` dashboard displays a

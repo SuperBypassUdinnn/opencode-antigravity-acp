@@ -50,8 +50,11 @@ src/
 │                         # index.ts package entrypoint; tui.ts + tui/ dashboard
 └── plugin/
     ├── acp/              # ACP transport, runtime, session map, catalog, limits, elicitation, tool display, host/ adapters
+    │   └── aisdk/        # AISDK LanguageModelV3 adapter: prompt-converter, stream-adapter, language-model,
+    │   │                 # history-sanitizer (#57044), round-trip-coordinator, round-trip-adapter
     ├── compaction/       # Compaction alignment, validation, soft-error detection
     ├── config/           # Registry, Zod schema, loader, writer, models, updaters
+    │   └── live-config.ts  # Tier 1 zero-cache-miss LiveConfigRef hot-reload
     ├── deid/             # Vendored vault/engine, outbound/inbound transforms, scanner, strict watch, hooks shim
     ├── expose/           # V1 allowlist, shared guards, loopback host server, stdio proxy, bridge builder, capabilities/
     ├── migration/        # Legacy account backup and purge
@@ -88,6 +91,103 @@ src/
 1. **Setup:** `AntigravityV2Plugin.setup` loads config, caps concurrent children, probes `agy` presence, runs `runStartup`, builds profile manager/router/services/dashboard RPC, registers a single `ctx.mcp.transform` observer, starts `LocalToolBridgeServer` when enabled on a compatible host (configuring the Mode A policy-enforcer guard on the manager), and wires `http.request` and `context` hooks.
 2. **Dispatch:** `ProfileRequestRouter.fetch` resolves the session profile and calls `AcpTransport.fetch`; `SseSynthesizer` streams frames incrementally, model selection composes family + variant tier via `session/set_model`, and final usage derives from attributed `usage_update` occupancy. See [tool-display-and-bridge.md](architecture/tool-display-and-bridge.md).
 3. **Tools & auxiliary calls:** Built-in `agy` tools go through `ctx.permission.assert`; bridged `opencode-tools` calls run via `ctx.session.tool.execute` with a single OpenCode permission prompt. Auxiliary calls stay isolated and tool-free.
+
+## Stock Upstream Dual Path and AISDK LanguageModelV3 (v0.2.0)
+
+### Dual-path host selection
+
+At setup the plugin classifies the OpenCode host by structural detection of
+`ctx.session.toolPart` and `ctx.session.tool`:
+
+- **Fork hosts** (either API present): stay on the existing `http.request` +
+  `SseSynthesizer` path through `ProfileRequestRouter.fetch()` with
+  `ctx.session.toolPart` native parts and direct `ctx.session.tool` execution.
+  `acp_tool_display: "narration"` forces text narration instead; `"auto"` and
+  `"native"` preserve native behavior.
+- **Stock upstream OpenCode `2.7.0+` hosts** (neither API present): route model
+  requests through `ctx.aisdk.hook("language", ...)` scoped to
+  `{ providerID: "antigravity-provider" }`, which attaches `AcpLanguageModelV3`
+  when `acp_tool_display` is not `"narration"` or the stock round-trip bridge is
+  active. `acp_tool_display: "narration"` with an inactive bridge bypasses
+  `LanguageModelV3` and falls back to `http.request` + `SseSynthesizer` text
+  narration.
+
+### Direct structured turn seam
+
+To avoid double-serializing prompts (converting `LanguageModelV3Prompt` to fake
+Gemini JSON and re-parsing synthetic SSE), both paths share a direct structured
+turn seam:
+
+- `ProfileRequestRouter.resolveTurnStack(sessionID, modelId)` runs the same
+  profile resolution, persistent bench enforcement, and per-model stack lookup
+  as `fetch()`, returning `{ profile, stack }`, and is exposed through
+  `active-router.ts` alongside `activeFetch`.
+- `AcpTransport.startStructuredTurn(params, sink)` accepts parsed
+  `{ modelId, contents, systemPrompt, headers, signal }` and runs the shared
+  turn setup (`identity.resolve`, `acp_aux_requests === "skip"` rejection,
+  `composeAcpModelId`, `resolveAcpThoughtLevel`, `resolveAcpMode`,
+  `parseCompactionEpochHeader`, `cwdForSession`, `runtime.startTurn`,
+  `recordVerifiedWindow`, `subagentSessions?.onParentTurnEnd`), returning the
+  structured turn session. `AcpTransport.fetch()` delegates to this helper so
+  business logic is never duplicated.
+
+### `src/plugin/acp/aisdk/` modules
+
+- `prompt-converter.ts`: `convertV3PromptToGemini` converts a
+  `LanguageModelV3Prompt` into `{ systemPrompt?, contents: GeminiContent[] }`,
+  handling `system`/`user`/`assistant`/`tool` roles, `file` parts as
+  `inlineData`, `reasoning` parts as `thought: true`, and `tool-call` /
+  `tool-result` parts as `functionCall` / `functionResponse` so
+  `AcpSessionMap` fingerprints stay stable across turn strategies.
+- `stream-adapter.ts`: `AcpV3StreamAdapter` owns the per-step
+  `LanguageModelV3StreamPart` emission lifecycle — text/reasoning blocks with
+  deterministic monotonic IDs, native tool parts (`providerExecuted: true`) with
+  per-`toolCallId` name locking and bridged-call deduplication, action-aware
+  output formatting (`edit` unified diffs, `todowrite` ASCII checklists), and
+  occupancy-derived usage on turn completion.
+- `language-model.ts`: `createAcpLanguageModelV3` implements `LanguageModelV3`
+  (`specificationVersion: "v3"`, `provider: "antigravity-provider"`), wrapping
+  `doStream`/`doGenerate` over the structured turn seam and wiring
+  `ReadableStream.cancel()` to `handle.cancel?.()`.
+- `history-sanitizer.ts`: `sanitizeProviderExecutedHistory` is the pure
+  surgical sanitizer for `anomalyco/opencode#57044`, converting Antigravity
+  `providerExecuted` tool parts into bounded text summaries on cross-provider
+  switches and auxiliary (`compaction`, `title`, `generate`) requests.
+- `round-trip-coordinator.ts`: `RoundTripCoordinator` is a per-session
+  turn-bridge state machine managing suspended host-tool calls, 25 ms
+  micro-batch coalescing (max 8 calls), resume matching, and fail-closed teardown
+  across the five anti-deadlock failure modes.
+- `round-trip-adapter.ts`: `createRoundTripSessionToolAdapter` implements
+  `SessionToolAPI` (`definitions()` + `execute()`) backed by live session tool
+  snapshots and `RoundTripCoordinator`.
+
+### Action-aware tool narration
+
+`formatStructuredToolNarration` (with `formatStructuredToolFailure`) produces
+distinct action + target lines per `toolCallId` (`[tool] read <path>`,
+`[tool] write <path>`, `[tool] edit <path>`, `[tool] shell <command>`,
+`[tool] mcp <server>/<tool>`, `[tool] todowrite (<N> items)`, etc.) for both
+`summary` (one concise line per call, capped at 100 chars) and `full` (every
+distinct `toolCallId`/`status` transition with bounded detail) modes. A
+per-`toolCallId` identity cache retains the canonical action across sparse
+`tool_call_update` frames, fixing the prior defect where distinct tools sharing
+a generic `File <path>` title narrated identically and where `full`-mode
+dedup dropped distinct calls.
+
+### Tier 1 zero-cache-miss live config reload
+
+`src/plugin/config/live-config.ts` provides `createLiveConfigRef`, a
+`LiveConfigRef` (`current()`, `refresh()`, `subscribe()`) that tracks the user
+and project config file fingerprint (`mtimeMs` + `size`) and calls
+`loadConfigState` only when changed or on explicit `refresh()`. `src/v2.ts`
+refreshes it immediately on `SettingsService.save()` (via an `onSaved` hook).
+All Tier 1 keys (`acp_tool_display`, `acp_tool_narration`,
+`acp_permission_fallback`, `acp_compaction_strategy`, `acp_thought_level`,
+`acp_aux_requests`, `acp_max_concurrent_children`, `acp_revert_*`,
+`acp_subagent_shadow_sessions`, `acp_native_*_guard/allowlist`) apply on the
+very next turn with zero restart, zero agy respawn, and zero prompt-cache-miss
+risk. Tier 2/3 keys mark `restartPending` in `SettingsService` so they never
+silently recycle warm sessions.
 
 ## MCP Transport: Bridge vs Native
 
