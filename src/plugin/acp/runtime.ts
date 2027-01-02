@@ -123,11 +123,30 @@ export const REPLAY_TIMEOUT_MS = 60_000
 export const LOAD_RETRY_DELAY_MS = 500
 
 /**
- * Default inactivity window (ms) after which a warm primary session is marked
- * cold (reason: "ttl") in local cache-state tracking. Matches Anthropic's
- * strict 5-minute TTL and Gemini's documented 5-minute baseline minimum.
+ * Default inactivity TTL (ms) for Claude models before a warm primary session
+ * is marked cold (reason: "ttl"), matching Anthropic's 5-minute cache TTL.
  */
-export const DEFAULT_CACHE_TTL_MS = 5 * 60_000
+export const DEFAULT_CLAUDE_CACHE_TTL_MS = 5 * 60_000
+
+/**
+ * Default inactivity TTL (ms) for Gemini models before a warm primary session
+ * is marked cold (reason: "ttl"), matching Gemini's server-side implicit/explicit
+ * cache lifetime (empirically ~97% hit rate through 60 minutes).
+ */
+export const DEFAULT_GEMINI_CACHE_TTL_MS = 60 * 60_000
+
+/**
+ * Resolve the cache inactivity TTL (ms) for a session's last committed model.
+ * An explicit `overrideMs` (including `0` to disable TTL expiry) always wins;
+ * otherwise Claude models use 5 minutes and Gemini models use 60 minutes.
+ */
+export function resolveCacheTtlMs(modelId: string | undefined, overrideMs?: number): number {
+  if (overrideMs !== undefined) return overrideMs
+  if (modelId !== undefined && /^claude\b/i.test(modelId)) {
+    return DEFAULT_CLAUDE_CACHE_TTL_MS
+  }
+  return DEFAULT_GEMINI_CACHE_TTL_MS
+}
 
 /**
  * Suffix appended to warm in-place compaction prompts to instruct agy not to
@@ -249,7 +268,8 @@ export interface AcpRuntimeOptions {
   // once. Defaults to LOAD_RETRY_DELAY_MS (500 ms); tests inject 0.
   loadRetryDelayMs?: number
   // Local inactivity TTL (ms) before a warm primary session is emitted as
-  // cold (reason: "ttl"). Defaults to DEFAULT_CACHE_TTL_MS (5 minutes); 0 disables.
+  // cold (reason: "ttl"). When omitted, uses model-aware defaults via
+  // resolveCacheTtlMs (60 min Gemini, 5 min Claude); 0 disables.
   cacheTtlMs?: number
   // Called with a batch of session cache-state transitions (warm / cold).
   // Fail-open: callback errors never interrupt turns or lifecycle cleanup.
@@ -411,9 +431,10 @@ export class AcpRuntime {
   private readonly forms: FormGateway | undefined
   private readonly permissionWaitMs: number
   private readonly loadRetryDelayMs: number
-  private readonly cacheTtlMs: number
+  private readonly cacheTtlMsOverride: number | undefined
   private readonly onSessionCacheStateChange?: (updates: SessionCacheStateUpdate[]) => void
   private readonly sessionCacheStates = new Map<string, SessionCacheState>()
+  private readonly sessionLastModelId = new Map<string, string>()
   private readonly cacheTtlTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly registry: ChildRegistry
   private connection: AcpConnection | null = null
@@ -540,10 +561,10 @@ export class AcpRuntime {
       opts.loadRetryDelayMs !== undefined && opts.loadRetryDelayMs >= 0
         ? opts.loadRetryDelayMs
         : LOAD_RETRY_DELAY_MS
-    this.cacheTtlMs =
+    this.cacheTtlMsOverride =
       opts.cacheTtlMs !== undefined && opts.cacheTtlMs >= 0
         ? opts.cacheTtlMs
-        : DEFAULT_CACHE_TTL_MS
+        : undefined
     this.onSessionCacheStateChange = opts.onSessionCacheStateChange
     this.registry = opts.registry ?? childRegistry
     this.onDiagnostic = opts.onDiagnostic ?? (() => {})
@@ -2176,6 +2197,7 @@ export class AcpRuntime {
         throw error
       }
       if (isPrimaryKey(input.key)) {
+        this.sessionLastModelId.set(input.key.openCodeSessionID, mapped.modelId)
         this.setSessionCacheStates([
           { sessionID: input.key.openCodeSessionID, state: "warm", updatedAt: Date.now() },
         ])
@@ -2984,6 +3006,13 @@ export class AcpRuntime {
     const affected = this.openCodeSessionsOnConnection(this.connection)
     const conn = this.connection
     if (conn !== null) {
+      // Clear per-connection session tracking before closing the child so the
+      // `exited()` handler does not race and emit a duplicate `cold/closed`
+      // transition for a planned idle recycle.
+      this.clearConnectionState(conn)
+      if (this.connection === conn) {
+        this.connection = null
+      }
       try {
         await conn.close()
         this.onDiagnostic("debug", "ACP child closed")
@@ -2992,12 +3021,13 @@ export class AcpRuntime {
           error: String(error),
         })
       }
-      this.clearConnectionState(conn)
-      if (this.connection === conn) {
-        this.connection = null
-      }
     }
-    if (affected.length > 0) {
+    // On persistent roots (managed/custom/inherit), an idle child recycle
+    // keeps agy's conversation DB intact and resumes via session/load, where
+    // server-side prompt cache stays warm under its model-aware TTL. Isolated
+    // roots delete their temp dir on close, forcing replayFresh.
+    const markColdOnClose = reason !== "idle" || this.config.mcpScope === "isolated"
+    if (markColdOnClose && affected.length > 0) {
       const updatedAt = Date.now()
       this.setSessionCacheStates(
         affected.map((sessionID) => ({ sessionID, state: "cold", reason, updatedAt })),
@@ -3571,7 +3601,11 @@ export class AcpRuntime {
       this.sessionCacheStates.set(update.sessionID, next)
       if (next.state === "warm") {
         this.clearCacheTtlTimer(update.sessionID)
-        if (this.cacheTtlMs > 0 && !this.disposed) {
+        const ttlMs = resolveCacheTtlMs(
+          this.sessionLastModelId.get(update.sessionID),
+          this.cacheTtlMsOverride,
+        )
+        if (ttlMs > 0 && !this.disposed) {
           const timer = setTimeout(() => {
             this.cacheTtlTimers.delete(update.sessionID)
             const current = this.sessionCacheStates.get(update.sessionID)
@@ -3580,7 +3614,7 @@ export class AcpRuntime {
                 { sessionID: update.sessionID, state: "cold", reason: "ttl", updatedAt: Date.now() },
               ])
             }
-          }, this.cacheTtlMs)
+          }, ttlMs)
           timer.unref?.()
           this.cacheTtlTimers.set(update.sessionID, timer)
         }
