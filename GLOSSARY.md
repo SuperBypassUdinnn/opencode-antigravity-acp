@@ -160,3 +160,65 @@ deterministic `PreToolUse` policy; currently the Mode A native subagent guard.
 native `invoke_subagent` in every Mode A conversation with remediation to the
 bridged `opencode-tools` `subagent` tool, except for an allowlisted mapped
 conversation (never inherited by children).
+
+**AISDK LanguageModelV3 path**: The stock upstream OpenCode inference path that
+registers `AcpLanguageModelV3` through `ctx.aisdk.hook("language")` (scoped to
+`{ providerID: ACP_PROVIDER_ID }`), converting `LanguageModelV3Prompt` into
+Gemini contents and streaming ACP turn results as `LanguageModelV3StreamPart`
+events. Active on stock upstream OpenCode `2.7.0+` when `acp_tool_display` is
+not `"narration"` or the round-trip tool bridge is active; `"narration"` with
+the bridge inactive bypasses it entirely for the `http.request` SSE escape
+hatch. Coexists with the fork `http.request` Gemini SSE path, which fork hosts
+keep unchanged with `ctx.session.toolPart` and direct `ctx.session.tool`.
+_Avoid_ "the default path" or "the new adapter" when the path itself is meant;
+name the AISDK LanguageModelV3 path.
+
+**History sanitizer**: The unscoped global guard for `anomalyco/opencode#57044`
+registered without a `providerID` filter on the `context`, `compaction`,
+`title`, and `generate` hooks. When history targets a non-Antigravity provider
+or an auxiliary request kind (`compaction`, `title`, `generate`), it converts
+Antigravity `providerExecuted: true` tool parts into bounded text summaries
+(`[Previous tool: <name>(<brief redacted input <= 120 chars>) -> <status>:
+<truncated output <= 300 chars>]`) before handing history to other providers or
+auxiliary sessions. The fast path returns immediately when no
+`providerExecuted === true` part exists. Foreign provider native tool parts and
+regular OpenCode tool calls (`providerExecuted !== true`) are never modified.
+_Avoid_ "history cleaner" or "part stripper"; sanitizer is the contract term.
+
+**Round-trip tool bridge**: The stock upstream host-tool execution path
+reusing `LocalToolBridgeServer`, `allowlist`, `HARD_DENYLIST`, and
+`policy-enforcer` through `RoundTripSessionToolAdapter` (`SessionToolAPI`) and
+`RoundTripCoordinator`. Exposed host tools are bridged over suspended loopback
+HTTP: `agy` posts to `LocalToolBridgeServer`, the call suspends with
+`finishReason: "tool-calls"` while OpenCode executes the host tool natively,
+and `tryResume` resolves the suspended promise with the tool result so `agy`
+resumes the same ACP turn to `finishReason: "stop"`. Fail-closed anti-deadlock
+guarantees cover mid-stream cancel, orphaned round-trips, session deletion,
+watchdog timeout, `agy` child failure, HTTP socket timeout, and plugin disposal.
+_Avoid_ "MCP mirror" for this path; the mirror passes MCP server configuration
+into agy sessions, while the round-trip tool bridge executes exposed OpenCode
+host tools.
+
+**Tool display mode (`acp_tool_display`)**: The `acp_tool_display` setting
+(`"auto"`, `"native"`, `"narration"`) selecting whether agy tool calls render
+as native tool parts (`providerExecuted: true`) via `ctx.session.toolPart` on
+fork hosts or `LanguageModelV3` on stock upstream, or as text narration through
+`acp_tool_narration`. Distinct from `acp_tool_narration`, which controls
+narration verbosity (`summary`/`full`/`off`) only; display mode chooses the
+mechanism, narration controls the verbosity. `"narration"` on stock upstream
+with the round-trip tool bridge inactive bypasses `LanguageModelV3` completely
+and falls back to the `http.request` SSE path.
+_Avoid_ conflating `acp_tool_display` with `acp_tool_narration`; they are
+separate settings.
+
+**Tier 1 live config reload**: The `LiveConfigRef` zero-cache-miss per-turn
+hot-reload of client and policy settings
+(`acp_tool_display`, `acp_tool_narration`, `acp_permission_fallback`,
+`acp_compaction_strategy`, `acp_thought_level`, `acp_aux_requests`,
+`acp_max_concurrent_children`, `acp_revert_*`, `acp_subagent_shadow_sessions`,
+`acp_native_*_guard/allowlist`) applied immediately on `SettingsService.save()`
+or user/project file mtime change. Tier 1 settings never alter `agy` spawn
+flags, MCP tool declarations, or prompt prefixes, so they take effect on the
+next turn with zero restart and zero prompt-cache-miss risk. Tier 2/3 settings
+mark `restartPending` in `SettingsService` instead.
+_Avoid_ "live reload" for Tier 2/3 settings that require a restart.
