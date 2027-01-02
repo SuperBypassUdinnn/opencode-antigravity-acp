@@ -747,7 +747,7 @@ describe("renderDashboardMenuView", () => {
       initialValue: undefined,
       repoUrl: "https://github.com/example/repo",
       noticeLines: ["Running on stock OpenCode. Select Upgrade to Fork above."],
-      theme: THEME,
+      theme: { ...THEME, textWarning: "#e5c07b" as never },
       onSelect,
       onOpenRepo,
       onCancel,
@@ -760,6 +760,17 @@ describe("renderDashboardMenuView", () => {
     expect(rendered).toContain("https://github.com/example/repo")
     expect(rendered).toContain("Running on stock OpenCode.")
     expect(rendered).toContain("repo")
+
+    const noticeBox = collectNodes(
+      node,
+      (n) =>
+        n.type === "box" &&
+        n.props.paddingTop === 1 &&
+        collectNodes(n, (c) => c.type === "text" && textOf(c).includes("Running on stock OpenCode.")).length > 0,
+    )[0]
+    expect(noticeBox).toBeDefined()
+    const noticeText = collectNodes(noticeBox, (c) => c.type === "text")[0]
+    expect(noticeText?.props.fg).toBe("#e5c07b")
 
     const link = collectNodes(node, (n) => n.type === "a")[0]
     expect(link?.props.href).toBe("https://github.com/example/repo")

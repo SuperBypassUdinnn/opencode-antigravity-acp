@@ -14,6 +14,7 @@ export const DIALOG_CARD_INSET = 3
 export interface DialogCardTheme {
   readonly textBase?: BadgeColor
   readonly textMuted?: BadgeColor
+  readonly textWarning?: BadgeColor
   readonly footerBg?: BadgeColor
   readonly actionPrimaryBg?: BadgeColor
   readonly actionPrimaryText?: BadgeColor
@@ -870,9 +871,13 @@ export function renderDashboardMenuView(props: {
             <text fg={props.theme?.textMuted} wrapMode="word">{line}</text>
           ))}
           {hasRepoUrl ? renderRepoLinkRow(props.repoUrl!, props.theme, props.onOpenRepo) : null}
-          {noticeLines.map((line) => (
-            <text fg={props.theme?.textBase} wrapMode="word">{line}</text>
-          ))}
+          {noticeLines.length > 0 ? (
+            <box flexDirection="column" paddingTop={creditLines.length > 0 || hasRepoUrl ? 1 : 0}>
+              {noticeLines.map((line) => (
+                <text fg={props.theme?.textWarning ?? props.theme?.textBase} wrapMode="word">{line}</text>
+              ))}
+            </box>
+          ) : null}
         </box>
       ) : null}
     </box>

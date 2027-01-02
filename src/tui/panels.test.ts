@@ -2804,10 +2804,11 @@ describe("restored regression suites (panels)", () => {
       },
     )
 
-    await showDoctor(ctx)
+    await showDoctor(ctx, { pageSize: 10 })
 
     expect(rpc.doctor).toHaveBeenCalledTimes(2)
     expect(ui.dialog.select).not.toHaveBeenCalled()
+    expect(ui.dialog.set).toHaveBeenCalledWith({ size: "medium", centered: true })
     expect(dialogSnapshots[0]).toContain("Doctor (1/3)")
     expect(dialogSnapshots[0]).toContain("refresh")
     expect(dialogSnapshots[0]).toContain("next")

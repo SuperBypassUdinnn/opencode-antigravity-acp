@@ -2453,7 +2453,7 @@ export function formatDoctorReport(report: DoctorReport, collectedAt?: number): 
   return lines.join("\n")
 }
 
-const DEFAULT_DOCTOR_PAGE_SIZE = 10
+const DEFAULT_DOCTOR_PAGE_SIZE = 20
 
 export interface PaginatedDoctorReport {
   readonly text: string
