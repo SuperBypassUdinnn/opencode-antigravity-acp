@@ -6,6 +6,7 @@ import type { BridgedCallTracker } from "../../expose/host-server"
 import type { AcpToolCallObservation, AcpToolContentBlock } from "../ports"
 import type { AcpTurnResult, AcpUpdate, AcpUsageTokens } from "../types"
 import type { VerifiedWindow } from "../verified-window"
+import { ROUND_TRIP_MAX_BUFFERED_UPDATES } from "./round-trip-coordinator"
 import type {
   LanguageModelV3FinishReason,
   LanguageModelV3StreamPart,
@@ -149,11 +150,16 @@ export class AcpV3StreamAdapter {
 
   /** Enqueues a part into the current controller, or buffers it while no controller is attached (round-trip suspension). */
   private emit(part: LanguageModelV3StreamPart): void {
-    if (this.closed) return
+    if (this.closed && !this.closingForRoundTrip) return
     const controller = this.controller
     if (controller !== null) {
       controller.enqueue(part)
     } else {
+      // Bounded FIFO cap for updates emitted while the step stream is suspended
+      // (round-trip bridge): drop the oldest buffered part when full.
+      if (this.bufferedParts.length >= ROUND_TRIP_MAX_BUFFERED_UPDATES) {
+        this.bufferedParts.shift()
+      }
       this.bufferedParts.push(part)
     }
   }
