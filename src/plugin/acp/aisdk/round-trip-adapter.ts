@@ -2,8 +2,9 @@
 // host-tool bridge. `RoundTripToolCatalog` snapshots live `SessionToolDefinition`s
 // per OpenCode session from `event.tools` (captured in the `context` hook before
 // `doStream` runs) and from `options.tools` (observed inside `doStream`),
-// normalizing OpenCode's `<ns>_<tool>` / `<ns>__<tool>` MCP naming into
-// `namespace` so `filterExposedTools` allowlist matching works unchanged.
+// normalizing unambiguous `<ns>__<tool>` / `mcp__<ns>__<tool>` MCP naming into
+// `namespace` without mis-splitting snake_case tool names so `filterExposedTools`
+// and `selectMcpToolDefinitions` work consistently across context and model snapshots.
 // `createRoundTripSessionToolAdapter` wires `definitions()` to the catalog and
 // `execute()` to `RoundTripCoordinator.suspendCall`, generating a `callID` when the
 // host omits one and failing closed when no turn bridge is active.
@@ -45,7 +46,7 @@ export class RoundTripToolCatalog {
     )
     const definitions = functionTools.map((tool) => ({
       id: tool.name,
-      name: tool.name,
+      ...splitToolId(tool.name),
       description: typeof tool.description === "string" ? tool.description : "",
       inputSchema: isRecord(tool.inputSchema) ? tool.inputSchema : {},
     }))
@@ -92,11 +93,17 @@ export function createRoundTripSessionToolAdapter(opts: {
 function splitToolId(id: string): { namespace?: string; name: string } {
   const doubleUnderscore = id.indexOf("__")
   if (doubleUnderscore > 0) {
-    return { namespace: id.slice(0, doubleUnderscore), name: id.slice(doubleUnderscore + 2) }
-  }
-  const underscore = id.indexOf("_")
-  if (underscore > 0) {
-    return { namespace: id.slice(0, underscore), name: id.slice(underscore + 1) }
+    const first = id.slice(0, doubleUnderscore)
+    const rest = id.slice(doubleUnderscore + 2)
+    if (first === "mcp") {
+      const second = rest.indexOf("__")
+      if (second > 0 && second + 2 < rest.length) {
+        return { namespace: rest.slice(0, second), name: rest.slice(second + 2) }
+      }
+    }
+    if (rest.length > 0) {
+      return { namespace: first, name: rest }
+    }
   }
   return { name: id }
 }

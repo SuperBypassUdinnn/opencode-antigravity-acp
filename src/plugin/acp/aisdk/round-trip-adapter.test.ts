@@ -26,31 +26,41 @@ beforeEach(() => {
 })
 
 describe("RoundTripToolCatalog", () => {
-  it("recordContextTools normalizes event.tools into SessionToolDefinition[] with MCP namespaces", () => {
+  it("recordContextTools preserves snake_case tool names and splits only double-underscore MCP namespaces", () => {
     const catalog = new RoundTripToolCatalog()
     catalog.recordContextTools("s1", {
       shell: { description: "Run a command", input: { type: "object" } },
-      worktree_worktree_status: { description: "status", input: {} },
+      read_file: { description: "read", input: {} },
+      write_file: { description: "write", input: {} },
+      list_resources: { description: "list", input: {} },
+      call_mcp_tool: { description: "call mcp", input: {} },
+      "github__create_issue": { description: "issue", input: {} },
       "mcp__fs__read": { description: "read file", input: {} },
       skill: { description: "a skill", input: {} },
     })
 
     expect(catalog.definitions("s1")).toEqual([
       { id: "shell", name: "shell", namespace: undefined, description: "Run a command", inputSchema: { type: "object" } },
-      { id: "worktree_worktree_status", name: "worktree_status", namespace: "worktree", description: "status", inputSchema: {} },
-      { id: "mcp__fs__read", name: "fs__read", namespace: "mcp", description: "read file", inputSchema: {} },
+      { id: "read_file", name: "read_file", namespace: undefined, description: "read", inputSchema: {} },
+      { id: "write_file", name: "write_file", namespace: undefined, description: "write", inputSchema: {} },
+      { id: "list_resources", name: "list_resources", namespace: undefined, description: "list", inputSchema: {} },
+      { id: "call_mcp_tool", name: "call_mcp_tool", namespace: undefined, description: "call mcp", inputSchema: {} },
+      { id: "github__create_issue", name: "create_issue", namespace: "github", description: "issue", inputSchema: {} },
+      { id: "mcp__fs__read", name: "read", namespace: "fs", description: "read file", inputSchema: {} },
       { id: "skill", name: "skill", namespace: undefined, description: "a skill", inputSchema: {} },
     ])
   })
 
-  it("recordModelTools refreshes function tools only and upserts by id", () => {
+  it("recordModelTools refreshes function tools only and uses consistent namespace splitting", () => {
     const catalog = new RoundTripToolCatalog()
     catalog.recordModelTools("s1", [
       { type: "function", name: "read_file", description: "read a file", inputSchema: { type: "object" } },
+      { type: "function", name: "mcp__fs__read", description: "mcp read", inputSchema: { type: "object" } },
       { type: "provider", id: "google.something", name: "something", args: {} },
     ])
     expect(catalog.definitions("s1")).toEqual([
       { id: "read_file", name: "read_file", namespace: undefined, description: "read a file", inputSchema: { type: "object" } },
+      { id: "mcp__fs__read", name: "read", namespace: "fs", description: "mcp read", inputSchema: { type: "object" } },
     ])
   })
 
