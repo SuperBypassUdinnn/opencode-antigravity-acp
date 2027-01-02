@@ -178,6 +178,14 @@ export function createOpencodeToolPartGateway(options: {
   // same bridged call. FIFO-evicted when the cap is reached so abandoned calls
   // cannot leak memory.
   const bridgedCallNames = new Map<string, string>()
+  const callSpecs = new Map<string, ReturnType<typeof mapToolForDisplay>>()
+  function rememberCallSpec(toolCallId: string, spec: ReturnType<typeof mapToolForDisplay>): void {
+    if (callSpecs.size >= BRIDGED_CALL_MAP_CAP && !callSpecs.has(toolCallId)) {
+      const oldest = callSpecs.keys().next().value
+      if (oldest !== undefined) callSpecs.delete(oldest)
+    }
+    callSpecs.set(toolCallId, spec)
+  }
   function trackBridgedCall(toolCallId: string, innerToolName: string): void {
     if (bridgedCallNames.size >= BRIDGED_CALL_MAP_CAP) {
       const oldest = bridgedCallNames.keys().next().value
@@ -245,13 +253,22 @@ export function createOpencodeToolPartGateway(options: {
     // The L2 mapping table translates the agy tool name/kind into a native
     // display name and allowlisted input fields; everything else is redacted,
     // so tool events carry only tool name, status, and redacted metadata.
-    const spec = mapToolForDisplay(observation.name ?? observation.title ?? "tool")
+    // Retain the initial spec per toolCallId so sparse tool_call_update frames
+    // (carrying only toolCallId + status + content) keep diff/todo flags.
+    const hasNameOrKind =
+      (observation.name !== undefined && observation.name.length > 0) ||
+      (observation.kind !== undefined && observation.kind.length > 0)
+    const spec = hasNameOrKind
+      ? mapToolForDisplay(observation.name ?? "", observation.kind)
+      : (callSpecs.get(id) ?? mapToolForDisplay(observation.title ?? "tool"))
+    if (hasNameOrKind) rememberCallSpec(id, spec)
     const displayName = spec.name
     const redactedInput = redactInput(observation.rawInput, spec.inputFields)
     const normalizedTodos = spec.todo ? normalizeTodoInput(redactedInput) : undefined
     const input = spec.todo ? normalizedTodos : redactedInput
     try {
       if (FAILURE_STATUSES.has(status)) {
+        callSpecs.delete(id)
         const message =
           outputText(observation) ??
           formatRawOutput(observation.rawOutput) ??
@@ -259,6 +276,7 @@ export function createOpencodeToolPartGateway(options: {
         return await toolPart.fail({ sessionID, id, message })
       }
       if (status === COMPLETED_STATUS) {
+        callSpecs.delete(id)
         // The first observation of a call may already be terminal, so make
         // sure the running part exists before settling it.
         const isQuestion = displayName === "question"

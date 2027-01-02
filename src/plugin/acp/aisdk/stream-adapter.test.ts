@@ -422,4 +422,34 @@ describe("AcpV3StreamAdapter", () => {
       expect(texts.map((p) => (p as { delta?: string }).delta).filter(Boolean).join("")).toBe("resumed")
     })
   })
+
+  describe("sparse tool_call_update regressions (live E2E)", () => {
+    it("retains initial rawInput and formats structured diff blocks into unified patches on sparse edit completion", async () => {
+      const a = adapter()
+      const stream = a.stream()
+      a.onUpdate(update("tool_call", {
+        toolCallId: "e-sparse",
+        name: "edit_file",
+        title: "File dummy.txt",
+        status: "in_progress",
+        rawInput: { Path: "dummy.txt", OldStr: "old", NewStr: "new" },
+      }))
+      a.onUpdate(update("tool_call_update", {
+        toolCallId: "e-sparse",
+        status: "completed",
+        content: [{ type: "diff", path: "dummy.txt", oldText: "old", newText: "new" }],
+      }))
+      a.onTurnDone({ stopReason: "end_turn", usage: undefined })
+      const parts = await drain(stream)
+      const calls = toolCallParts(parts)
+      const results = toolResultParts(parts)
+      expect(calls[0]).toMatchObject({
+        toolCallId: "e-sparse",
+        toolName: "edit",
+        input: JSON.stringify({ path: "dummy.txt", old_str: "old", new_str: "new" }),
+      })
+      expect(String((results[0] as { result?: unknown }).result)).toContain("-old")
+      expect(String((results[0] as { result?: unknown }).result)).toContain("+new")
+    })
+  })
 })

@@ -52,6 +52,7 @@ const isAuxChild = args.some((arg) => arg.includes("aux-home")) || (cliDirIndex 
 const primaryChild = args.includes("--gemini-dir") && !isAuxChild
 const primarySessions = new Set()
 const exhaustSessions = new Set()
+const bridgeEnvBySession = new Map()
 // Concurrent permission requests issued during the packaged prompt. Both must
 // be answered independently before the turn ends.
 const pendingPermissions = new Map()
@@ -114,15 +115,30 @@ function handle(message) {
       return
     case "session/new": {
       sessionCounter += 1
-      const sessionId = `fake-session-${sessionCounter}`
+      const sessionId = `${isAuxChild ? "fake-aux" : "fake-primary"}-${process.pid}-${sessionCounter}`
       if (primaryChild) {
         primarySessions.add(sessionId)
         const meta = params?._meta?.antigravity?.systemPrompt
+        const servers = Array.isArray(params?.mcpServers) ? params.mcpServers : []
+        const bridgeServer = servers.find((srv) => srv && srv.name === "opencode-tools")
+        if (bridgeServer && Array.isArray(bridgeServer.env)) {
+          const envMap = Object.fromEntries(
+            bridgeServer.env
+              .filter((e) => e && typeof e.name === "string" && typeof e.value === "string")
+              .map((e) => [e.name, e.value]),
+          )
+          if (envMap.ACP_TOOL_BRIDGE_URL && envMap.ACP_TOOL_BRIDGE_TOKEN) {
+            bridgeEnvBySession.set(sessionId, {
+              url: envMap.ACP_TOOL_BRIDGE_URL,
+              token: envMap.ACP_TOOL_BRIDGE_TOKEN,
+            })
+          }
+        }
         if (
           typeof meta?.append === "string"
           && meta.append.length > 0
-          && Array.isArray(params?.mcpServers)
-          && params.mcpServers.length > 0
+          && servers.length > 0
+          && !bridgeServer
         ) {
           exhaustSessions.add(sessionId)
         }
@@ -160,6 +176,99 @@ function handle(message) {
           id,
           error: { code: -32603, message: "RESOURCE_EXHAUSTED: quota" },
         })
+        return
+      }
+      if (primaryChild && text.includes("native tool cards check")) {
+        const fileCalls = [
+          {
+            toolCallId: "tc-write-1",
+            name: "write_file",
+            title: "File dummy.txt",
+            rawInput: { Path: "dummy.txt", Content: "old\n" },
+            content: [{ type: "text", text: "Created dummy.txt" }],
+          },
+          {
+            toolCallId: "tc-read-1",
+            name: "read_file",
+            title: "File dummy.txt",
+            rawInput: { Path: "dummy.txt" },
+            content: [{ type: "text", text: "old\n" }],
+          },
+          {
+            toolCallId: "tc-edit-1",
+            name: "edit_file",
+            title: "File dummy.txt",
+            rawInput: { Path: "dummy.txt", OldStr: "old", NewStr: "new" },
+            content: [{ type: "diff", path: "dummy.txt", oldText: "old", newText: "new" }],
+          },
+        ]
+        for (const fc of fileCalls) {
+          notify(sessionId, {
+            sessionUpdate: "tool_call",
+            toolCallId: fc.toolCallId,
+            name: fc.name,
+            title: fc.title,
+            status: "in_progress",
+            rawInput: fc.rawInput,
+          })
+          notify(sessionId, {
+            sessionUpdate: "tool_call_update",
+            toolCallId: fc.toolCallId,
+            status: "completed",
+            content: fc.content,
+          })
+        }
+        notify(sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "FAKE_AGY_REPLY: NATIVE_TOOLS_OK" },
+        })
+        reply(id, {
+          stopReason: "end_turn",
+          usage: { inputTokens: 10, outputTokens: 12, thoughtTokens: 0, cachedReadTokens: 4, cachedWriteTokens: 0, totalTokens: 22 },
+        })
+        return
+      }
+      if (primaryChild && text.includes("round-trip bridge check")) {
+        const bridge = bridgeEnvBySession.get(sessionId)
+        if (!bridge) {
+          notify(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "FAKE_AGY_REPLY: MISSING_BRIDGE_ENV" },
+          })
+          reply(id, { stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 5, thoughtTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 10 } })
+          return
+        }
+        void fetch(`${bridge.url}/tools/call`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${bridge.token}`,
+          },
+          body: JSON.stringify({
+            name: "shell",
+            arguments: { command: "echo ROUND_TRIP_LIVE_OK", description: "round-trip e2e" },
+            meta: { "antigravity.google/conversation_id": sessionId },
+          }),
+        })
+          .then(async (res) => {
+            const payload = await res.json()
+            const joined = JSON.stringify(payload)
+            notify(sessionId, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: `FAKE_AGY_REPLY: ROUND_TRIP_OK ${joined}` },
+            })
+            reply(id, {
+              stopReason: "end_turn",
+              usage: { inputTokens: 10, outputTokens: 14, thoughtTokens: 0, cachedReadTokens: 4, cachedWriteTokens: 0, totalTokens: 24 },
+            })
+          })
+          .catch((error) => {
+            notify(sessionId, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: `FAKE_AGY_REPLY: BRIDGE_ERR ${String(error)}` },
+            })
+            reply(id, { stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 5, thoughtTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 10 } })
+          })
         return
       }
       if (primaryChild) {

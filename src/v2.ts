@@ -83,6 +83,8 @@ const ACP_API_KEY = "antigravity-provider-token"
 const ACP_DUMMY_BASE_URL = "https://antigravity-provider.invalid/v1beta"
 const ACP_MODEL_CATALOG_KEY = "acp-model-catalog"
 const GOOGLE_PACKAGE = "@opencode/ai/providers/google"
+const ACP_AISDK_PACKAGE_ID = "opencode-antigravity-provider"
+const ACP_AISDK_PACKAGE = `aisdk:${ACP_AISDK_PACKAGE_ID}`
 
 const AcpModelInfoSchema = z.object({ modelId: z.string(), name: z.string() })
 const AcpCatalogCacheSchema = z.object({ version: z.number(), updatedAt: z.number(), models: z.array(AcpModelInfoSchema) })
@@ -1109,6 +1111,15 @@ export const AntigravityV2Plugin = Plugin.define({
       onDiagnostic("warn", "acp_mcp_transport is bridge with a user-owned or legacy Gemini root; native MCP configuration there may still load while bridge remains active, and no user files are modified")
     }
 
+    // On stock upstream OpenCode 2.7.0+, OpenCode's AISDK pipeline invokes
+    // `ctx.aisdk.hook("sdk" / "language")` only for `aisdk:`-prefixed packages.
+    // Fork hosts and the startup narration escape hatch keep GOOGLE_PACKAGE so
+    // turns continue through `http.request` + `SseSynthesizer`.
+    const useAisdkPackage =
+      languageModelHookAvailable &&
+      (acpConfig.acp_tool_display !== "narration" || bridgeServer !== undefined)
+    const providerPackage = useAisdkPackage ? ACP_AISDK_PACKAGE : GOOGLE_PACKAGE
+
     // Register the antigravity-provider provider with static ACP catalog models.
     registrations.push(await ctx.provider.transform((editor) => {
       const providerSettings = {
@@ -1120,7 +1131,7 @@ export const AntigravityV2Plugin = Plugin.define({
           info: {
             ...Provider.Info.empty(Provider.ID.make(ACP_PROVIDER_ID)),
             name: "Antigravity",
-            package: GOOGLE_PACKAGE,
+            package: providerPackage,
             settings: providerSettings,
           },
           models: [],
@@ -1130,7 +1141,7 @@ export const AntigravityV2Plugin = Plugin.define({
           if (!target.name || target.name === ACP_PROVIDER_ID) {
             target.name = "Antigravity"
           }
-          target.package = GOOGLE_PACKAGE
+          target.package = providerPackage
           target.settings = providerSettings
         })
       }
@@ -1162,7 +1173,7 @@ export const AntigravityV2Plugin = Plugin.define({
           Object.assign(model, defaultModel, {
             name: modelInfo.name,
             enabled: !acpDisabled,
-            package: GOOGLE_PACKAGE,
+            package: providerPackage,
             capabilities: {
               ...defaultModel.capabilities,
               input,
@@ -1261,30 +1272,41 @@ export const AntigravityV2Plugin = Plugin.define({
       ),
     )
 
-    // Stock upstream dual-path: AcpLanguageModelV3 via ctx.aisdk.hook("language"),
-    // scoped to antigravity-provider. Fork hosts (isForkHost === true) never
-    // register this: zero fork regression, http.request + SseSynthesizer stays.
+    // Stock upstream dual-path: AcpLanguageModelV3 via ctx.aisdk.hook("sdk" &
+    // "language"), scoped to antigravity-provider. Fork hosts (isForkHost === true)
+    // never register this: zero fork regression, http.request + SseSynthesizer stays.
     if (languageModelHookAvailable && aisdkHook !== undefined) {
       turnResolverGeneration = setActiveTurnResolver(
         (sessionID, modelId) => router.resolveTurnStack(sessionID, modelId),
         locationKey,
       )
+      const buildAcpLanguageModel = (modelId: string) =>
+        createAcpLanguageModelV3({
+          modelId,
+          resolveTurnStack: (sid, mid) => activeTurnResolver(locationKey)(sid, mid),
+          bridgedCalls,
+          onToolsObserved: (sid, tools) => roundTripCatalog?.recordModelTools(sid, tools),
+          roundTrip: roundTripCoordinator,
+          onDiagnostic,
+        })
+      registrations.push(
+        await aisdkHook("sdk", (event) => {
+          if (event.package !== ACP_AISDK_PACKAGE_ID) return
+          event.sdk = {
+            languageModel: (modelId: string) => buildAcpLanguageModel(modelId),
+          }
+        }, { providerID: ACP_PROVIDER_ID }),
+      )
       registrations.push(
         await aisdkHook("language", (event) => {
           const cfg = liveConfig.current()
           // Escape hatch: narration with no active bridge server leaves
-          // event.language unset so the turn falls back to http.request SSE.
-          if (cfg.acp_tool_display === "narration" && bridgeServer === undefined) {
+          // event.language unset when GOOGLE_PACKAGE is active so the turn
+          // falls back to http.request SSE.
+          if (!useAisdkPackage && cfg.acp_tool_display === "narration" && bridgeServer === undefined) {
             return
           }
-          event.language = createAcpLanguageModelV3({
-            modelId: String(event.model.modelID ?? event.model.id),
-            resolveTurnStack: (sid, mid) => activeTurnResolver(locationKey)(sid, mid),
-            bridgedCalls,
-            onToolsObserved: (sid, tools) => roundTripCatalog?.recordModelTools(sid, tools),
-            roundTrip: roundTripCoordinator,
-            onDiagnostic,
-          })
+          event.language = buildAcpLanguageModel(String(event.model.modelID ?? event.model.id))
         }, { providerID: ACP_PROVIDER_ID }),
       )
     }

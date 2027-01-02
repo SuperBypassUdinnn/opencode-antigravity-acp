@@ -256,10 +256,10 @@ describe("index.ts surface (Task 16)", () => {
 })
 
 describe("http.request and LanguageModelV3 indirection (plugin reload)", () => {
-  it("routes http.request and LanguageModelV3 through location-scoped indirection without overriding the SDK factory", () => {
+  it("routes http.request and LanguageModelV3 through location-scoped indirection without overriding Google SDK", () => {
     const v2Source = readSrc("v2.ts")
     expect(v2Source).toContain("activeFetch(locationKey)(event.request)")
-    expect(v2Source).not.toMatch(/aisdk.*hook\(\s*["']sdk["']/)
+    expect(v2Source).not.toMatch(/event\.package\s*===\s*GOOGLE_PACKAGE/)
     // A direct capture would strand in-flight turns on the disposed manager
     // after a plugin reload (observed 2026-12-26T23:41Z: retry loop hit the
     // stale closure after reconciliation and the turn failed).

@@ -103,9 +103,19 @@ export function createAcpLanguageModelV3(deps: AcpLanguageModelDeps): LanguageMo
     const { stack } = await deps.resolveTurnStack(sessionID, deps.modelId)
 
     // Buffer any early `onUpdate` frames emitted by `startTurn` before the adapter
-    // exists, then flush them into the adapter before `markPromptWritten()`.
+    // exists, then switch the sink to forward all live updates directly into the
+    // adapter once constructed.
+    let liveAdapter: AcpV3StreamAdapter | undefined
     const bufferedUpdates: AcpUpdate[] = []
-    const sink: AcpTurnSink = { onUpdate: (update) => bufferedUpdates.push(update) }
+    const sink: AcpTurnSink = {
+      onUpdate: (update) => {
+        if (liveAdapter !== undefined) {
+          liveAdapter.onUpdate(update)
+        } else {
+          bufferedUpdates.push(update)
+        }
+      },
+    }
 
     const turnSession = await stack.transport.startStructuredTurn(
       {
@@ -142,10 +152,12 @@ export function createAcpLanguageModelV3(deps: AcpLanguageModelDeps): LanguageMo
       },
     })
 
+    adapter.start()
     for (const update of bufferedUpdates) {
       adapter.onUpdate(update)
     }
-    adapter.start()
+    bufferedUpdates.length = 0
+    liveAdapter = adapter
     adapter.markPromptWritten()
 
     const onDone = turnSession.handle.done.then(

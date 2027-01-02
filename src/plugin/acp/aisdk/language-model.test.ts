@@ -495,5 +495,23 @@ describe("createAcpLanguageModelV3", () => {
       })
       expect(result.warnings).toEqual([])
     })
+
+    it("forwards asynchronous AcpUpdate frames arriving after startStructuredTurn resolves", async () => {
+      const { deps, startStructuredTurn } = buildDeps()
+      const model = createAcpLanguageModelV3(deps)
+      await model.doStream({ prompt: [], headers: { "x-opencode-session-id": "s-async" } })
+
+      const sink = startStructuredTurn.mock.calls[0]![1]! as { onUpdate: (u: { sessionId: string; update: Record<string, unknown> }) => void }
+      const adapter = adapterInstance()
+      sink.onUpdate({
+        sessionId: "agy-1",
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "live delta" } },
+      })
+
+      expect(adapter.onUpdate).toHaveBeenCalledWith({
+        sessionId: "agy-1",
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "live delta" } },
+      })
+    })
   })
 })

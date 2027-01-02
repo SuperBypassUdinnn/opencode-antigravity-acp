@@ -14,6 +14,7 @@ import type {
   SharedV3ProviderMetadata,
 } from "@ai-sdk/provider"
 import {
+  buildDiffMetadata,
   extractDiffs,
   extractTextContent,
   formatStructuredToolFailure,
@@ -71,6 +72,8 @@ interface ToolCallState {
   name: string
   spec: NativeToolSpec
   inputStarted: boolean
+  rawInput?: Record<string, unknown>
+  bridgedInnerToolName?: string
 }
 
 type TextBlock = { readonly id: string }
@@ -283,11 +286,21 @@ export class AcpV3StreamAdapter {
       spec = state.spec
     }
 
+    if (observation.rawInput !== undefined) {
+      state.rawInput = observation.rawInput
+    }
+    const effectiveRawInput = observation.rawInput ?? state.rawInput
+
     const status = (observation.status ?? "in_progress").toLowerCase()
     const isTerminal = TERMINAL_STATUSES.has(status)
 
-    const bridged = this.isBridgedCall(observation)
-    const innerToolName = bridged ? readStringField(observation.rawInput, "ToolName", "tool") : ""
+    const frameBridged = this.isBridgedCall(observation)
+    if (frameBridged) {
+      const parsedInner = readStringField(observation.rawInput, "ToolName", "tool")
+      if (parsedInner.length > 0) state.bridgedInnerToolName = parsedInner
+    }
+    const bridged = frameBridged || state.bridgedInnerToolName !== undefined
+    const innerToolName = state.bridgedInnerToolName ?? ""
 
     // Bridged opencode-tools calls are rendered as native cards by the host
     // bridge; suppress the wrapper card unless this is a pre-bridge terminal
@@ -324,7 +337,7 @@ export class AcpV3StreamAdapter {
 
     if (isTerminal) {
       this.emit({ type: "tool-input-end", id: callId })
-      const redacted = redactInput(observation.rawInput, spec.inputFields)
+      const redacted = redactInput(effectiveRawInput, spec.inputFields)
       this.emit({
         type: "tool-call",
         toolCallId: callId,
@@ -333,7 +346,11 @@ export class AcpV3StreamAdapter {
         providerExecuted: true,
         providerMetadata: ACP_TOOL_PROVIDER_METADATA,
       })
-      const { result, isError } = this.formatToolResult(observation, spec)
+      const effectiveObs: AcpToolCallObservation =
+        effectiveRawInput !== undefined && observation.rawInput === undefined
+          ? { ...observation, rawInput: effectiveRawInput }
+          : observation
+      const { result, isError } = this.formatToolResult(effectiveObs, spec)
       this.emit({
         type: "tool-result",
         toolCallId: callId,
@@ -352,6 +369,10 @@ export class AcpV3StreamAdapter {
   } {
     const isError = ERROR_STATUSES.has((observation.status ?? "").toLowerCase())
     if (spec.diff === true) {
+      const diffMetadata = buildDiffMetadata(observation)
+      if (diffMetadata !== undefined && diffMetadata.files.length > 0) {
+        return { result: diffMetadata.files.map((file) => file.patch).join("\n\n"), isError }
+      }
       const diffs = extractDiffs(observation.content)
       if (diffs !== undefined && diffs.length > 0) {
         return { result: diffs.join("\n\n"), isError }
@@ -383,7 +404,7 @@ export class AcpV3StreamAdapter {
     this.narrationIdentities.set(callId, resolved)
 
     const statusStr = observation.status ?? ""
-    const isTerminal = statusStr === "completed" || toolFailureStatus(statusStr)
+    const isFailure = toolFailureStatus(statusStr)
 
     if (this.toolNarration === "full") {
       // Dedup strictly per (call, status) so two distinct calls sharing a
@@ -399,7 +420,7 @@ export class AcpV3StreamAdapter {
     // summary mode: one narration line per tool call, plus a failure line on
     // terminal failure if not yet reported.
     if (this.narrationSeenKeys.has(callId)) {
-      if (isTerminal && !this.narrationReportedFailures.has(callId)) {
+      if (isFailure && !this.narrationReportedFailures.has(callId)) {
         this.narrationReportedFailures.add(callId)
         const failure = formatStructuredToolFailure(observation, resolved)
         if (failure) this.writeTextDelta(`${failure}\n`)
@@ -407,7 +428,7 @@ export class AcpV3StreamAdapter {
       return
     }
     this.narrationSeenKeys.add(callId)
-    if (isTerminal) {
+    if (isFailure) {
       this.narrationReportedFailures.add(callId)
       const failure = formatStructuredToolFailure(observation, resolved)
       if (failure) this.writeTextDelta(`${failure}\n`)

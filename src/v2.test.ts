@@ -458,17 +458,17 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     expect(nativeHook).toBeUndefined()
   })
 
-  it("registers the native google provider package with dummy settings and http.request short-circuit", async () => {
+  it("registers the AISDK provider package on stock upstream with dummy settings and http.request fallback", async () => {
     const adapter = await host()
     const acpProvider = adapter.providers.get("antigravity-provider")
     expect(acpProvider?.name).toBe("Antigravity")
-    expect(acpProvider?.package).toBe("@opencode/ai/providers/google")
+    expect(acpProvider?.package).toBe("aisdk:opencode-antigravity-provider")
     expect(acpProvider?.settings).toEqual({
       apiKey: "antigravity-provider-token",
       baseURL: "https://antigravity-provider.invalid/v1beta",
     })
     const neon = adapter.models.get("gemini-4-neon")
-    expect(neon?.package).toBe("@opencode/ai/providers/google")
+    expect(neon?.package).toBe("aisdk:opencode-antigravity-provider")
     const httpRequestHook = state.sessionHookCalls.find(([name]) => name === "http.request")
     expect(httpRequestHook).toBeDefined()
     expect(httpRequestHook?.[2]?.providerID).toBe("antigravity-provider")
