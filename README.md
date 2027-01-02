@@ -17,6 +17,16 @@ in-place compaction, and a single-owner MCP bridge.
   <img src="docs/assets/dashboard-preview.png" alt="opencode-antigravity-provider TUI Dashboard Preview" width="602" />
 </p>
 
+> [!TIP]
+> **Best experience on the OpenCode fork:** This plugin works out of the box on
+> official upstream OpenCode `2.6.7+` (text tool narration + native MCP
+> mirroring), and works even better on the companion OpenCode fork
+> ([`SuperBypassUdinnn/opencode`](https://github.com/SuperBypassUdinnn/opencode) ·
+> [latest releases](https://github.com/SuperBypassUdinnn/opencode/releases/latest)),
+> which unlocks native tool cards with diffs, the single-owner MCP bridge, live
+> session cache state, interactive question forms, and subagent shadow sessions.
+> See [Stock OpenCode vs. Fork](#stock-opencode-vs-opencode-fork) for details.
+
 ## Why ACP-Only?
 
 This plugin delegates **100% of inference, authentication, token refresh, and
@@ -118,9 +128,10 @@ Open `/models` and choose any **`antigravity-provider/*`** model (for example
 ## Stock OpenCode vs. OpenCode Fork
 
 `opencode-antigravity-provider` works out of the box on stock upstream OpenCode
-`2.6.7+`. Pairing it with the companion OpenCode fork
-([`SuperBypassUdinnn/opencode`](https://github.com/SuperBypassUdinnn/opencode))
-unlocks additional host-level capabilities:
+`2.6.7+`. For the best experience, pair it with the companion OpenCode fork
+([`SuperBypassUdinnn/opencode`](https://github.com/SuperBypassUdinnn/opencode) ·
+[latest releases](https://github.com/SuperBypassUdinnn/opencode/releases/latest)),
+which unlocks additional host-level capabilities:
 
 | Capability | Stock Upstream OpenCode (`2.6.7+`) | Companion OpenCode Fork |
 | --- | --- | --- |

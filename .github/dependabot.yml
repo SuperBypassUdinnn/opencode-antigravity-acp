@@ -21,3 +21,11 @@ updates:
       - dependency-name: "solid-js"
         update-types:
           - "version-update:semver-major"
+      # Keep @ai-sdk/google on 3.x until OpenCode moves past @ai-sdk/provider 3.x and Node >= 22.
+      - dependency-name: "@ai-sdk/google"
+        update-types:
+          - "version-update:semver-major"
+      # Keep TypeScript on 5.x until @opentui/core supports TS 7 and tsconfig types are migrated.
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
