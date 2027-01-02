@@ -1,6 +1,6 @@
 {
-    "name": "@SuperBypassUdinnn/opencode-antigravity-acp",
-    "version": "3.0.0",
+    "name": "opencode-antigravity-provider",
+    "version": "0.1.0",
     "description": "ACP-only Google Antigravity provider for OpenCode: account-isolated agy inference, quota, question forms, MCP bridge, and TUI dashboard",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
@@ -20,11 +20,11 @@
     "author": "SuperBypassUdinnn",
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/SuperBypassUdinnn/opencode-antigravity-acp.git"
+        "url": "git+https://github.com/SuperBypassUdinnn/opencode-antigravity-provider.git"
     },
-    "homepage": "https://github.com/SuperBypassUdinnn/opencode-antigravity-acp#readme",
+    "homepage": "https://github.com/SuperBypassUdinnn/opencode-antigravity-provider#readme",
     "bugs": {
-        "url": "https://github.com/SuperBypassUdinnn/opencode-antigravity-acp/issues"
+        "url": "https://github.com/SuperBypassUdinnn/opencode-antigravity-provider/issues"
     },
     "keywords": [
         "opencode",
@@ -50,7 +50,7 @@
     ],
     "scripts": {
         "build": "node script/build-atomic.mjs",
-        "prepare": "npm run build || echo 'antigravity-acp: build skipped (run npm run build manually)'",
+        "prepare": "npm run build || echo 'opencode-antigravity-provider: build skipped (run npm run build manually)'",
         "build:schema": "npx tsx script/build-schema.ts",
         "typecheck": "tsc --noEmit",
         "typecheck:scripts": "tsc -p tsconfig.scripts.json --noEmit",

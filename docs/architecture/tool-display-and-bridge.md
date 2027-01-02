@@ -37,7 +37,7 @@ For completed edit-family tool calls (`diff: true` in `AGY_TO_NATIVE`), the tool
 
 The agy workdir is per session: the transport resolves the OpenCode session's project directory through `cwdForSession` (fail-open) and passes it to the runtime as the `session/new` cwd for fresh, fork, and restore establishment paths. The agy child process cwd stays the plugin host location, and sessions without a resolvable directory keep the previous behavior.
 
-## Edit attribution observations (P-20261227-01)
+## Edit attribution observations
 
 agy executes file tools itself, so ACP-runtime edits never pass through OpenCode's `tool.execute.before` hooks. The transport therefore offers every tool observation to an `EditAttributionBridge` (`ports.ts`). `opencode-edit-attribution.ts` records one content-free JSONL line per write/edit-family observation (session id, timestamp, tool call id, display tool, status, and observed file paths only, never file contents) under `<stateDir>/edit-attribution/<sanitized session id>.jsonl`. Turns without a session header, unknown tool names, and pathless observations are skipped. Appends are serialized per writer with size-based trimming, and failures demote to debug diagnostics. The bridge is independent of the tool-part capability and records in narration mode too. Journals carry restored paths (deid inbound restore covers `rawInput`).
 
@@ -98,7 +98,7 @@ Bridge wiring in `src/v2.ts` setup:
 
 In `handleServerRequest` (`session/request_permission`), the runtime immediately selects `allow_once` via `selectPermissionOption(request.options, "allow")` without calling `permission.request` only when all five conditions hold: (1) primary session only, (2) non-empty `bridgeUrl`/`bridgeToken` and a non-null `buildBridgeEntry` (bridge active when `enabled` is true or `mcpSurfaces` is present), (3) `request.toolName === "call_mcp_tool"` with `args.ServerName === "opencode-tools"` and a non-empty unpadded string `args.ToolName`, (4) inner `ToolName` is outside `HARD_DENYLIST` and passes `isToolPermitted(toolName)` when provided (strictly checking `exposedToolIds` in `src/v2.ts`; throwing fails closed); when `isToolPermitted` is absent the `isToolAllowlisted` default applies only while `enabled` is true, so bridge MCP mode without the hook routes to the permission gateway, and (5) a selectable `allow_once` option is offered. All other calls remain gated through `permission.request`, preserving target-binding mutation cancellation.
 
-### Mode A native subagent guard (`src/plugin/policy-enforcer/`, P-20261230-01)
+### Mode A native subagent guard (`src/plugin/policy-enforcer/`)
 
 Mode A is active when the exposure bridge is running and OpenCode's `subagent` tool is exposed. Mode B (no bridge or `subagent` not exposed) is always pass-through.
 

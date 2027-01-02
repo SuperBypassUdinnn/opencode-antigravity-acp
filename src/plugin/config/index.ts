@@ -3,7 +3,7 @@
 // Key Components: loadConfig, loadConfigState, ConfigDiagnostic, LoadedConfig
 
 /**
- * Configuration module for opencode-antigravity-acp plugin.
+ * Configuration module for opencode-antigravity-provider plugin.
  * 
  * @example
  * ```typescript

@@ -35,6 +35,12 @@ export interface SettingChoiceOption {
   readonly lockedReason?: string
 }
 
+export interface DashboardMenuOption {
+  readonly value: string
+  readonly title: string
+  readonly description?: string
+}
+
 interface FocusInputRef {
   readonly isDestroyed?: boolean
   readonly value?: string
@@ -139,6 +145,19 @@ export function resolveSettingChoiceKeyAction(
   if (name === "down" || name === "j") return "next"
   if (name === "return") return "select"
   if (name === "escape") return "cancel"
+  return undefined
+}
+
+/** Pure key dispatcher for the main dashboard menu card. */
+export function resolveDashboardMenuKeyAction(
+  key: InfoViewKeyEvent,
+  hasOpenRepo = false,
+): "prev" | "next" | "select" | "open-repo" | "cancel" | undefined {
+  const base = resolveSettingChoiceKeyAction(key)
+  if (base !== undefined) return base
+  if (hasOpenRepo && !hasModifier(key) && key.name.toLowerCase() === "o") {
+    return "open-repo"
+  }
   return undefined
 }
 
@@ -539,6 +558,130 @@ export function renderSettingChoiceView(props: {
       { title: "move", key: "up/down" },
       { title: "select", key: "enter", onTrigger: () => trySelect(focusedIndex()) },
     ],
+    children,
+  })
+}
+
+/** Renders the main dashboard menu card with navigable areas, credit/repo lines,
+ * and an optional upstream-only fork-upgrade recommendation notice. */
+export function renderDashboardMenuView(props: {
+  readonly title: string
+  readonly options: readonly DashboardMenuOption[]
+  readonly initialValue?: string
+  readonly creditLines?: readonly string[]
+  readonly noticeLines?: readonly string[]
+  readonly theme?: DialogCardTheme
+  readonly onSelect: (value: string) => void
+  readonly onOpenRepo?: () => void
+  readonly onCancel: () => void
+}) {
+  const initialIndex = Math.max(
+    0,
+    props.options.findIndex((option) => option.value === props.initialValue),
+  )
+  const [focusedIndex, setFocusedIndex] = createSignal(initialIndex)
+
+  const selectAt = (index: number) => {
+    const option = props.options[index]
+    if (option === undefined) return
+    props.onSelect(option.value)
+  }
+
+  useKeyboard((key) => {
+    const action = resolveDashboardMenuKeyAction(key, props.onOpenRepo !== undefined)
+    if (action === undefined) return
+    key.preventDefault()
+    key.stopPropagation()
+    if (action === "cancel") {
+      props.onCancel()
+      return
+    }
+    if (action === "open-repo") {
+      props.onOpenRepo?.()
+      return
+    }
+    if (action === "prev") {
+      if (props.options.length === 0) return
+      setFocusedIndex((idx) => (idx - 1 + props.options.length) % props.options.length)
+      return
+    }
+    if (action === "next") {
+      if (props.options.length === 0) return
+      setFocusedIndex((idx) => (idx + 1) % props.options.length)
+      return
+    }
+    selectAt(focusedIndex())
+  })
+
+  const rowNodes: Array<HighlightBoxRef | undefined> = []
+  if (getOwner() !== null) {
+    createRenderEffect(() => {
+      const active = focusedIndex()
+      for (let i = 0; i < rowNodes.length; i += 1) {
+        const node = rowNodes[i]
+        if (node === undefined) continue
+        node.backgroundColor = i === active ? props.theme?.footerBg : undefined
+      }
+    })
+  }
+
+  const creditLines = props.creditLines ?? []
+  const noticeLines = props.noticeLines ?? []
+  const footerActions: DialogFooterActionItem[] = [
+    { title: "move", key: "up/down" },
+    { title: "select", key: "enter", onTrigger: () => selectAt(focusedIndex()) },
+  ]
+  if (props.onOpenRepo !== undefined) {
+    footerActions.push({ title: "repo", key: "o", onTrigger: () => props.onOpenRepo?.() })
+  }
+
+  const children = (
+    <box flexDirection="column" gap={1}>
+      <box flexDirection="column">
+        {props.options.map((option, idx) => (
+          <box
+            flexDirection="column"
+            paddingLeft={1}
+            paddingRight={1}
+            backgroundColor={idx === initialIndex ? props.theme?.footerBg : undefined}
+            ref={(node: HighlightBoxRef) => {
+              rowNodes[idx] = node
+              node.backgroundColor = focusedIndex() === idx ? props.theme?.footerBg : undefined
+            }}
+            onMouseUp={() => selectAt(idx)}
+          >
+            <box flexDirection="row">
+              <text fg={props.theme?.textBase}>
+                {reactiveText(() => (focusedIndex() === idx ? "> " : "  "))}
+              </text>
+              <text fg={props.theme?.textBase}>{option.title}</text>
+            </box>
+            {option.description !== undefined && option.description !== "" ? (
+              <box paddingLeft={2}>
+                <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
+              </box>
+            ) : null}
+          </box>
+        ))}
+      </box>
+      {creditLines.length > 0 || noticeLines.length > 0 ? (
+        <box flexDirection="column" paddingLeft={1} paddingRight={1}>
+          {creditLines.map((line) => (
+            <text fg={props.theme?.textMuted} wrapMode="word">{line}</text>
+          ))}
+          {noticeLines.map((line) => (
+            <text fg={props.theme?.textBase} wrapMode="word">{line}</text>
+          ))}
+        </box>
+      ) : null}
+    </box>
+  )
+
+  return renderDialogCardShell({
+    title: props.title,
+    theme: props.theme,
+    onClose: props.onCancel,
+    footerActions,
     children,
   })
 }

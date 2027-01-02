@@ -76,11 +76,11 @@ import assert from "node:assert/strict"
 import plugin, { AntigravityV2Plugin } from ${JSON.stringify(packed.name)}
 import directoryPlugin from "./node_modules/${packed.name}/index.js"
 import tui, { AntigravityTuiPlugin } from "${packed.name}/tui"
-assert.equal(plugin.id, "opencode-antigravity-acp")
+assert.equal(plugin.id, "opencode-antigravity-provider")
 assert.equal(plugin, AntigravityV2Plugin)
 assert.equal(typeof plugin.setup, "function")
 assert.equal("server" in plugin, false)
-assert.equal(tui.id, "opencode-antigravity-acp")
+assert.equal(tui.id, "opencode-antigravity-provider")
 assert.equal(tui, AntigravityTuiPlugin)
 assert.equal(typeof tui.setup, "function")
 assert.equal(directoryPlugin, plugin)

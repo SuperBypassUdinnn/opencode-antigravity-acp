@@ -68,9 +68,9 @@ import { ProfileModelCatalogService } from "./plugin/profiles/model-catalog"
 import { SettingsService } from "./plugin/settings-service"
 import { registerDashboardRpc } from "./plugin/dashboard-rpc"
 
-const ACP_PROVIDER_ID = "antigravity-acp"
-const ACP_API_KEY = "antigravity-acp-oauth"
-const ACP_DUMMY_BASE_URL = "https://antigravity-acp.invalid/v1beta"
+const ACP_PROVIDER_ID = "antigravity-provider"
+const ACP_API_KEY = "antigravity-provider-token"
+const ACP_DUMMY_BASE_URL = "https://antigravity-provider.invalid/v1beta"
 const ACP_MODEL_CATALOG_KEY = "acp-model-catalog"
 const GOOGLE_PACKAGE = "@opencode/ai/providers/google"
 
@@ -99,7 +99,7 @@ function transportClientFetch(): Fetch {
   }
 }
 
-/** OpenCode V2 plugin: ACP-only entrypoint. Registers only the antigravity-acp
+/** OpenCode V2 plugin: ACP-only entrypoint. Registers only the antigravity-provider
  * provider with ACP model hooks, context hook, SDK hook, tool-part detection,
  * and disposal. No native Google inference path, no ctx.integration, no
  * ctx.tool.transform, no google model transforms, and no google SDK hook. */
@@ -124,7 +124,7 @@ async function listBridgeAgents(agentSurface: unknown) {
 }
 
 export const AntigravityV2Plugin = Plugin.define({
-  id: "opencode-antigravity-acp",
+  id: "opencode-antigravity-provider",
   async setup(ctx) {
     const log = createLogger("v2")
     const paths = resolvePluginPaths(process.env)
@@ -998,6 +998,7 @@ export const AntigravityV2Plugin = Plugin.define({
       agyPath: acpConfig.agy_path,
       run: runCommand,
       settings: settingsService,
+      hostKind: toolPartAPI !== undefined || sessionToolAPI !== undefined ? "fork" : "upstream",
       onDiagnostic,
       doctor: async () => {
         try {
@@ -1019,7 +1020,7 @@ export const AntigravityV2Plugin = Plugin.define({
       onDiagnostic("warn", "acp_mcp_transport is bridge with a user-owned or legacy Gemini root; native MCP configuration there may still load while bridge remains active, and no user files are modified")
     }
 
-    // Register the antigravity-acp provider with static ACP catalog models.
+    // Register the antigravity-provider provider with static ACP catalog models.
     registrations.push(await ctx.provider.transform((editor) => {
       const providerSettings = {
         apiKey: ACP_API_KEY,

@@ -1,6 +1,6 @@
 # Antigravity ACP API Specification
 
-**Version:** 3.0.0  
+**Version:** 0.1.0  
 **Last Updated:** 2026-12-30
 **Status:** ACP-only reference. The plugin delegates all inference to Google's
 official `agy` binary over the Agent Client Protocol (ACP) and performs zero
@@ -8,8 +8,8 @@ direct requests to Google endpoints.
 
 ## Overview
 
-`opencode-antigravity-acp` registers the OpenCode provider `antigravity-acp`
-(plugin and package id `opencode-antigravity-acp`). All model requests flow
+`opencode-antigravity-provider` registers the OpenCode provider `antigravity-provider`
+(plugin and package id `opencode-antigravity-provider`). All model requests flow
 through `agy acp`. Credentials, token refresh, model catalog, tools, and the
 conversation loop belong to `agy`; the plugin only transports requests and
 presents the OpenCode-facing surface.
@@ -23,8 +23,8 @@ native provider, another OpenCode provider, or another profile.
 
 | Item | Value |
 |------|-------|
-| Plugin / package id | `opencode-antigravity-acp` |
-| Provider id | `antigravity-acp` |
+| Plugin / package id | `opencode-antigravity-provider` |
+| Provider id | `antigravity-provider` |
 | Config file | `antigravity.json` |
 | Commands | `/antigravity`, `/ag` |
 | Entry point | `index.ts` (`AntigravityV2Plugin`) |

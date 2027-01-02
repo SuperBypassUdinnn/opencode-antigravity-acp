@@ -1,6 +1,6 @@
-# opencode-antigravity-acp
+# opencode-antigravity-provider
 
-The domain glossary for opencode-antigravity-acp. It holds the shared
+The domain glossary for opencode-antigravity-provider. It holds the shared
 vocabulary used across code, documentation, and discussion to name the same
 concepts.
 
@@ -71,7 +71,7 @@ paths stay deny-listed. Writes by `agy` through a mirrored link modify the
 user's original file.
 
 **Shared conversations**: The plugin-managed directory
-(`$XDG_STATE_HOME/opencode-antigravity-acp/shared/conversations`) symlinked into
+(`$XDG_STATE_HOME/opencode-antigravity-provider/shared/conversations`) symlinked into
 each eligible profile's `<geminiRoot>/antigravity-cli/conversations` so
 switching profiles continues the same `agy` session via `session/load` while
 credentials, `conversation_summaries.db`, `aux/`, and hook state remain isolated

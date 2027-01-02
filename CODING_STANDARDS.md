@@ -1,4 +1,4 @@
-# Coding Standards — opencode-antigravity-acp
+# Coding Standards — opencode-antigravity-provider
 
 Canonical repository coding standards evaluated during the `code-review` **Standards** axis and human code review.
 
@@ -70,7 +70,7 @@ This repository is consumed by the OpenCode plugin host, which loads entries dyn
 Two narrow `ignoreIssues` entries remain, each for a category the unused-export rule does not cover:
 
 - `src/plugin/acp/**` ignores `exports` and `types`: the ACP transport modules are a self-contained subsystem whose surface is consumed by the ACP tests and the plugin wiring, and its exports are intentionally module-scoped rather than package-scoped.
-- `src/tui.ts` ignores `duplicates`: the published `./tui` module exposes the same plugin definition under a named export and the default export, because the host consumes the default export (`import tui from "opencode-antigravity-acp/tui"`) while existing consumers use the named one. The alias is part of the public contract and must not be collapsed.
+- `src/tui.ts` ignores `duplicates`: the published `./tui` module exposes the same plugin definition under a named export and the default export, because the host consumes the default export (`import tui from "opencode-antigravity-provider/tui"`) while existing consumers use the named one. The alias is part of the public contract and must not be collapsed.
 
 ## Fowler Smell Baseline Overrides
 

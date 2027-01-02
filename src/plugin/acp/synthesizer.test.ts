@@ -427,7 +427,7 @@ describe("SseSynthesizer", () => {
     const sse = s.chunks().join("")
     const google = createGoogleGenerativeAI({
       apiKey: "test",
-      baseURL: "https://antigravity-acp.invalid/v1beta",
+      baseURL: "https://antigravity-provider.invalid/v1beta",
       fetch: async () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
     })
     const { stream } = await google("gemini-4-neon-high").doStream({
@@ -468,7 +468,7 @@ describe("SseSynthesizer", () => {
     const sse = s.chunks().join("")
     const google = createGoogleGenerativeAI({
       apiKey: "test",
-      baseURL: "https://antigravity-acp.invalid/v1beta",
+      baseURL: "https://antigravity-provider.invalid/v1beta",
       fetch: async () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
     })
     const { stream } = await google("gemini-4-neon-high").doStream({

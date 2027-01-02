@@ -148,7 +148,7 @@ async function runTurn(
   mkdirSync(work, { recursive: true })
   const logPath = join(root, "turn.log")
   const response = await transport.fetch(
-    `https://antigravity-acp.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
+    `https://antigravity-provider.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
     {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
@@ -357,7 +357,7 @@ async function checkRevertCheckpoint(): Promise<CheckResult> {
   })
   const sendContents = async (contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>) => {
     const response = await transport.fetch(
-      `https://antigravity-acp.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
+      `https://antigravity-provider.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
       {
         method: "POST",
         headers: { "content-type": "application/json", "x-opencode-session-id": "ses_revert_cp" },
@@ -482,7 +482,7 @@ async function checkInPlaceCompaction(): Promise<CheckResult> {
     extraHeaders: Record<string, string> = {},
   ) => {
     const response = await transport.fetch(
-      `https://antigravity-acp.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
+      `https://antigravity-provider.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
       {
         method: "POST",
         headers: {
@@ -995,7 +995,7 @@ async function checkStreaming(): Promise<CheckResult> {
     controller = new AbortController()
     const timeout = setTimeout(() => controller?.abort(), STREAMING_TURN_TIMEOUT_MS)
     const response = await transport.fetch(
-      `https://antigravity-acp.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
+      `https://antigravity-provider.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2361,7 +2361,7 @@ async function checkAuxSingleLogin(): Promise<CheckResult> {
 
     const runAuxTurn = async (sessionID: string, prompt: string, label: string): Promise<{ body: string; logPath: string }> => {
       const response = await transport.fetch(
-        `https://antigravity-acp.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
+        `https://antigravity-provider.invalid/v1beta/models/${MODEL_ID}:streamGenerateContent`,
         {
           method: "POST",
           headers: {

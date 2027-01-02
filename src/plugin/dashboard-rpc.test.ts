@@ -1821,4 +1821,45 @@ describe("extractLoginVerification and login verification URL surfacing", () => 
     })
     await registered.dispose()
   })
+
+  it("reports hostKind on status for both empty and populated account lists", async () => {
+    const services = makeServices()
+    services.profiles.list.mockResolvedValueOnce([])
+    const ctxUpstream = {
+      rpc: {
+        register: vi.fn(async (_def: unknown, handlers: Record<string, (input: unknown) => Promise<unknown>>) => ({
+          handlers,
+          dispose: async () => undefined,
+        })),
+      },
+    }
+    await registerDashboardRpc(
+      ctxUpstream as unknown as Parameters<typeof registerDashboardRpc>[0],
+      { ...(services as unknown as Parameters<typeof registerDashboardRpc>[1]), hostKind: "upstream" },
+    )
+    const upstreamHandlers = ctxUpstream.rpc.register.mock.calls[0]?.[1] as Record<
+      string,
+      (input: unknown) => Promise<unknown>
+    >
+    expect(await upstreamHandlers.status!({})).toEqual({ accountCount: 0, hostKind: "upstream" })
+
+    const forkServices = makeServices()
+    const ctxFork = {
+      rpc: {
+        register: vi.fn(async (_def: unknown, handlers: Record<string, (input: unknown) => Promise<unknown>>) => ({
+          handlers,
+          dispose: async () => undefined,
+        })),
+      },
+    }
+    await registerDashboardRpc(
+      ctxFork as unknown as Parameters<typeof registerDashboardRpc>[0],
+      { ...(forkServices as unknown as Parameters<typeof registerDashboardRpc>[1]), hostKind: "fork" },
+    )
+    const forkHandlers = ctxFork.rpc.register.mock.calls[0]?.[1] as Record<
+      string,
+      (input: unknown) => Promise<unknown>
+    >
+    expect(await forkHandlers.status!({})).toMatchObject({ hostKind: "fork" })
+  })
 })

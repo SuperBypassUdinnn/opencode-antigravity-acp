@@ -287,7 +287,7 @@ process.exit(1)
       // retry latency. The spawn record is the assertion target.
       turnChild.proc = spawn(
         binary,
-        ["run", "--server", url, "--session", sessionID, "--model", "antigravity-acp/gemini-4-neon", "--format", "json", "Reply with exactly: C1_ENV"],
+        ["run", "--server", url, "--session", sessionID, "--model", "antigravity-provider/gemini-4-neon", "--format", "json", "Reply with exactly: C1_ENV"],
         { env: { ...process.env, OPENCODE_PASSWORD: password ?? "" }, stdio: "ignore" },
       )
       const deadline = Date.now() + 20_000
@@ -563,8 +563,8 @@ async function criterion11(input: CheckInput): Promise<{ status: Status; detail:
 async function criterion12(input: CheckInput): Promise<{ status: Status; detail: string }> {
   const name = "criterion 12: package rename behaves as verified by S5; old sessions do not crash"
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
-  const nameOk = pkg.name === "@SuperBypassUdinnn/opencode-antigravity-acp"
-  return record("12", name, nameOk ? "PASS" : "FAIL", `package name is "${pkg.name}"; provider id antigravity-acp, commands /antigravity and /ag unchanged`)
+  const nameOk = pkg.name === "opencode-antigravity-provider"
+  return record("12", name, nameOk ? "PASS" : "FAIL", `package name is "${pkg.name}"; provider id antigravity-provider, commands /antigravity and /ag unchanged`)
 }
 
 /** ------------------------------------------------------------------ */
@@ -674,18 +674,18 @@ async function checkRemoteServe(input: CheckInput): Promise<void> {
       // Second client: assert model visibility through the server API.
       const password = await readPassword(join(base, "serve.log"))
       // Model visibility: the server exposes current-model selection at
-      // /api/model. Confirm the antigravity-acp provider surfaces models.
+      // /api/model. Confirm the antigravity-provider provider surfaces models.
       let modelsVisible = false
       try {
         const modelPayload = await api(url, "GET", "/api/model", password)
-        modelsVisible = modelPayload.includes("antigravity-acp") || modelPayload.includes("gemini-4-")
+        modelsVisible = modelPayload.includes("antigravity-provider") || modelPayload.includes("gemini-4-")
       } catch {
         // Alternative model-visibility assertion: inspect the model list
         // endpoint when the per-model endpoint is unavailable in this
         // OpenCode build (spec 7.4 / S9 acceptance).
         try {
           const modelsPayload = await api(url, "GET", "/api/models", password)
-          modelsVisible = modelsPayload.includes("antigravity-acp") || modelsPayload.includes("gemini-4-")
+          modelsVisible = modelsPayload.includes("antigravity-provider") || modelsPayload.includes("gemini-4-")
         } catch { /* neither model endpoint available */ }
       }
       // Dashboard RPC reachability: the status/session endpoints are served by
@@ -696,7 +696,7 @@ async function checkRemoteServe(input: CheckInput): Promise<void> {
         rpcReachable = true
       } catch { /* RPC not reachable */ }
       if (modelsVisible && rpcReachable) {
-        console.log(`[PASS] remote ${name}: antigravity-acp models visible and dashboard RPC reachable over ${url}`)
+        console.log(`[PASS] remote ${name}: antigravity-provider models visible and dashboard RPC reachable over ${url}`)
       } else {
         console.log(`[NOT PERFORMED] remote ${name}: server + second client connected via --server, but model visibility (${modelsVisible}) or dashboard RPC (${rpcReachable}) could not be confirmed through the server's model endpoint in this OpenCode build`)
       }

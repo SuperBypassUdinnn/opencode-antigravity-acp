@@ -34,6 +34,7 @@ import {
   DIALOG_CARD_INSET,
   renderAlertView,
   renderConfirmView,
+  renderDashboardMenuView,
   renderInfoView,
   renderLoginCodeView,
   renderPromptView,
@@ -41,6 +42,7 @@ import {
   renderWideContent,
   resolveAlertKeyAction,
   resolveConfirmKeyAction,
+  resolveDashboardMenuKeyAction,
   resolveInfoKeyAction,
   resolveLoginCodeKeyAction,
 } from "./view"
@@ -716,5 +718,44 @@ describe("renderSettingChoiceView", () => {
       "Reuse the loaded primary session with tool-free gating and automatic aux fallback.",
     )
     expect(descText?.props.wrapMode).toBe("word")
+  })
+})
+
+describe("renderDashboardMenuView", () => {
+  it("renders credit, repo link, optional upstream notice, and handles keyboard navigation + open-repo", () => {
+    expect(resolveDashboardMenuKeyAction({ name: "o" }, true)).toBe("open-repo")
+    expect(resolveDashboardMenuKeyAction({ name: "o" }, false)).toBeUndefined()
+    expect(resolveDashboardMenuKeyAction({ name: "j" }, true)).toBe("next")
+
+    const onSelect = vi.fn()
+    const onOpenRepo = vi.fn()
+    const onCancel = vi.fn()
+    const node = renderDashboardMenuView({
+      title: "Antigravity dashboard",
+      options: [
+        { value: "status", title: "Status", description: "session: alice@example.com" },
+        { value: "fork-upgrade", title: "Upgrade to Fork", description: "Switch to fork" },
+      ],
+      creditLines: ["Credit: opencode-antigravity-provider (MIT)", "GitHub: https://github.com/example/repo"],
+      noticeLines: ["Running on stock OpenCode. Select Upgrade to Fork above."],
+      theme: THEME,
+      onSelect,
+      onOpenRepo,
+      onCancel,
+    }) as unknown as MockNode
+
+    assertNoNegativeMargins(node)
+    const rendered = collectNodes(node, (n) => n.type === "text").map(textOf).join("\n")
+    expect(rendered).toContain("Credit: opencode-antigravity-provider (MIT)")
+    expect(rendered).toContain("https://github.com/example/repo")
+    expect(rendered).toContain("Running on stock OpenCode.")
+    expect(rendered).toContain("repo")
+
+    keyboardHandlers[0]!(makeKey({ name: "o" }))
+    expect(onOpenRepo).toHaveBeenCalledTimes(1)
+
+    keyboardHandlers[0]!(makeKey({ name: "down" }))
+    keyboardHandlers[0]!(makeKey({ name: "return" }))
+    expect(onSelect).toHaveBeenCalledWith("fork-upgrade")
   })
 })

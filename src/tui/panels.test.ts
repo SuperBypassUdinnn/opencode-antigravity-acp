@@ -37,19 +37,24 @@ import {
   DASHBOARD_AREAS,
   dashboardMenuOptions,
   type DashboardContext,
+  FORK_RELEASES_URL,
+  FORK_REPO_URL,
   formatAccountShortID,
   formatDoctorReport,
+  formatForkUpgradeGuide,
   formatQuotaCacheState,
   formatQuotaSummary,
   formatResetStamp,
   formatSettingPromptDescription,
   formatSettingProvenance,
   paginateDoctorReport,
+  PLUGIN_REPO_URL,
   quotaRows,
   showAccounts,
   showAddAccount,
   showDashboard,
   showDoctor,
+  showForkUpgrade,
   showQuickAccountPicker,
   showQuota,
   showReauth,
@@ -81,15 +86,14 @@ function view(overrides: Partial<SettingView>): SettingView {
 }
 
 describe("DASHBOARD_AREAS", () => {
-  it("has six areas in the contracted order with Accounts label", () => {
-    expect(DASHBOARD_AREAS).toHaveLength(6)
+  it("has five core areas in the contracted order without Migrate on the main menu", () => {
+    expect(DASHBOARD_AREAS).toHaveLength(5)
     expect(DASHBOARD_AREAS.map((area) => area.id)).toEqual([
       "status",
       "accounts",
       "quota",
       "settings",
       "doctor",
-      "migrate",
     ])
     expect(DASHBOARD_AREAS.map((area) => area.label)).toEqual([
       "Status",
@@ -97,14 +101,11 @@ describe("DASHBOARD_AREAS", () => {
       "Quota",
       "Settings",
       "Doctor",
-      "Migrate",
     ])
     for (const area of DASHBOARD_AREAS) {
       expect(typeof area.description).toBe("string")
       expect(area.description.length).toBeGreaterThan(0)
     }
-    const migrateArea = DASHBOARD_AREAS.find((area) => area.id === "migrate")
-    expect(migrateArea?.description).toContain("v3")
   })
 })
 
@@ -312,9 +313,10 @@ describe("buildManualLoginInstructions", () => {
 })
 
 describe("dashboardMenuOptions", () => {
-  it("orders the six dashboard areas with live Status description and no raw home paths", () => {
+  it("orders the five core dashboard areas on fork hosts without Migrate or Upgrade to Fork", () => {
     const options = dashboardMenuOptions({
       available: true,
+      hostKind: "fork",
       accountCount: 2,
       activeAccount: { id: "work", home: "/tmp/work-home", builtin: false, ownership: "plugin", currentDefault: false, accountEmail: "work@example.com" },
       defaultAccount: { id: "system", home: "/real/home", builtin: false, ownership: "plugin", currentDefault: true },
@@ -326,7 +328,6 @@ describe("dashboardMenuOptions", () => {
       "quota",
       "settings",
       "doctor",
-      "migrate",
     ])
     expect(options.map((option) => option.title)).toEqual([
       "Status",
@@ -334,7 +335,6 @@ describe("dashboardMenuOptions", () => {
       "Quota",
       "Settings",
       "Doctor",
-      "Migrate",
     ])
     expect(options[0]?.description).toContain("session: work@example.com")
     expect(options[0]?.description).toContain("default: system")
@@ -349,10 +349,27 @@ describe("dashboardMenuOptions", () => {
     }
   })
 
+  it("appends Upgrade to Fork only when hostKind is upstream", () => {
+    const upstreamOptions = dashboardMenuOptions({
+      available: true,
+      hostKind: "upstream",
+      accountCount: 1,
+    })
+    expect(upstreamOptions.map((option) => option.value)).toEqual([
+      "status",
+      "accounts",
+      "quota",
+      "settings",
+      "doctor",
+      "fork-upgrade",
+    ])
+    expect(upstreamOptions.at(-1)?.title).toBe("Upgrade to Fork")
+  })
+
   it("renders state unavailable in the Status option when status is unavailable", () => {
     const options = dashboardMenuOptions({ available: false })
     expect(options.find((option) => option.value === "status")?.description).toBe("state unavailable")
-    expect(options).toHaveLength(6)
+    expect(options).toHaveLength(5)
   })
 })
 
@@ -2882,18 +2899,53 @@ describe("restored regression suites (panels)", () => {
       }
     }
 
-    it("renders copy, settings, and migrate footer actions alongside refresh", async () => {
-      const { ctx, rpc, ui, dialogSteps, dialogSnapshots } = makePanelHarness({
+    it("hides migrate action in Doctor when config schema is already on latest v3", async () => {
+      const { ctx, rpc, dialogSteps, dialogSnapshots } = makePanelHarness({
         now: () => now,
-        rpc: { doctor: vi.fn().mockResolvedValue(doctorReport()) },
+        rpc: {
+          doctor: vi.fn().mockResolvedValue({
+            ...doctorReport(),
+            config: {
+              ...doctorReport().config,
+              schemaVersion: 3,
+              latestSchemaVersion: 3,
+              userConfigExists: true,
+              needsMigration: false,
+            },
+          }),
+        },
       })
-      dialogSteps.push({ kind: "key", key: "c" }, { kind: "close" })
+      dialogSteps.push({ kind: "close" })
       await showDoctor(ctx, { pageSize: 100 })
 
       expect(rpc.doctor).toHaveBeenCalledTimes(1)
+      expect(dialogSnapshots[0]).toContain("Config schema: v3 (latest)")
       expect(dialogSnapshots[0]).toContain("refresh")
       expect(dialogSnapshots[0]).toContain("copy")
       expect(dialogSnapshots[0]).toContain("settings")
+      expect(dialogSnapshots[0]).not.toContain("migrate")
+    })
+
+    it("shows migrate action in Doctor when config schema is below latest v3", async () => {
+      const outdated = {
+        ...doctorReport(),
+        config: {
+          ...doctorReport().config,
+          schemaVersion: 2,
+          latestSchemaVersion: 3,
+          userConfigExists: true,
+          needsMigration: true,
+        },
+      }
+      const { ctx, rpc, dialogSteps, dialogSnapshots } = makePanelHarness({
+        now: () => now,
+        rpc: { doctor: vi.fn().mockResolvedValue(outdated) },
+      })
+      dialogSteps.push({ kind: "close" })
+      await showDoctor(ctx, { pageSize: 100 })
+
+      expect(rpc.doctor).toHaveBeenCalledTimes(1)
+      expect(dialogSnapshots[0]).toContain("Config schema: v2 (migration available; latest is v3)")
       expect(dialogSnapshots[0]).toContain("migrate")
     })
 
@@ -2933,11 +2985,21 @@ describe("restored regression suites (panels)", () => {
       expect(rpc.doctor).toHaveBeenCalledTimes(2)
     })
 
-    it("opens Migrate on m and re-collects diagnostics on return", async () => {
-      const { ctx, rpc, ui, dialogSteps, dialogSnapshots } = makePanelHarness({
+    it("opens Migrate on m when needsMigration is true and re-collects diagnostics on return", async () => {
+      const outdated = {
+        ...doctorReport(),
+        config: {
+          ...doctorReport().config,
+          schemaVersion: 2,
+          latestSchemaVersion: 3,
+          userConfigExists: true,
+          needsMigration: true,
+        },
+      }
+      const { ctx, rpc, dialogSteps, dialogSnapshots } = makePanelHarness({
         now: () => now,
         rpc: {
-          doctor: vi.fn().mockResolvedValue(doctorReport()),
+          doctor: vi.fn().mockResolvedValue(outdated),
           migrate: vi.fn().mockResolvedValue({
             ok: true,
             value: { path: "/tmp/cfg/antigravity.json", removedKeys: [], preservedUnknownKeys: [] },
@@ -3006,10 +3068,11 @@ describe("restored regression suites (panels)", () => {
   it("right-aligns account footer actions and preserves highlight within nested loops only", async () => {
     const first = makeAccount("alpha", { currentDefault: true })
     const second = makeAccount("beta")
-    const { ctx, ui } = makePanelHarness({
+    const { ctx, ui, dialogSteps } = makePanelHarness({
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 2,
+          hostKind: "fork",
           defaultAccount: first,
           login: { signedIn: true, message: "signed in" },
         }),
@@ -3017,34 +3080,84 @@ describe("restored regression suites (panels)", () => {
       },
     })
 
-    // Enter Dashboard -> Accounts -> select second account -> back to Accounts
-    // (keeps "beta") -> back to Dashboard (keeps "accounts") -> re-enter
-    // Accounts (resets to undefined / first item) -> exit both.
+    // Enter Dashboard (custom card) -> Accounts -> select second account -> back to Accounts
+    // (keeps "beta") -> back to Dashboard -> re-enter Accounts (resets to undefined) -> exit both.
+    dialogSteps.push(
+      { kind: "click", label: "Accounts" },
+      { kind: "click", label: "Accounts" },
+      { kind: "close" },
+    )
     ui.dialog.select
-      .mockResolvedValueOnce("accounts")
       .mockResolvedValueOnce("beta")
       .mockResolvedValueOnce("back")
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce("accounts")
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined)
 
     await showDashboard(ctx)
 
-    const firstAccountsCall = ui.dialog.select.mock.calls[1]?.[0] as {
+    const firstAccountsCall = ui.dialog.select.mock.calls[0]?.[0] as {
       current?: string
       actions?: Array<{ title: string; side?: string }>
     }
     expect(firstAccountsCall.current).toBeUndefined()
     expect(firstAccountsCall.actions?.every((action) => action.side === "right")).toBe(true)
 
-    const returningAccountsCall = ui.dialog.select.mock.calls[3]?.[0] as { current?: string }
+    const returningAccountsCall = ui.dialog.select.mock.calls[2]?.[0] as { current?: string }
     expect(returningAccountsCall.current).toBe("beta")
 
-    const returningDashboardCall = ui.dialog.select.mock.calls[4]?.[0] as { current?: string }
-    expect(returningDashboardCall.current).toBe("accounts")
-
-    const reenteredAccountsCall = ui.dialog.select.mock.calls[5]?.[0] as { current?: string }
+    const reenteredAccountsCall = ui.dialog.select.mock.calls[3]?.[0] as { current?: string }
     expect(reenteredAccountsCall.current).toBeUndefined()
+  })
+
+  it("renders credit, repo link, and upstream-only Upgrade to Fork notice/helper in showDashboard", async () => {
+    const upstream = makePanelHarness({
+      rpc: {
+        status: vi.fn().mockResolvedValue({
+          accountCount: 1,
+          hostKind: "upstream",
+          defaultAccount: makeAccount("alpha", { currentDefault: true }),
+          login: { signedIn: true, message: "signed in" },
+        }),
+      },
+    })
+    upstream.dialogSteps.push(
+      { kind: "click", label: "Upgrade to Fork" },
+      { kind: "key", key: "o" },
+      { kind: "key", key: "r" },
+      { kind: "key", key: "c" },
+      { kind: "close" },
+      { kind: "close" },
+    )
+
+    await showDashboard(upstream.ctx)
+
+    expect(upstream.dialogSnapshots[0]).toContain("opencode-antigravity-provider")
+    expect(upstream.dialogSnapshots[0]).toContain(PLUGIN_REPO_URL)
+    expect(upstream.dialogSnapshots[0]).toContain("Upgrade to Fork")
+    expect(upstream.dialogSnapshots[0]).toContain("Running on stock OpenCode")
+    expect(upstream.dialogSnapshots[1]).toContain(FORK_REPO_URL)
+    expect(upstream.dialogSnapshots[1]).toContain(FORK_RELEASES_URL)
+    expect(upstream.openUrl).toHaveBeenCalledWith(FORK_REPO_URL)
+    expect(upstream.openUrl).toHaveBeenCalledWith(FORK_RELEASES_URL)
+    expect(upstream.copyText).toHaveBeenCalledWith(FORK_RELEASES_URL)
+
+    const forkHost = makePanelHarness({
+      rpc: {
+        status: vi.fn().mockResolvedValue({
+          accountCount: 1,
+          hostKind: "fork",
+          defaultAccount: makeAccount("alpha", { currentDefault: true }),
+          login: { signedIn: true, message: "signed in" },
+        }),
+      },
+    })
+    forkHost.dialogSteps.push({ kind: "close" })
+
+    await showDashboard(forkHost.ctx)
+
+    expect(forkHost.dialogSnapshots[0]).toContain(PLUGIN_REPO_URL)
+    expect(forkHost.dialogSnapshots[0]).not.toContain("Upgrade to Fork")
+    expect(forkHost.dialogSnapshots[0]).not.toContain("Running on stock OpenCode")
+    expect(formatForkUpgradeGuide().join("\n")).toContain("read-only")
   })
 })

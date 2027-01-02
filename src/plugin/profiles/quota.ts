@@ -42,7 +42,7 @@ type IsolatedQuotaHome = {
  * `subagent-reporter` state files when `config/plugins` is absent.
  */
 function prepareIsolatedQuotaHome(profile: ProfileInfo): IsolatedQuotaHome {
-  const home = mkdtempSync(join(tmpdir(), "opencode-antigravity-acp-quota-"))
+  const home = mkdtempSync(join(tmpdir(), "opencode-antigravity-provider-quota-"))
   const cleanup = (): void => {
     try {
       rmSync(home, { recursive: true, force: true })

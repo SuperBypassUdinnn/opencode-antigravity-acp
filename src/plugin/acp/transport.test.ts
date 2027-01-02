@@ -40,7 +40,7 @@ async function post(
   stream = true,
   headers: Record<string, string> = {},
 ): Promise<Response> {
-  const url = `https://antigravity-acp.invalid/v1beta/models/${modelId}:${
+  const url = `https://antigravity-provider.invalid/v1beta/models/${modelId}:${
     stream ? "streamGenerateContent" : "generateContent"
   }`
   return transport.fetch(url, { method: "POST", headers, body: JSON.stringify(body) })
@@ -2338,7 +2338,7 @@ describe("AcpTransport abort propagation (Option A)", () => {
     })
     const controller = new AbortController()
     const res = await transport.fetch(
-      "https://antigravity-acp.invalid/v1beta/models/gemini-4-neon-high:streamGenerateContent?alt=sse",
+      "https://antigravity-provider.invalid/v1beta/models/gemini-4-neon-high:streamGenerateContent?alt=sse",
       {
         method: "POST",
         headers: {

@@ -158,7 +158,7 @@ function makeFixture(overrides: {
   const systemHome = join(stateDir, "profiles", "builtin", "home")
   mkdirSync(systemHome, { recursive: true })
   writeFileSync(
-    join(systemHome, ".opencode-antigravity-acp-owner.json"),
+    join(systemHome, ".opencode-antigravity-provider-owner.json"),
     JSON.stringify({ version: 2, storageId: "builtin", profileId: "system" }),
     "utf8",
   )
@@ -166,7 +166,7 @@ function makeFixture(overrides: {
   const defaultInfo = profile("system", systemHome, !isSharedFixture, true)
   const alphaHome = join(stateDir, "profiles", "alpha", "home")
   mkdirSync(alphaHome, { recursive: true })
-  writeFileSync(join(alphaHome, ".opencode-antigravity-acp-owner.json"), JSON.stringify({ version: 1, profileId: "alpha" }), "utf8")
+  writeFileSync(join(alphaHome, ".opencode-antigravity-provider-owner.json"), JSON.stringify({ version: 1, profileId: "alpha" }), "utf8")
   const alphaInfo = profile("alpha", alphaHome, false, false)
   writeConfig({
     ...DEFAULT_CONFIG,
@@ -203,7 +203,7 @@ function makeFixture(overrides: {
 function postInput(sessionID?: string): { input: string; init: RequestInit } {
   const headers: Record<string, string> = {}
   if (sessionID !== undefined) headers["x-opencode-session-id"] = sessionID
-  return { input: "https://antigravity-acp.invalid/v1beta/models/gemini-4-neon-high:streamGenerateContent", init: { method: "POST", headers, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) } }
+  return { input: "https://antigravity-provider.invalid/v1beta/models/gemini-4-neon-high:streamGenerateContent", init: { method: "POST", headers, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }) } }
 }
 
 describe("ProfileRequestRouter", () => {

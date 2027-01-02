@@ -36,7 +36,7 @@ only. Bindings persist in `ctx.storage` under
 bound account (cycle-guarded, max depth 8). Requests without a session header
 land on the builtin default without persisting a binding.
 
-When zero accounts are configured, all `antigravity-acp` models are hidden and
+When zero accounts are configured, all `antigravity-provider` models are hidden and
 the router refuses requests locally (`NO_ACCOUNT_ERROR_MESSAGE`) without
 spawning `agy acp` or creating directories. This is the zero-account empty
 state: add an account through Accounts, then retry.

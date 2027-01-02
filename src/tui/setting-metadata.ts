@@ -338,12 +338,41 @@ const SETTING_METADATA: Readonly<Record<SettingKey, SettingDisplayMetadata>> = {
   },
 }
 
+export const ADVANCED_SETTING_KEYS: ReadonlySet<SettingKey> = new Set([
+  "acp_min_version",
+  "acp_tool_narration",
+  "acp_mcp_scope",
+  "acp_gemini_dir",
+  "acp_native_subagent_allowlist",
+  "acp_native_shell_allowlist",
+  "acp_revert_max_forks_per_process",
+  "acp_deid_integration",
+  "acp_deid_mode",
+  "acp_deid_strict_media_extensions",
+  "acp_deid_strict_deny_tools",
+])
+
+const JSON_ONLY_DASHBOARD_LABELS: Partial<Record<SettingKey, string>> = {
+  config_version: "JSON only (managed by Doctor / Migrate)",
+  accounts: "JSON only (managed via Accounts)",
+  default_account: "JSON only (managed via Accounts)",
+}
+
 export function getSettingMetadata(key: SettingKey): SettingDisplayMetadata {
   return SETTING_METADATA[key]
 }
 
 export function formatSettingLabel(key: SettingKey): string {
   return SETTING_METADATA[key].label
+}
+
+/** Returns the display name shown inside the TUI Settings dashboard, or a clear
+ * note for JSON-only lifecycle keys managed outside Settings. */
+export function formatDashboardSettingName(key: SettingKey): string {
+  const jsonOnly = JSON_ONLY_DASHBOARD_LABELS[key]
+  if (jsonOnly !== undefined) return jsonOnly
+  const label = SETTING_METADATA[key].label
+  return ADVANCED_SETTING_KEYS.has(key) ? `Advanced > ${label}` : label
 }
 
 export function formatSettingListDescription(view: SettingView): string {

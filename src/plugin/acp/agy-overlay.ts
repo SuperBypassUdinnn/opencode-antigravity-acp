@@ -73,7 +73,7 @@ function formatExposedSummary(tokens: readonly string[] | undefined): string | u
 function buildModeAOverlay(options: AgyOverlayOptions): string {
   const summary = formatExposedSummary(options.exposedToolSummary)
   return [
-    "You are an ACP model hosted by OpenCode through the antigravity-acp provider.",
+    "You are an ACP model hosted by OpenCode through the antigravity-provider provider.",
     'Delegate all subagent work (code review, research) by default through call_mcp_tool with ServerName="opencode-tools", ToolName="subagent", and Arguments { agent, description, prompt, sessionID? }.',
     'The subagent call returns immediately with status running and sessionID; completion arrives as <background-result kind="subagent"> on a subsequent turn. Never sleep, poll, or duplicate the child\'s work; continue non-overlapping work or end the response.',
     "Use invoke_subagent only when explicitly requested by the user; do not switch OpenCode modes or directly control the OpenCode conversation flow.",
@@ -85,7 +85,7 @@ function buildModeAOverlay(options: AgyOverlayOptions): string {
 
 function buildModeBOverlay(): string {
   return [
-    "You are an ACP model hosted by OpenCode through the antigravity-acp provider.",
+    "You are an ACP model hosted by OpenCode through the antigravity-provider provider.",
     "You are a worker: OpenCode drives the session. Do not spawn writer or implementer subagents, and do not switch OpenCode modes or directly control the OpenCode conversation flow.",
     "Permit invoke_subagent only for bounded read-only work: broad codebase research and parallel code-review.",
     "",

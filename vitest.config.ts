@@ -1,4 +1,4 @@
-// Purpose: Vitest configuration for the opencode-antigravity-acp test suite with node environment and globals enabled.
+// Purpose: Vitest configuration for the opencode-antigravity-provider test suite with node environment and globals enabled.
 // Data & Logic Flow: vitest.config.ts exports defineConfig pointing test include at src/**/*.test.ts and excluding node_modules and dist.
 // Key Components: defineConfig, export default
 

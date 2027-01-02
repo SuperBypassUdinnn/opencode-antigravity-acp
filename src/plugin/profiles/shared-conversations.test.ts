@@ -71,7 +71,7 @@ describe("ensureSharedConversationsLink", () => {
     const paths = resolvePluginPaths({ HOME: root, XDG_STATE_HOME: xdgState }, root)
 
     expect(paths.sharedConversationsDir).toBe(
-      join(xdgState, "opencode-antigravity-acp", "shared", "conversations"),
+      join(xdgState, "opencode-antigravity-provider", "shared", "conversations"),
     )
   })
 

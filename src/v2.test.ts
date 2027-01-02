@@ -192,7 +192,7 @@ async function host() {
   const rpcDispose = vi.fn(async () => undefined)
   const rpcRegister = vi.fn(async (_definition: unknown, _handlers: unknown) => ({ dispose: rpcDispose }))
   const updateModel: ProviderEditor["models"]["update"] = (_providerID, id, update) => {
-    const model = models.get(id) ?? baseModel(id, "antigravity-acp")
+    const model = models.get(id) ?? baseModel(id, "antigravity-provider")
     update(model)
     models.set(id, model)
   }
@@ -326,7 +326,7 @@ afterEach(async () => {
 })
 
 describe("AntigravityV2Plugin ACP-only setup", () => {
-  it("registers the antigravity-acp provider", async () => {
+  it("registers the antigravity-provider provider", async () => {
     const adapter = await host()
     expect(state.providerTransformCalls).toBeGreaterThan(0)
     expect(adapter.models.has("gemini-4-neon")).toBe(true)
@@ -357,14 +357,14 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     }
   })
 
-  it("registers model.request and context session hooks scoped to antigravity-acp", async () => {
+  it("registers model.request and context session hooks scoped to antigravity-provider", async () => {
     await host()
     const modelRequest = state.sessionHookCalls.find(([name]) => name === "model.request")
     expect(modelRequest).toBeDefined()
-    expect(modelRequest?.[2]?.providerID).toBe("antigravity-acp")
+    expect(modelRequest?.[2]?.providerID).toBe("antigravity-provider")
     const context = state.sessionHookCalls.find(([name]) => name === "context")
     expect(context).toBeDefined()
-    expect(context?.[2]?.providerID).toBe("antigravity-acp")
+    expect(context?.[2]?.providerID).toBe("antigravity-provider")
     const nativeHook = state.sessionHookCalls.find(
       ([name, , scope]) => name === "context" && scope?.providerID === "google",
     )
@@ -373,20 +373,20 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
 
   it("registers the native google provider package with dummy settings and http.request short-circuit", async () => {
     const adapter = await host()
-    const acpProvider = adapter.providers.get("antigravity-acp")
+    const acpProvider = adapter.providers.get("antigravity-provider")
     expect(acpProvider?.package).toBe("@opencode/ai/providers/google")
     expect(acpProvider?.settings).toEqual({
-      apiKey: "antigravity-acp-oauth",
-      baseURL: "https://antigravity-acp.invalid/v1beta",
+      apiKey: "antigravity-provider-token",
+      baseURL: "https://antigravity-provider.invalid/v1beta",
     })
     const neon = adapter.models.get("gemini-4-neon")
     expect(neon?.package).toBe("@opencode/ai/providers/google")
     const httpRequestHook = state.sessionHookCalls.find(([name]) => name === "http.request")
     expect(httpRequestHook).toBeDefined()
-    expect(httpRequestHook?.[2]?.providerID).toBe("antigravity-acp")
+    expect(httpRequestHook?.[2]?.providerID).toBe("antigravity-provider")
     const callback = httpRequestHook?.[1] as (event: { request: Request; response?: Response }) => Promise<void>
     const event: { request: Request; response?: Response } = {
-      request: new Request("https://antigravity-acp.invalid/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse", {
+      request: new Request("https://antigravity-provider.invalid/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse", {
         method: "POST",
         headers: { "x-opencode-session-id": "ses_1" },
         body: "{}",
@@ -409,7 +409,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
 
   it("does not call native google model transforms", async () => {
     const adapter = await host()
-    // Native transforms would target provider "google"; verify only antigravity-acp models are present
+    // Native transforms would target provider "google"; verify only antigravity-provider models are present
     for (const id of adapter.models.keys()) {
       expect(id.startsWith("antigravity-") || id.startsWith("gemini-4-") || id.startsWith("gemini-helium") || id.startsWith("claude-") || id.startsWith("gemini-pro-")).toBe(true)
     }
@@ -579,7 +579,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     }
   })
 
-  it("hides antigravity-acp models at startup when zero accounts exist outside legacyMode", async () => {
+  it("hides antigravity-provider models at startup when zero accounts exist outside legacyMode", async () => {
     state.accountsList = []
     const adapter = await host()
     expect(adapter.models.size).toBe(0)

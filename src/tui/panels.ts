@@ -25,19 +25,24 @@ import type { BackupInfo } from "../plugin/config/writer"
 import type { SettingView } from "../plugin/settings-service"
 import { pickCompatibleFallbackModel } from "../plugin/profiles/model-catalog"
 import { copyTextToClipboard, openUrlInBrowser } from "./desktop-helpers"
-import { formatSettingLabel, formatSettingListDescription, getSettingMetadata } from "./setting-metadata"
+import { ADVANCED_SETTING_KEYS, formatSettingLabel, formatSettingListDescription, getSettingMetadata } from "./setting-metadata"
 import type { DialogCardTheme, DialogFooterActionItem, SettingChoiceOption } from "./view"
 
-export type DashboardArea = "status" | "accounts" | "quota" | "settings" | "doctor" | "migrate"
+export type DashboardArea = "status" | "accounts" | "quota" | "settings" | "doctor" | "fork-upgrade"
 
-/** Six dashboard areas in display order. */
-export const DASHBOARD_AREAS: ReadonlyArray<{ id: DashboardArea; label: string; description: string }> = [
+export const PLUGIN_REPO_URL = "https://github.com/SuperBypassUdinnn/opencode-antigravity-provider"
+export const FORK_REPO_URL = "https://github.com/SuperBypassUdinnn/opencode"
+export const FORK_RELEASES_URL = "https://github.com/SuperBypassUdinnn/opencode/releases/latest"
+const UPSTREAM_FORK_NOTICE =
+  "Running on stock OpenCode. Upgrade to the OpenCode fork for native tool cards, MCP bridge, and live cache state: select Upgrade to Fork above."
+
+/** Five core dashboard areas in display order (Migrate lives in Doctor when needed). */
+export const DASHBOARD_AREAS: ReadonlyArray<{ id: Exclude<DashboardArea, "fork-upgrade">; label: string; description: string }> = [
   { id: "status", label: "Status", description: "Session account, default account, runtime, login, and bench state" },
   { id: "accounts", label: "Accounts", description: "Add, select, set default, re-auth, retry after review, and delete accounts" },
   { id: "quota", label: "Quota", description: "On-demand agy usage with a 60-second cache and manual refresh" },
   { id: "settings", label: "Settings", description: "Editable registry keys with provenance, validation, and risky-save confirmation" },
   { id: "doctor", label: "Doctor", description: "Plugin diagnostics with copy-only commands and links to Settings/Migrate" },
-  { id: "migrate", label: "Migrate", description: "Rewrite user config as v3 with backup and removed-key report" },
 ]
 
 interface DashboardModelApi {
@@ -75,11 +80,12 @@ export interface DashboardContext {
   onStateChanged?: (info?: { readonly accountCount?: number }) => void
   onQuotaUpdated?: (snapshot: FooterQuotaSnapshot) => void
   dialogTheme?: DialogCardTheme
+  hostKind?: "fork" | "upstream"
   openUrl?: (url: string) => boolean
   copyText?: (text: string) => boolean
 }
 
-const ACP_PROVIDER_ID = "antigravity-acp"
+const ACP_PROVIDER_ID = "antigravity-provider"
 const QUOTA_CACHE_TTL_MS = 60_000
 const CLEAR_PENDING_VALUE = "__clear_pending__"
 const ADD_ACCOUNT_VALUE = "__add_account__"
@@ -89,21 +95,6 @@ const ACCOUNT_ADD_BIND = "ctrl+g"
 const ACCOUNT_CLEAR_PENDING_BIND = "ctrl+y"
 const UUIDV4_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const NO_ACCOUNT_EMPTY_MESSAGE = "No Antigravity accounts configured. Select Add account... to sign in."
-
-/** Rarely edited settings grouped under the `Advanced settings...` submenu. */
-const ADVANCED_SETTING_KEYS: ReadonlySet<string> = new Set([
-  "acp_min_version",
-  "acp_tool_narration",
-  "acp_mcp_scope",
-  "acp_gemini_dir",
-  "acp_native_subagent_allowlist",
-  "acp_native_shell_allowlist",
-  "acp_revert_max_forks_per_process",
-  "acp_deid_integration",
-  "acp_deid_mode",
-  "acp_deid_strict_media_extensions",
-  "acp_deid_strict_deny_tools",
-])
 
 type AccountEntry = Awaited<ReturnType<DashboardContext["rpc"]["accounts"]>>["accounts"][number]
 
@@ -728,7 +719,7 @@ async function confirmAction(
 type DashboardStatusPayload = Awaited<ReturnType<DashboardContext["rpc"]["status"]>>
 
 export type DashboardStatus =
-  | { available: false }
+  | { available: false; hostKind?: "fork" | "upstream" }
   | ({ available: true } & DashboardStatusPayload)
 
 /** Formats live dashboard state for the Status option description without raw home paths. */
@@ -750,18 +741,27 @@ export function statusDescription(status: DashboardStatus): string {
   return parts.join("; ")
 }
 
-/** Builds the menu options: the six areas in contracted order. */
+/** Builds the menu options: five core areas plus Upgrade to Fork on upstream hosts. */
 export function dashboardMenuOptions(status: DashboardStatus): { title: string; value: string; description: string }[] {
-  return DASHBOARD_AREAS.map((area) => ({
+  const options: { title: string; value: string; description: string }[] = DASHBOARD_AREAS.map((area) => ({
     title: area.label,
     value: area.id,
     description: area.id === "status" ? statusDescription(status) : area.description,
   }))
+  if (status.hostKind === "upstream") {
+    options.push({
+      title: "Upgrade to Fork",
+      value: "fork-upgrade",
+      description: "Switch from stock OpenCode to the fork for native tool cards, MCP bridge, and live cache state",
+    })
+  }
+  return options
 }
 
-/** Opens the looping dashboard menu (six areas). */
+/** Opens the looping dashboard menu (custom card with credit/repo link and upstream fork notice). */
 export async function showDashboard(ctx: DashboardContext): Promise<void> {
   const { ui, rpc, currentSessionID } = ctx
+  const openUrl = ctx.openUrl ?? openUrlInBrowser
   let selectedArea: string | undefined
   while (true) {
     let status: DashboardStatus
@@ -771,11 +771,51 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
       await alertFailure(ctx, "Fetch dashboard state failed", error)
       status = { available: false }
     }
-    const choice = await openSelectDialog(ui.dialog, {
-      title: "Antigravity account dashboard",
-      current: selectedArea,
-      options: dashboardMenuOptions(status),
-    })
+    const effectiveHostKind = status.hostKind ?? ctx.hostKind
+    const effectiveStatus: DashboardStatus =
+      effectiveHostKind !== undefined ? { ...status, hostKind: effectiveHostKind } : status
+    const options = dashboardMenuOptions(effectiveStatus)
+    let choice: string | undefined
+    if (hasCustomDialog(ui)) {
+      const { renderDashboardMenuView } = await import("./view")
+      const creditLines = [
+        "Credit: opencode-antigravity-provider (MIT)",
+        `GitHub: ${PLUGIN_REPO_URL}`,
+      ]
+      const noticeLines = effectiveHostKind === "upstream" ? [UPSTREAM_FORK_NOTICE] : []
+      choice = await showCustomDialog<string | undefined>(
+        ui.dialog,
+        (finish) =>
+          createComponent(renderDashboardMenuView, {
+            title: "Antigravity dashboard",
+            options,
+            initialValue: selectedArea,
+            creditLines,
+            noticeLines,
+            theme: ctx.dialogTheme,
+            onSelect: (value) => finish(value),
+            onOpenRepo: () => {
+              const opened = openUrl(PLUGIN_REPO_URL)
+              void ui.toast.show({
+                title: opened ? "Opened repository" : "Browser unavailable",
+                message: opened
+                  ? PLUGIN_REPO_URL
+                  : `Open manually: ${PLUGIN_REPO_URL}`,
+                variant: opened ? "info" : "warning",
+              })
+            },
+            onCancel: () => finish(undefined),
+          }),
+        undefined,
+        { size: "medium", centered: true },
+      )
+    } else {
+      choice = await openSelectDialog(ui.dialog, {
+        title: "Antigravity dashboard",
+        current: selectedArea,
+        options,
+      })
+    }
     if (choice === undefined) return
     selectedArea = choice
     switch (choice) {
@@ -794,10 +834,103 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
       case "doctor":
         await showDoctor(ctx)
         break
-      case "migrate":
-        await showMigrate(ctx)
+      case "fork-upgrade":
+        await showForkUpgrade(ctx)
         break
     }
+  }
+}
+
+/** Formats the read-only guide for upgrading from stock OpenCode to the fork. */
+export function formatForkUpgradeGuide(): string[] {
+  return [
+    "Upgrade to the OpenCode fork (read-only guide)",
+    "",
+    "You are currently running stock upstream OpenCode. This plugin works out of",
+    "the box on stock OpenCode (text narration + native MCP), and unlocks the full",
+    "experience on the OpenCode fork:",
+    "",
+    "  - Native display-only tool cards with minimal unified diffs",
+    "  - Single-owner loopback MCP bridge (tools, resources, prompts)",
+    "  - Live session cache state labels (warm / cold · reason) without new turns",
+    "  - Read-only shadow subagent sessions and compaction epoch tracking",
+    "  - Native /auth and /models account integration + interactive question forms",
+    "",
+    `Fork repository: ${FORK_REPO_URL}`,
+    `Latest releases: ${FORK_RELEASES_URL}`,
+    "",
+    "Manual install (Linux x64/arm64):",
+    "  1. Download opencode-linux-*.tar.gz and SHA256SUMS-linux from Releases.",
+    "  2. Verify checksum: sha256sum -c SHA256SUMS-linux --ignore-missing",
+    "  3. Extract opencode to a directory on your PATH (for example ~/.local/bin)",
+    "     and restart OpenCode.",
+    "",
+    "macOS / other platforms: clone the fork repository and build from source.",
+    "This guide is read-only and never modifies your host binary automatically.",
+  ]
+}
+
+/** Read-only Upgrade to Fork info card (only surfaced on stock upstream OpenCode). */
+export async function showForkUpgrade(ctx: DashboardContext): Promise<void> {
+  const { ui } = ctx
+  const openUrl = ctx.openUrl ?? openUrlInBrowser
+  const copyText = ctx.copyText ?? copyTextToClipboard
+  const lines = formatForkUpgradeGuide()
+  const { renderInfoView } = await import("./view")
+  const forkBindings: Readonly<Record<string, "open-repo" | "open-releases" | "copy">> = {
+    o: "open-repo",
+    r: "open-releases",
+    c: "copy",
+  }
+  while (true) {
+    const action = await showKeyedInfoDialog<"open-repo" | "open-releases" | "copy">(
+      ui.dialog,
+      (onAction, onClose) =>
+        createComponent(renderInfoView, {
+          title: "Upgrade to Fork",
+          lines,
+          bindings: forkBindings,
+          footerActions: [
+            { title: "open repo", key: "o", onTrigger: () => onAction("open-repo") },
+            { title: "releases", key: "r", onTrigger: () => onAction("open-releases") },
+            { title: "copy link", key: "c", onTrigger: () => onAction("copy") },
+          ],
+          theme: ctx.dialogTheme,
+          onClose,
+          onAction,
+        }),
+      { size: "large", centered: true },
+    )
+    if (action === "open-repo") {
+      const opened = openUrl(FORK_REPO_URL)
+      await ui.toast.show({
+        title: opened ? "Opened fork repository" : "Browser unavailable",
+        message: opened ? FORK_REPO_URL : `Open manually: ${FORK_REPO_URL}`,
+        variant: opened ? "info" : "warning",
+      })
+      continue
+    }
+    if (action === "open-releases") {
+      const opened = openUrl(FORK_RELEASES_URL)
+      await ui.toast.show({
+        title: opened ? "Opened fork releases" : "Browser unavailable",
+        message: opened ? FORK_RELEASES_URL : `Open manually: ${FORK_RELEASES_URL}`,
+        variant: opened ? "info" : "warning",
+      })
+      continue
+    }
+    if (action === "copy") {
+      const copied = copyText(FORK_RELEASES_URL)
+      await ui.toast.show({
+        title: copied ? "Copied releases URL" : "Copy unavailable",
+        message: copied
+          ? `Copied ${FORK_RELEASES_URL} to clipboard.`
+          : `Clipboard unavailable; copy manually: ${FORK_RELEASES_URL}`,
+        variant: copied ? "info" : "warning",
+      })
+      continue
+    }
+    return
   }
 }
 
@@ -825,7 +958,7 @@ export async function showStatus(ctx: DashboardContext): Promise<void> {
 
     if (result.accountCount === 0 || result.defaultAccount === undefined) {
       lines.push(NO_ACCOUNT_EMPTY_MESSAGE)
-      lines.push("Runtime: ACP via agy (opencode-antigravity-acp)")
+      lines.push("Runtime: ACP via agy (opencode-antigravity-provider)")
     } else {
       lines.push(`Global default: ${formatAccountDisplayLabel(result.defaultAccount)}`)
       if (result.activeAccount !== undefined) {
@@ -846,7 +979,7 @@ export async function showStatus(ctx: DashboardContext): Promise<void> {
       if (result.bench !== undefined) {
         lines.push(`Bench: ${result.bench.kind}: ${result.bench.message}${result.bench.appealUrl ? ` appeal: ${result.bench.appealUrl}` : ""}`)
       }
-      lines.push("Runtime: ACP via agy (opencode-antigravity-acp)")
+      lines.push("Runtime: ACP via agy (opencode-antigravity-provider)")
       retryAccount = result.activeAccount ?? result.defaultAccount
       canRetry = result.bench !== undefined && retryAccount !== undefined
     }
@@ -1420,7 +1553,7 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
 }
 
 /** Single-step quick account picker invoked from the footer badge,
- * `/ag account`, `/ag-profile`, and `/models`. */
+ * `/ag account`, `/ag-account`, and `/models`. */
 export async function showQuickAccountPicker(ctx: DashboardContext): Promise<void> {
   const { rpc, ui, currentSessionID } = ctx
   let accounts: AccountEntry[]
@@ -2184,6 +2317,16 @@ export function formatDoctorReport(report: DoctorReport, collectedAt?: number): 
   ]
   lines.push(`agy: ${report.agy.path} - ${report.agy.reachable ? "reachable" : "not reachable"}${report.agy.error ? ` (${report.agy.error})` : ""}`)
   lines.push(`ACP: ${report.acp.available ? "available" : "not available"}${report.acp.capabilities.length > 0 ? ` (${report.acp.capabilities.join(", ")})` : ""}${report.acp.error ? ` (${report.acp.error})` : ""}`)
+  const latestSchema = report.config.latestSchemaVersion ?? 3
+  if (report.config.userConfigExists === false) {
+    lines.push(`Config schema: v${latestSchema} (default; no user config file yet)`)
+  } else if (report.config.needsMigration === true) {
+    const currentLabel =
+      report.config.schemaVersion !== undefined ? `v${report.config.schemaVersion}` : "unversioned"
+    lines.push(`Config schema: ${currentLabel} (migration available; latest is v${latestSchema})`)
+  } else {
+    lines.push(`Config schema: v${report.config.schemaVersion ?? latestSchema} (latest)`)
+  }
   if (report.activeProfile !== undefined) {
     const activeLabel =
       report.activeProfile.accountEmail !== undefined && report.activeProfile.accountEmail !== ""
@@ -2302,6 +2445,7 @@ export async function showDoctor(ctx: DashboardContext, options: { pageSize?: nu
   const pageSize = options.pageSize ?? DEFAULT_DOCTOR_PAGE_SIZE
   const copyText = ctx.copyText ?? copyTextToClipboard
   let content = ""
+  let canMigrate = false
   let page = 0
   let needsLoad = true
 
@@ -2320,6 +2464,7 @@ export async function showDoctor(ctx: DashboardContext, options: { pageSize?: nu
         return
       }
       content = formatDoctorReport(report, now ? now() : Date.now())
+      canMigrate = report.config.needsMigration === true
       page = 0
       needsLoad = false
     }
@@ -2329,7 +2474,8 @@ export async function showDoctor(ctx: DashboardContext, options: { pageSize?: nu
     const bindings: Record<
       string,
       "refresh" | "prev" | "next" | "copy" | "settings" | "migrate"
-    > = { r: "refresh", c: "copy", s: "settings", m: "migrate" }
+    > = { r: "refresh", c: "copy", s: "settings" }
+    if (canMigrate) bindings.m = "migrate"
     const hasPrev = slice.pageCount > 1 && slice.page > 0
     const hasNext = slice.pageCount > 1 && slice.page < slice.pageCount - 1
     if (hasPrev) bindings.p = "prev"
@@ -2346,8 +2492,10 @@ export async function showDoctor(ctx: DashboardContext, options: { pageSize?: nu
           { title: "refresh", key: "r", onTrigger: () => onAction("refresh") },
           { title: "copy", key: "c", onTrigger: () => onAction("copy") },
           { title: "settings", key: "s", onTrigger: () => onAction("settings") },
-          { title: "migrate", key: "m", onTrigger: () => onAction("migrate") },
         ]
+        if (canMigrate) {
+          footerActions.push({ title: "migrate", key: "m", onTrigger: () => onAction("migrate") })
+        }
         if (hasPrev) {
           footerActions.push({ title: "prev", key: "p", onTrigger: () => onAction("prev") })
         }

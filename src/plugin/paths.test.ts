@@ -34,17 +34,17 @@ describe("resolvePluginPaths", () => {
     const xdgState = join(home, "xdg-state");
     const paths = resolvePluginPaths(injectedEnv(home, { XDG_STATE_HOME: xdgState }), home);
 
-    expect(paths.stateDir).toBe(join(xdgState, "opencode-antigravity-acp"));
+    expect(paths.stateDir).toBe(join(xdgState, "opencode-antigravity-provider"));
     expect(paths.backupsDir).toBe(join(paths.stateDir, "legacy-backups"));
     expect(paths.profilesDir).toBe(join(paths.stateDir, "profiles"));
     expect(paths.sharedConversationsDir).toBe(join(paths.stateDir, "shared", "conversations"));
   });
 
-  it("falls back to ~/.local/state/opencode-antigravity-acp", () => {
+  it("falls back to ~/.local/state/opencode-antigravity-provider", () => {
     const home = makeRoot();
     const paths = resolvePluginPaths(injectedEnv(home), home);
 
-    expect(paths.stateDir).toBe(join(home, ".local", "state", "opencode-antigravity-acp"));
+    expect(paths.stateDir).toBe(join(home, ".local", "state", "opencode-antigravity-provider"));
   });
 
   it("derives the OpenCode user config dir and user config path", () => {
@@ -69,7 +69,7 @@ describe("resolvePluginPaths", () => {
     const other = makeRoot();
     const paths = resolvePluginPaths(injectedEnv(other), home);
 
-    expect(paths.stateDir).toBe(join(home, ".local", "state", "opencode-antigravity-acp"));
+    expect(paths.stateDir).toBe(join(home, ".local", "state", "opencode-antigravity-provider"));
     expect(paths.configDir).toBe(join(home, ".config", "opencode"));
     expect(paths.userConfigPath).toBe(join(home, ".config", "opencode", "antigravity.json"));
   });

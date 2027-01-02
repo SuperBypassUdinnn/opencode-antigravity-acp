@@ -2,7 +2,7 @@
 
 ## Contexts
 
-- [Root](./GLOSSARY.md): primary bounded context for opencode-antigravity-acp
+- [Root](./GLOSSARY.md): primary bounded context for opencode-antigravity-provider
 
 ## Relationships
 

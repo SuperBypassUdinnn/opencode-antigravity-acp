@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 420" width="820" height="420" role="img" aria-label="opencode-antigravity-provider TUI Dashboard and Footer Preview">
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+      .title { font-size: 15px; font-weight: 700; fill: #f4f4f5; }
+      .item { font-size: 14px; font-weight: 600; fill: #e4e4e7; }
+      .desc { font-size: 12.5px; fill: #a1a1aa; }
+      .muted { font-size: 12px; fill: #71717a; }
+      .accent { font-size: 12px; fill: #93c5fd; }
+      .key { font-size: 12px; fill: #71717a; }
+      .badge-ok { font-size: 12px; fill: #86efac; }
+      .badge-sep { font-size: 12px; fill: #52525b; }
+      .badge-cache { font-size: 12px; fill: #fcd34d; }
+    </style>
+  </defs>
+
+  <!-- Outer terminal frame -->
+  <rect x="0" y="0" width="820" height="420" rx="12" fill="#09090b" stroke="#27272a" stroke-width="1.5" />
+
+  <!-- Terminal top bar -->
+  <circle cx="22" cy="20" r="5" fill="#3f3f46" />
+  <circle cx="40" cy="20" r="5" fill="#3f3f46" />
+  <circle cx="58" cy="20" r="5" fill="#3f3f46" />
+  <text x="410" y="24" text-anchor="middle" class="mono muted">OpenCode TUI — /ag</text>
+  <line x1="0" y1="38" x2="820" y2="38" stroke="#18181b" stroke-width="1" />
+
+  <!-- Centered dialog card -->
+  <rect x="64" y="56" width="692" height="304" rx="8" fill="#18181b" stroke="#27272a" stroke-width="1.2" />
+
+  <!-- Card header -->
+  <text x="90" y="84" class="mono title">Antigravity dashboard</text>
+  <text x="730" y="84" text-anchor="end" class="mono muted">esc</text>
+
+  <!-- Focused row: Status -->
+  <rect x="82" y="98" width="656" height="42" rx="4" fill="#27272a" />
+  <text x="94" y="116" class="mono item">&gt; Status</text>
+  <text x="112" y="132" class="mono desc">session: dev@example.com; default: dev@example.com</text>
+
+  <!-- Row: Accounts -->
+  <text x="94" y="158" class="mono item">  Accounts</text>
+  <text x="112" y="174" class="mono desc">Add, select, set default, re-auth, retry after review, and delete accounts</text>
+
+  <!-- Row: Quota -->
+  <text x="94" y="198" class="mono item">  Quota</text>
+  <text x="112" y="214" class="mono desc">On-demand agy usage with a 60-second cache and manual refresh</text>
+
+  <!-- Row: Settings -->
+  <text x="94" y="238" class="mono item">  Settings</text>
+  <text x="112" y="254" class="mono desc">Editable registry keys with provenance, validation, and risky-save confirmation</text>
+
+  <!-- Row: Doctor -->
+  <text x="94" y="278" class="mono item">  Doctor</text>
+  <text x="112" y="294" class="mono desc">Plugin diagnostics with copy-only commands and links to Settings/Migrate</text>
+
+  <!-- Credit & Repo line -->
+  <text x="94" y="314" class="mono muted">Credit: opencode-antigravity-provider (MIT)</text>
+  <text x="94" y="328" class="mono accent">GitHub: https://github.com/SuperBypassUdinnn/opencode-antigravity-provider</text>
+
+  <!-- Card raised footer band -->
+  <path d="M64 336 H756 V352 a8 8 0 0 1 -8 8 H72 a8 8 0 0 1 -8 -8 Z" fill="#27272a" />
+  <text x="536" y="352" class="mono muted">move</text>
+  <text x="572" y="352" class="mono key">up/down</text>
+  <text x="636" y="352" class="mono muted">select</text>
+  <text x="684" y="352" class="mono key">enter</text>
+  <text x="726" y="352" class="mono muted">repo</text>
+  <text x="756" y="352" text-anchor="end" dx="-12" class="mono key">o</text>
+
+  <!-- TUI status footer bar -->
+  <line x1="0" y1="380" x2="820" y2="380" stroke="#18181b" stroke-width="1" />
+  <text x="24" y="403" class="mono muted">antigravity-provider/gemini-4-neon#high</text>
+  <text x="372" y="403" class="mono badge-cache">94% cache (cold)</text>
+  <text x="796" y="403" text-anchor="end" class="mono">
+    <tspan class="badge-ok">ag: dev@example.com</tspan>
+    <tspan class="badge-sep"> · </tspan>
+    <tspan class="badge-ok">5h 95% · 1w 97%</tspan>
+  </text>
+</svg>

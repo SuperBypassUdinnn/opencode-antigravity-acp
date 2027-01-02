@@ -346,7 +346,7 @@ function uiHost(overrides: { withModelSet?: boolean } = {}): MockUi {
     toast: { show: vi.fn() },
     router: { current: vi.fn((): { type: "home" } | { type: "session"; sessionID: string } => ({ type: "home" })) },
     model: {
-      current: vi.fn((): { providerID: string; modelID: string; variant?: string } | undefined => ({ providerID: "antigravity-acp", modelID: "gemini-helium" })),
+      current: vi.fn((): { providerID: string; modelID: string; variant?: string } | undefined => ({ providerID: "antigravity-provider", modelID: "gemini-helium" })),
       ...(overrides.withModelSet === true ? { set: vi.fn(() => true) } : {}),
     },
     slot: vi.fn((_claim: SlotClaim) => () => {}),
@@ -552,15 +552,16 @@ describe("formatAccountFooterLabel", () => {
 describe("Antigravity TUI dashboard", () => {
   beforeEach(() => { vi.clearAllMocks() })
 
-  it("registers the AntigravityTuiPlugin with id opencode-antigravity-acp", () => {
-    expect(AntigravityTuiPlugin.id).toBe("opencode-antigravity-acp")
+  it("registers the AntigravityTuiPlugin with id opencode-antigravity-provider", () => {
+    expect(AntigravityTuiPlugin.id).toBe("opencode-antigravity-provider")
   })
 
-  it("keeps /antigravity (alias /ag) and opens the six-area menu with Accounts", async () => {
+  it("registers /ag (alias /antigravity) and opens the five-area menu card without Migrate", async () => {
     const { command, commands, rpc, ui } = host({
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 1,
+          hostKind: "fork",
           defaultAccount: account("system"),
           login: { signedIn: true, message: "ok" },
         }),
@@ -568,24 +569,18 @@ describe("Antigravity TUI dashboard", () => {
       },
     })
     const dashboard = commands.find((c) => c.id === "antigravity.dashboard")
-    expect(dashboard?.slash).toEqual({ name: "antigravity", aliases: ["ag"] })
+    expect(dashboard?.slash).toEqual({ name: "ag", aliases: ["antigravity"] })
+    expect(dashboard?.title).toBe("Antigravity dashboard")
 
-    ui.dialog.select.mockResolvedValueOnce("doctor").mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push({ kind: "click", label: "Doctor" }, { kind: "close" }, { kind: "close" })
     await command.run!()
 
-    const selectCall = optionsOf<{
-      title: string
-      options: { title: string; value: string }[]
-      actions?: Array<{ bind: string; title: string; selection?: string }>
-    }>(ui.dialog.select)
-    expect(selectCall.title).toContain("Antigravity")
-    expect(selectCall.options.map((option) => option.title)).toEqual([
-      "Status", "Accounts", "Quota", "Settings", "Doctor", "Migrate",
-    ])
-    expect(selectCall.options.map((option) => option.value)).toEqual([
-      "status", "accounts", "quota", "settings", "doctor", "migrate",
-    ])
-    expect(selectCall.actions ?? []).toEqual([])
+    expect(ui.dialogSnapshots[0]).toContain("Antigravity dashboard")
+    for (const label of ["Status", "Accounts", "Quota", "Settings", "Doctor"]) {
+      expect(ui.dialogSnapshots[0]).toContain(label)
+    }
+    expect(ui.dialogSnapshots[0]).not.toContain("Rewrite user config as v3")
+    expect(ui.dialogSnapshots[0]).toContain("opencode-antigravity-provider")
     expect(ui.dialog.set).toHaveBeenCalledWith({ size: "medium", centered: true })
     expect(rpc.doctor).toHaveBeenCalledTimes(1)
   })
@@ -594,14 +589,13 @@ describe("Antigravity TUI dashboard", () => {
     const { ctx, ui } = makeContext({
       rpc: { status: vi.fn().mockRejectedValueOnce(new Error("rpc down")) },
     })
-    ui.dialog.select.mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push({ kind: "close" }, { kind: "close" })
 
     await showDashboard(ctx)
 
     expect(findCall(ui.dialog.alert, (o) => (o as { title?: string }).title === "Fetch dashboard state failed")).toBeUndefined()
     expect(ui.dialogSnapshots.some((text) => text.includes("Fetch dashboard state failed") && text.includes("rpc down"))).toBe(true)
-    const selectCall = optionsOf<{ options: { value: string; description: string }[] }>(ui.dialog.select)
-    expect(selectCall.options.find((o) => o.value === "status")?.description).toBe("state unavailable")
+    expect(ui.dialogSnapshots.some((text) => text.includes("state unavailable"))).toBe(true)
   })
 })
 
@@ -934,9 +928,9 @@ describe("formatProfileBadge, footer toggles, and semantic theme colors", () => 
 
 describe("footer badge slots, acp_footer_show_profile retirement, and zero-account behavior", () => {
   it("guards home vs session slots", () => {
-    expect(shouldRenderBadgeSlot("home", "home", "antigravity-acp")).toBe(true)
-    expect(shouldRenderBadgeSlot("session", "home", "antigravity-acp")).toBe(false)
-    expect(shouldRenderBadgeSlot("session", "session", "antigravity-acp")).toBe(true)
+    expect(shouldRenderBadgeSlot("home", "home", "antigravity-provider")).toBe(true)
+    expect(shouldRenderBadgeSlot("session", "home", "antigravity-provider")).toBe(false)
+    expect(shouldRenderBadgeSlot("session", "session", "antigravity-provider")).toBe(true)
     expect(shouldRenderBadgeSlot("home", "home", "openai")).toBe(false)
   })
 
@@ -944,7 +938,7 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
     const h = host({
       route: { type: "session", sessionID: "sess-p" },
       width: 120,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 1,
@@ -991,7 +985,7 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
       withProviderUi: true,
       route: { type: "home" },
       width: 120,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn().mockResolvedValue({ accountCount: 0 }),
         accounts: vi.fn().mockResolvedValue({ accounts: [] }),
@@ -1009,10 +1003,10 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
         expect(renderedText(node)).toBe("ag: no account")
       })
 
-      // filterModel immediately hides all antigravity-acp models while leaving other providers visible.
+      // filterModel immediately hides all antigravity-provider models while leaving other providers visible.
       const reg = h.getRegistration()!
-      expect(reg.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-helium" })).toBe(false)
-      expect(reg.filterModel!({ providerID: "antigravity-acp", modelID: "claude-sonnet-5-5" })).toBe(false)
+      expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-helium" })).toBe(false)
+      expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "claude-sonnet-5-5" })).toBe(false)
       expect(reg.filterModel!({ providerID: "openai", modelID: "gpt-5" })).toBe(true)
 
       // Clicking ag: no account opens the Accounts dialog.
@@ -1026,12 +1020,12 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
     })
   })
 
-  it("hides antigravity-acp models immediately after deleting the last account", async () => {
+  it("hides antigravity-provider models immediately after deleting the last account", async () => {
     const h = host({
       withProviderUi: true,
       route: { type: "session", sessionID: "sess-del" },
       width: 120,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn()
           .mockResolvedValueOnce({
@@ -1062,7 +1056,7 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
 
     const reg = h.getRegistration()!
     await vi.waitFor(() => {
-      expect(reg.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-helium", sessionID: "sess-del" })).toBe(true)
+      expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-helium", sessionID: "sess-del" })).toBe(true)
     })
 
     h.ui.dialog.select
@@ -1072,7 +1066,7 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
     h.ui.dialogSteps.push({ kind: "confirm" }, { kind: "cancel" })
     await reg.auth!.run()
 
-    expect(reg.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-helium", sessionID: "sess-del" })).toBe(false)
+    expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-helium", sessionID: "sess-del" })).toBe(false)
     expect(reg.filterModel!({ providerID: "openai", modelID: "gpt-5", sessionID: "sess-del" })).toBe(true)
   })
 
@@ -1093,7 +1087,7 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
       const h = host({
         route: { type: "session", sessionID: "sess-ttl" },
         width: 120,
-        model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+        model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
         rpc: {
           status: vi.fn().mockResolvedValue({
             accountCount: 1,
@@ -1169,7 +1163,7 @@ describe("footer terminal width reactivity and initial width resolution", () => 
     const h = host({
       route: { type: "session", sessionID: "sess-narrow" },
       width: 80,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 1,
@@ -1198,7 +1192,7 @@ describe("footer terminal width reactivity and initial width resolution", () => 
     const h = host({
       route: { type: "session", sessionID: "sess-resize" },
       width: 120,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 1,
@@ -1231,7 +1225,7 @@ describe("footer terminal width reactivity and initial width resolution", () => 
     const h = host({
       route: { type: "session", sessionID: "sess-resize-obj" },
       width: 120,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 1,
@@ -1336,14 +1330,14 @@ describe("experimental.providerUi fork hooks and model fallback", () => {
       expect(reg.auth?.status()).toEqual({ connected: true, summary: "work@example.com" })
     })
 
-    await reg.onSessionCreated!({ sessionID: "sess-acp", model: { providerID: "antigravity-acp", modelID: "gemini-helium" } })
+    await reg.onSessionCreated!({ sessionID: "sess-acp", model: { providerID: "antigravity-provider", modelID: "gemini-helium" } })
     expect(h.rpc.accountSelect).toHaveBeenCalledWith({ sessionID: "sess-acp", accountID: "work" })
     expect(h.pendingState.pendingProfileID).toBeUndefined()
 
     h.ui.dialog.select.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
     await reg.auth!.run()
     expect(optionsOf<{ title: string }>(h.ui.dialog.select, 0).title).toBe("Accounts")
-    await reg.modelPickerAction!.run({ providerID: "antigravity-acp", modelID: "gemini-helium" })
+    await reg.modelPickerAction!.run({ providerID: "antigravity-provider", modelID: "gemini-helium" })
     expect(optionsOf<{ title: string }>(h.ui.dialog.select, 1).title).toBe("Switch Antigravity account")
   })
 
@@ -1352,7 +1346,7 @@ describe("experimental.providerUi fork hooks and model fallback", () => {
       withProviderUi: true,
       withModelSet: true,
       route: { type: "session", sessionID: "sess-1" },
-      model: { providerID: "antigravity-acp", modelID: "gemini-4-neon", variant: "high" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-4-neon", variant: "high" },
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 2,
@@ -1375,24 +1369,24 @@ describe("experimental.providerUi fork hooks and model fallback", () => {
       },
     })
     h.ui.dialog.select.mockResolvedValueOnce(UUID_B)
-    await h.getRegistration()!.modelPickerAction!.run({ providerID: "antigravity-acp", modelID: "gemini-4-neon" })
+    await h.getRegistration()!.modelPickerAction!.run({ providerID: "antigravity-provider", modelID: "gemini-4-neon" })
 
     expect(h.rpc.accountSelect).toHaveBeenCalledWith({ sessionID: "sess-1", accountID: UUID_B })
     expect(h.rpc.accountModels).toHaveBeenCalledWith({ accountID: UUID_B })
     expect(h.ui.model.set).toHaveBeenCalledWith(
-      { providerID: "antigravity-acp", modelID: "gemini-helium", variant: "high" },
+      { providerID: "antigravity-provider", modelID: "gemini-helium", variant: "high" },
       { recent: true },
     )
   })
 })
 
 describe("dashboard loop, session resolution (C-17), and slash commands", () => {
-  it("registers /ag-profile with alias /antigravity-profile", () => {
+  it("registers /ag-account with alias /antigravity-account", () => {
     const { commands } = host({
       rpc: { status: vi.fn().mockResolvedValue({ accountCount: 1, defaultAccount: account("system"), login: { signedIn: true, message: "ok" } }) },
     })
     const switcher = commands.find((c) => c.id === "antigravity.profile.switch")
-    expect(switcher?.slash).toEqual({ name: "ag-profile", aliases: ["antigravity-profile"] })
+    expect(switcher?.slash).toEqual({ name: "ag-account", aliases: ["antigravity-account"] })
     expect(switcher?.title).toBe("Switch Antigravity account")
     expect(switcher?.group).toBe("Antigravity")
     expect(switcher?.palette).toBe(true)
@@ -1413,11 +1407,31 @@ describe("dashboard loop, session resolution (C-17), and slash commands", () => 
     })
     const quotaCmd = h.commands.find((c) => c.id === "antigravity.quota")
     expect(quotaCmd?.slash).toEqual({ name: "ag-quota", aliases: ["antigravity-quota"] })
-    expect(quotaCmd?.title).toBe("Antigravity quota")
+    expect(quotaCmd?.title).toBe("Check Antigravity quota")
     expect(quotaCmd?.group).toBe("Antigravity")
     expect(quotaCmd?.palette).toBe(true)
     await quotaCmd!.run!()
     expect(quotaGet).toHaveBeenCalledWith({ accountID: "system", force: false })
+  })
+
+  it("orders Dashboard first alphabetically, by registration order, and by prefix match on 'anti'", () => {
+    const { commands } = host({
+      rpc: { status: vi.fn().mockResolvedValue({ accountCount: 1, defaultAccount: account("system"), login: { signedIn: true, message: "ok" } }) },
+    })
+    const agCommands = commands.filter((c) => c.group === "Antigravity")
+    expect(agCommands.map((c) => c.id)).toEqual([
+      "antigravity.dashboard",
+      "antigravity.profile.switch",
+      "antigravity.quota",
+    ])
+    const sortedDisplays = agCommands.map((c) => `/${c.slash!.name}`).sort((a, b) => a.localeCompare(b))
+    expect(sortedDisplays).toEqual(["/ag", "/ag-account", "/ag-quota"])
+    // Only Dashboard's title begins with "Antigravity", so prefix searches for
+    // "anti" / "antigravity" rank Dashboard first in both Command Palette and
+    // Slash autocomplete.
+    expect(agCommands[0]?.title?.startsWith("Antigravity")).toBe(true)
+    expect(agCommands[1]?.title?.startsWith("Antigravity")).toBe(false)
+    expect(agCommands[2]?.title?.startsWith("Antigravity")).toBe(false)
   })
 
   it("loops back to the menu after an area completes, exits on cancel, and refetches status", async () => {
@@ -1434,31 +1448,26 @@ describe("dashboard loop, session resolution (C-17), and slash commands", () => 
         doctor: vi.fn().mockResolvedValueOnce(fullDoctorReport()),
       },
     })
-    ui.dialog.select
-      .mockResolvedValueOnce("doctor")
-      .mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push(
+      { kind: "click", label: "Doctor" },
+      { kind: "close" },
+      { kind: "close" },
+    )
 
     await showDashboard(ctx)
 
     expect(rpc.status).toHaveBeenCalledTimes(2)
     expect(rpc.doctor).toHaveBeenCalledTimes(1)
-    expect(ui.dialog.select).toHaveBeenCalledTimes(2)
-    const firstMenu = optionsOf<{ options: { value: string; description: string }[]; actions?: unknown[] }>(ui.dialog.select, 0)
-    const secondMenu = optionsOf<{ options: { value: string; description: string }[]; actions?: unknown[] }>(ui.dialog.select, 1)
-    expect(firstMenu.actions ?? []).toEqual([])
-    expect(secondMenu.actions ?? []).toEqual([])
-    const firstStatus = firstMenu.options.find((option) => option.value === "status")?.description
-    const secondStatus = secondMenu.options.find((option) => option.value === "status")?.description
-    expect(firstStatus).toContain("session: system")
-    expect(secondStatus).toContain("session: work")
-    expect(secondStatus).not.toContain("login")
+    expect(ui.dialogSnapshots[0]).toContain("session: system")
+    expect(ui.dialogSnapshots[2]).toContain("session: work")
+    expect(ui.dialogSnapshots[2]).not.toContain("login")
   })
 
   it("exits when the main menu is cancelled without dispatching an area", async () => {
     const { command, rpc, ui } = host({
       rpc: { status: vi.fn().mockResolvedValue({ accountCount: 1, defaultAccount: account("system"), login: { signedIn: true, message: "ok" } }) },
     })
-    ui.dialog.select.mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push({ kind: "close" })
     await command.run!()
     expect(rpc.doctor).not.toHaveBeenCalled()
   })
@@ -1476,15 +1485,13 @@ describe("dashboard loop, session resolution (C-17), and slash commands", () => 
         }),
       },
     })
-    ui.dialog.select
-      .mockResolvedValueOnce("settings")
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push({ kind: "click", label: "Settings" }, { kind: "close" })
+    ui.dialog.select.mockResolvedValueOnce(undefined)
 
     await showDashboard(ctx)
 
     expect(rpc.status).toHaveBeenCalledTimes(2)
-    expect(ui.dialog.select).toHaveBeenCalledTimes(3)
+    expect(ui.dialog.select).toHaveBeenCalledTimes(1)
     expect(rpc.settingsSave).not.toHaveBeenCalled()
   })
 
@@ -1493,7 +1500,7 @@ describe("dashboard loop, session resolution (C-17), and slash commands", () => 
       route: { type: "session", sessionID: "sess-9" },
       rpc: { status: vi.fn().mockResolvedValue({ accountCount: 1, defaultAccount: account("system"), login: { signedIn: true, message: "ok" } }) },
     })
-    sessionHost.ui.dialog.select.mockResolvedValueOnce("status").mockResolvedValueOnce(undefined)
+    sessionHost.ui.dialogSteps.push({ kind: "click", label: "Status" }, { kind: "close" }, { kind: "close" })
     await sessionHost.command.run!()
     expect((sessionHost.rpc.status as Mock).mock.calls[0]?.[0]).toEqual({ sessionID: "sess-9" })
 
@@ -1501,12 +1508,12 @@ describe("dashboard loop, session resolution (C-17), and slash commands", () => 
       route: { type: "home" },
       rpc: { status: vi.fn().mockResolvedValue({ accountCount: 1, defaultAccount: account("system"), login: { signedIn: true, message: "ok" } }) },
     })
-    homeHost.ui.dialog.select.mockResolvedValueOnce("status").mockResolvedValueOnce(undefined)
+    homeHost.ui.dialogSteps.push({ kind: "click", label: "Status" }, { kind: "close" }, { kind: "close" })
     await homeHost.command.run!()
     expect((homeHost.rpc.status as Mock).mock.calls[0]?.[0]).toEqual({ sessionID: undefined })
   })
 
-  it("routes /ag account, /ag profile, and /ag-profile directly to showQuickAccountPicker", async () => {
+  it("routes /ag account, /ag profile, and /ag-account directly to showQuickAccountPicker", async () => {
     const h = host({
       route: { type: "session", sessionID: "sess-1" },
       rpc: {
@@ -2085,7 +2092,7 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
       withProviderUi: true,
       route: { type: "session", sessionID: "sess-race" },
       width: 120,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 1,
@@ -2131,7 +2138,7 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
     const h = host({
       route: { type: "session", sessionID: "sess-live" },
       width: 120,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 1,
@@ -2157,14 +2164,14 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
         expect(renderedText(promptClaim!.render({ sessionID: "sess-live", mode: "normal", showDetails: false }))).toBe("ag: alice@example.com · 5h 80%")
       })
       h.ui.dialog.select
-        .mockResolvedValueOnce("settings")
         .mockResolvedValueOnce("acp_footer_show_email")
         .mockResolvedValueOnce("acp_footer_show_quota")
         .mockResolvedValueOnce(undefined)
-        .mockResolvedValueOnce(undefined)
       h.ui.dialogSteps.push(
+        { kind: "click", label: "Settings" },
         { kind: "click", label: "false" },
         { kind: "click", label: "false" },
+        { kind: "close" },
       )
       await h.command.run!("")
       await vi.waitFor(() => {
@@ -2176,7 +2183,7 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
     const failOpen = host({
       route: { type: "session", sessionID: "sess-err" },
       width: 120,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
       rpc: {
         status: vi.fn().mockResolvedValue({
           accountCount: 1,
@@ -2212,7 +2219,7 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
       const h = host({
         route: { type: "session", sessionID: "sess-exec" },
         width: 120,
-        model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+        model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
         rpc: {
           status: vi.fn().mockResolvedValue({
             accountCount: 1,
@@ -2295,7 +2302,7 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
       const h = host({
         route: { type: "session", sessionID: "sess-parent" },
         width: 120,
-        model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+        model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
         sessionFamily: (id) => (id === "sess-parent" ? ["sess-parent", "sess-child-family"] : [id]),
         rpc: { status, quotaGet },
       })
@@ -2404,7 +2411,7 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
       const h = host({
         route: { type: "session", sessionID: "sess-active" },
         width: 120,
-        model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+        model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
         sessionRoot: (id) => {
           if (id === "sess-shared-child") return "sess-active"
           if (id === "sess-empty-root") return ""
@@ -2442,7 +2449,7 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
       const hMatch = host({
         route: { type: "session", sessionID: "sess-active" },
         width: 120,
-        model: { providerID: "antigravity-acp", modelID: "gemini-helium" },
+        model: { providerID: "antigravity-provider", modelID: "gemini-helium" },
         sessionRoot: (id) => (id === "sess-active" || id === "sess-shared-child" ? "root-1" : "root-other"),
         rpc: {
           status: vi.fn().mockResolvedValue({
@@ -2522,9 +2529,9 @@ describe("experimental.providerUi error handling and stock session.created fallb
       },
     })
     const reg = h.getRegistration()!
-    await expect(reg.onSessionCreated!({ sessionID: "sess-1", model: { providerID: "antigravity-acp", modelID: "gemini-helium" } })).rejects.toThrow("account work is benched")
+    await expect(reg.onSessionCreated!({ sessionID: "sess-1", model: { providerID: "antigravity-provider", modelID: "gemini-helium" } })).rejects.toThrow("account work is benched")
     expect(h.pendingState.pendingProfileID).toBe("work")
-    await expect(reg.onSessionCreated!({ sessionID: "sess-2", model: { providerID: "antigravity-acp", modelID: "gemini-helium" } })).rejects.toThrow("account work not found")
+    await expect(reg.onSessionCreated!({ sessionID: "sess-2", model: { providerID: "antigravity-provider", modelID: "gemini-helium" } })).rejects.toThrow("account work not found")
     expect(h.pendingState.pendingProfileID).toBeUndefined()
   })
 
@@ -2541,7 +2548,7 @@ describe("experimental.providerUi error handling and stock session.created fallb
     })
     h.emit("session.created", {
       type: "session.created",
-      data: { sessionID: "sess-child", parentID: "sess-parent", model: { providerID: "antigravity-acp", modelID: "gemini-helium" } },
+      data: { sessionID: "sess-child", parentID: "sess-parent", model: { providerID: "antigravity-provider", modelID: "gemini-helium" } },
     })
     await Promise.resolve()
     expect(h.rpc.accountSelect).not.toHaveBeenCalled()
@@ -2563,7 +2570,7 @@ describe("experimental.providerUi error handling and stock session.created fallb
     expect(h.rpc.accountSelect).not.toHaveBeenCalled()
     expect(h.pendingState.pendingProfileID).toBe("work")
 
-    h.emit("session.created", { type: "session.created", data: { sessionID: "sess-acp", model: { providerID: "antigravity-acp", modelID: "gemini-helium" } } })
+    h.emit("session.created", { type: "session.created", data: { sessionID: "sess-acp", model: { providerID: "antigravity-provider", modelID: "gemini-helium" } } })
     await vi.waitFor(() => {
       expect(h.rpc.accountSelect).toHaveBeenCalledWith({ sessionID: "sess-acp", accountID: "work" })
       expect(h.pendingState.pendingProfileID).toBeUndefined()
@@ -2607,14 +2614,14 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
       },
     })
     const reg = h.getRegistration()!
-    expect(reg.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-4-neon", sessionID: "sess-free" })).toBe(true)
+    expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-4-neon", sessionID: "sess-free" })).toBe(true)
 
     await vi.waitFor(() => {
       expect(h.rpc.accountModels).toHaveBeenCalledWith({ accountID: "free-tier" })
-      expect(reg.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-4-neon", sessionID: "sess-free" })).toBe(false)
+      expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-4-neon", sessionID: "sess-free" })).toBe(false)
     })
-    expect(reg.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-helium", sessionID: "sess-free" })).toBe(true)
-    expect(reg.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-4-neon", sessionID: "sess-other" })).toBe(true)
+    expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-helium", sessionID: "sess-free" })).toBe(true)
+    expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-4-neon", sessionID: "sess-other" })).toBe(true)
     expect(reg.filterModel!({ providerID: "openai", modelID: "gpt-5", sessionID: "sess-free" })).toBe(true)
     expect(h.rpc.accountModels).toHaveBeenCalledTimes(1)
   })
@@ -2631,9 +2638,9 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
       },
     })
     await vi.waitFor(() => {
-      expect(h.getRegistration()!.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-4-neon" })).toBe(false)
+      expect(h.getRegistration()!.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-4-neon" })).toBe(false)
     })
-    expect(h.getRegistration()!.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-helium" })).toBe(true)
+    expect(h.getRegistration()!.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-helium" })).toBe(true)
 
     const unavailable = host({
       withProviderUi: true,
@@ -2646,13 +2653,13 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
     await vi.waitFor(() => {
       expect(unavailable.rpc.accountModels).toHaveBeenCalledWith({ accountID: "signed-out" })
     })
-    expect(unavailable.getRegistration()!.filterModel!({ providerID: "antigravity-acp", modelID: "gemini-4-neon" })).toBe(true)
+    expect(unavailable.getRegistration()!.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-4-neon" })).toBe(true)
   })
 
   it("leaves compatible model untouched, warns without ui.model.set or when set returns false, and fails open on reject", async () => {
     const compat = makeContext({
       withModelSet: true,
-      model: { providerID: "antigravity-acp", modelID: "gemini-helium", variant: "high" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-helium", variant: "high" },
       rpc: {
         accounts: vi.fn().mockResolvedValue({ accounts: [account("pro"), account("free-tier")] }),
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "pro" }),
@@ -2665,7 +2672,7 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
 
     const noSet = makeContext({
       withModelSet: false,
-      model: { providerID: "antigravity-acp", modelID: "gemini-4-neon", variant: "high" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-4-neon", variant: "high" },
       rpc: {
         accounts: vi.fn().mockResolvedValue({ accounts: [account("pro"), account("free-tier")] }),
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "pro" }),
@@ -2678,7 +2685,7 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
 
     const setFalse = makeContext({
       withModelSet: true,
-      model: { providerID: "antigravity-acp", modelID: "gemini-4-neon", variant: "high" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-4-neon", variant: "high" },
       rpc: {
         accounts: vi.fn().mockResolvedValue({ accounts: [account("pro"), account("free-tier")] }),
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "pro" }),
@@ -2692,7 +2699,7 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
 
     const rejected = makeContext({
       withModelSet: true,
-      model: { providerID: "antigravity-acp", modelID: "gemini-4-neon", variant: "high" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-4-neon", variant: "high" },
       rpc: {
         accounts: vi.fn().mockResolvedValue({ accounts: [account("pro"), account("free-tier")] }),
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "pro" }),
@@ -2710,7 +2717,7 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
       withProviderUi: true,
       withModelSet: true,
       route: { type: "home" },
-      model: { providerID: "antigravity-acp", modelID: "gemini-4-neon", variant: "high" },
+      model: { providerID: "antigravity-provider", modelID: "gemini-4-neon", variant: "high" },
       rpc: {
         status: vi.fn().mockResolvedValue({ accountCount: 2, defaultAccount: account("pro"), login: { signedIn: true, message: "ok" } }),
         accounts: vi.fn().mockResolvedValue({ accounts: [account("pro"), account("free-tier")] }),
@@ -2719,10 +2726,10 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
       },
     })
     h.ui.dialog.select.mockResolvedValueOnce("free-tier")
-    await h.getRegistration()!.modelPickerAction!.run({ providerID: "antigravity-acp", modelID: "gemini-4-neon" })
+    await h.getRegistration()!.modelPickerAction!.run({ providerID: "antigravity-provider", modelID: "gemini-4-neon" })
     expect(h.pendingState.pendingProfileID).toBe("free-tier")
     expect(h.ui.model.set).toHaveBeenCalledWith(
-      { providerID: "antigravity-acp", modelID: "gemini-helium", variant: "high" },
+      { providerID: "antigravity-provider", modelID: "gemini-helium", variant: "high" },
       { recent: true },
     )
   })

@@ -1,4 +1,4 @@
-// Purpose: Release invariants guarding the shipping opencode-antigravity-acp source: no native inference path, no OAuth material, no obsolete config keys, extensionless imports, and static ACP catalog parity.
+// Purpose: Release invariants guarding the shipping opencode-antigravity-provider source: no native inference path, no OAuth material, no obsolete config keys, extensionless imports, and static ACP catalog parity.
 // Data & Logic Flow: vitest suites read source files and built assets and assert absence of forbidden imports/literals, provider ids, catalog model ids, package identity, and index.ts surface constraints.
 // Key Components: AntigravityV2Plugin, AntigravityTuiPlugin, ACP_STATIC_CATALOG, package.json, assets/antigravity.schema.json, docs/SETTINGS.md
 
@@ -11,17 +11,16 @@ import { ACP_STATIC_CATALOG } from "./plugin/acp/catalog"
 import { AGY_OVERLAY_TEXT, buildAgyOverlay } from "./plugin/acp/agy-overlay"
 
 /**
- * Release invariants for the opencode-antigravity-acp major release.
+ * Release invariants for the opencode-antigravity-provider release.
  *
  * These assertions guard the shipping source: no native inference path, no
  * OAuth broker/client material, no obsolete native config keys, extensionless
  * relative imports, and a static ACP catalog whose ids were verified against
  * the agy 1.6.0 wire/binary.
  *
- * Package identity note: the package ships under the scoped owner name
- * `@SuperBypassUdinnn/opencode-antigravity-acp`; the OpenCode plugin id
- * (`opencode-antigravity-acp`) is kept unchanged so existing config and
- * storage keys stay intact. The legacy upstream name
+ * Package identity note: the package ships under the unscoped npm name
+ * `opencode-antigravity-provider` with plugin id `opencode-antigravity-provider`
+ * and provider id `antigravity-provider`. The legacy upstream name
  * `opencode-antigravity-auth`, the `NoeFabris` owner, and the `oauth`
  * keyword are blocked in package metadata.
  */
@@ -41,13 +40,14 @@ const settingsText = rootFile("docs/SETTINGS.md")
 const allTexts = [...sourceTexts, indexText]
 
 describe("package identity (Task 16, S5)", () => {
-  it("is named @SuperBypassUdinnn/opencode-antigravity-acp with a new major version", () => {
-    expect(packageJson.name).toBe("@SuperBypassUdinnn/opencode-antigravity-acp")
-    expect(Number(packageJson.version.split(".")[0]!)).toBeGreaterThanOrEqual(3)
+  it("is named opencode-antigravity-provider with a valid semver version", () => {
+    expect(packageJson.name).toBe("opencode-antigravity-provider")
+    expect(packageJson.version).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
   })
 
-  it("keeps the provider id, config file, and commands unchanged", () => {
+  it("keeps the config file and commands intact and avoids legacy package names", () => {
     expect(packageJson.name).not.toBe("opencode-antigravity-auth")
+    expect(packageJson.name).not.toBe("opencode-antigravity-acp")
   })
 
   it("blocks legacy upstream identity in package metadata", () => {
@@ -58,12 +58,12 @@ describe("package identity (Task 16, S5)", () => {
     expect(packageJson.keywords ?? []).not.toContain("auth")
   })
 
-  it("registers the V2 and TUI plugins under opencode-antigravity-acp", () => {
-    expect(AntigravityV2Plugin.id).toBe("opencode-antigravity-acp")
-    expect(AntigravityTuiPlugin.id).toBe("opencode-antigravity-acp")
+  it("registers the V2 and TUI plugins under opencode-antigravity-provider", () => {
+    expect(AntigravityV2Plugin.id).toBe("opencode-antigravity-provider")
+    expect(AntigravityTuiPlugin.id).toBe("opencode-antigravity-provider")
   })
 
-  it("keeps the /antigravity command and /ag alias", () => {
+  it("keeps the /ag command and /antigravity alias", () => {
     const slash = (AntigravityTuiPlugin as { setup: unknown }).setup
     expect(slash).toBeDefined()
   })

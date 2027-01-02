@@ -3,7 +3,7 @@
 // Key Components: AntigravityDashboardRpc, registerDashboardRpc, DashboardRpcServices, PendingLogin, PendingAddLogin, startAgyLogin, checkStagingAuthStatus, loginFailure, extractLoginVerification
 
 /**
- * Dashboard RPC surface (Config v3) for opencode-antigravity-acp.
+ * Dashboard RPC surface (Config v3) for opencode-antigravity-provider.
  *
  * Every method routes to its backing service with parsed input and returns an
  * error-shaped output that preserves messages without ever including tokens,
@@ -289,6 +289,7 @@ export const AntigravityDashboardRpc = Rpc.define({
           })
           .optional(),
         bench: Bench.optional(),
+        hostKind: z.enum(["fork", "upstream"]).optional(),
       }),
     },
     accounts: {
@@ -517,6 +518,7 @@ export interface DashboardRpcServices {
   tokenRename?: typeof renameSync
   settings: SettingsService
   doctor: () => Promise<DoctorReport>
+  hostKind?: "fork" | "upstream"
   onDiagnostic?: (level: "warn" | "debug", message: string, fields?: Record<string, unknown>) => void
 }
 
@@ -557,6 +559,7 @@ export async function registerDashboardRpc(
     tokenRename,
     settings,
     doctor,
+    hostKind,
     onDiagnostic,
   } = services
 
@@ -564,7 +567,10 @@ export async function registerDashboardRpc(
     status: async (input) => {
       const list = await profiles.list()
       if (list.length === 0) {
-        return { accountCount: 0 }
+        return {
+          accountCount: 0,
+          ...(hostKind !== undefined ? { hostKind } : {}),
+        }
       }
       const defaultAccount =
         list.find((p) => p.currentDefault) ?? list.find((p) => p.builtin) ?? list[0]!
@@ -589,6 +595,7 @@ export async function registerDashboardRpc(
           ...(login.accountEmail !== undefined ? { accountEmail: login.accountEmail } : {}),
         },
         ...(bench === undefined ? {} : { bench: shapeBench(bench) }),
+        ...(hostKind !== undefined ? { hostKind } : {}),
       }
     },
 

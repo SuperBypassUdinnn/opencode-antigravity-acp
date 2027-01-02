@@ -464,7 +464,7 @@ describe("ProfileRuntimeManager mcp scope for named profiles (P-20261230-02)", (
     const args = getSpawnedArgs()[0]!
     expect(args).toContain("--gemini-dir")
     expect(args[args.indexOf("--gemini-dir") + 1]).toBe(
-      join(process.env.XDG_DATA_HOME!, "opencode", "antigravity-acp", "gemini"),
+      join(process.env.XDG_DATA_HOME!, "opencode", "antigravity-provider", "gemini"),
     )
     expect(manager.usesSharedConversations("default")).toBe(false)
     await manager.dispose()
@@ -1014,7 +1014,7 @@ describe("ProfileRuntimeManager shared conversations (Batch A Task 2)", () => {
       explicitMgr.manager.getStack(profile("default", makeRoot()))
       explicitMgr.manager.getStack(profile("alpha", tempProfileHome()))
 
-      const managedTarget = join(xdgData, "opencode", "antigravity-acp", "gemini", "antigravity-cli", "conversations")
+      const managedTarget = join(xdgData, "opencode", "antigravity-provider", "gemini", "antigravity-cli", "conversations")
       const explicitTarget = join(explicitDir, "antigravity-cli", "conversations")
       expect(existsSync(managedTarget)).toBe(false)
       expect(existsSync(explicitTarget)).toBe(false)

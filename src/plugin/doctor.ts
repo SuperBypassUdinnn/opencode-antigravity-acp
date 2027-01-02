@@ -3,7 +3,7 @@
 // Key Components: collectDoctorReport, DoctorReport, CollectDoctorReportInput, listLegacyArtifacts, LEGACY_ARTIFACT_NAMES
 
 /**
- * Doctor diagnostics for opencode-antigravity-acp.
+ * Doctor diagnostics for opencode-antigravity-provider.
  *
  * Doctor is read-only: it collects agy, ACP, profile, configuration, legacy,
  * backup and session state into a report and never repairs, writes, or
@@ -24,7 +24,7 @@ import { accessSync, constants, existsSync, readdirSync, statSync } from "node:f
 import { join } from "node:path"
 
 import { loadConfigState, type ConfigDiagnostic, type LoadedConfig } from "./config/index"
-import { managedGeminiDir } from "./config/schema"
+import { DEFAULT_CONFIG, managedGeminiDir } from "./config/schema"
 import type { PluginPaths } from "./paths"
 import { readHeartbeat, type ShimHeartbeat } from "./deid/shim-core"
 import { detectVault } from "./deid/engine-host"
@@ -78,6 +78,10 @@ export interface DoctorReport {
   benches: Array<{ profileID: string; record: BenchRecord }>
   config: {
     usable: boolean
+    schemaVersion?: number
+    latestSchemaVersion?: number
+    userConfigExists?: boolean
+    needsMigration?: boolean
     diagnostics: ConfigDiagnostic[]
     ignoredKeys: LoadedConfig["ignoredKeys"]
     provenance: LoadedConfig["provenance"]
@@ -569,6 +573,16 @@ export async function collectDoctorReport(input: CollectDoctorReportInput): Prom
     })
   }
 
+  const latestSchemaVersion = DEFAULT_CONFIG.config_version
+  const userSource = loaded.sources.user
+  const schemaVersion = userSource.exists ? userSource.version : undefined
+  const hasLegacyKeyInUser = loaded.diagnostics.some(
+    (diagnostic) => diagnostic.source === "user" && diagnostic.code === "legacy-key",
+  )
+  const needsMigration =
+    userSource.exists &&
+    (schemaVersion === undefined || schemaVersion < latestSchemaVersion || hasLegacyKeyInUser)
+
   return {
     agy: {
       path: probeResult.path,
@@ -585,6 +599,10 @@ export async function collectDoctorReport(input: CollectDoctorReportInput): Prom
     benches,
     config: {
       usable: loaded.usable,
+      ...(schemaVersion !== undefined ? { schemaVersion } : {}),
+      latestSchemaVersion,
+      userConfigExists: userSource.exists,
+      needsMigration,
       diagnostics: loaded.diagnostics,
       ignoredKeys: loaded.ignoredKeys,
       provenance: loaded.provenance,

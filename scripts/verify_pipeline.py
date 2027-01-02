@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""verify_pipeline.py - Automated multi-stack quality verification runner for opencode-antigravity-acp."""
+"""verify_pipeline.py - Automated multi-stack quality verification runner for opencode-antigravity-provider."""
 
 from __future__ import annotations
 

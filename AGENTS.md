@@ -6,7 +6,7 @@ Guidance for AI agents working with this repository.
 
 OpenCode plugin for Google Antigravity over the Agent Client Protocol (ACP).
 Delegates all inference to Google's official `agy` binary over ACP; registers only
-the `antigravity-acp` provider. The native fetch interceptor, OAuth flow, request
+the `antigravity-provider` provider. The native fetch interceptor, OAuth flow, request
 transformation, account rotation, and `google_search` are removed.
 
 ## Build & Test Commands
