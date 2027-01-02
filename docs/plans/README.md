@@ -13,3 +13,4 @@ flowchart LR
 
 | Plan | Spec | Status | Ledger |
 | --- | --- | --- | --- |
+| [0001-stock-upstream-parity.md](0001-stock-upstream-parity.md) | [2027-01-02-stock-upstream-parity-design.md](../specs/2027-01-02-stock-upstream-parity-design.md) | approved | [0001-stock-upstream-parity-ledger.md](0001-stock-upstream-parity-ledger.md) |
