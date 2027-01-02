@@ -162,3 +162,89 @@ describe("planBridge auto transport resolution", () => {
     expect(plan.failClosedReason).toBeUndefined()
   })
 })
+
+describe("planBridge stock upstream round-trip bridge (sessionToolAvailable: false)", () => {
+  function stockInput(overrides: Partial<BridgePlanInput>): BridgePlanInput {
+    return bridgeInput({
+      transport: "bridge",
+      sessionToolAvailable: false,
+      roundTripBridgeAvailable: true,
+      ...overrides,
+    })
+  }
+
+  it("resolves auto to native on stock upstream even when the round-trip bridge is available", () => {
+    const plan = planBridge(
+      stockInput({ transport: "auto", toolExposeEnabled: true, allowlist: ["subagent", "shell"] }),
+    )
+    expect(plan.effectiveTransport).toBe("native")
+    // hasBridgeExecution is true via roundTripBridgeAvailable, so the server starts.
+    expect(plan.startServer).toBe(true)
+    expect(plan.toolAllowlist).toEqual(["subagent", "shell"])
+    expect(plan.mcpSurfaces).toBeUndefined()
+    expect(plan.degraded).toBe(false)
+    expect(plan.failClosedReason).toBeUndefined()
+    expect(plan.diagnostics).toEqual([])
+  })
+
+  it("resolves auto to native and does not start without exposure + allowlist on stock upstream", () => {
+    const plan = planBridge(stockInput({ transport: "auto" }))
+    expect(plan.effectiveTransport).toBe("native")
+    expect(plan.startServer).toBe(false)
+    expect(plan.failClosedReason).toBeUndefined()
+  })
+
+  it("explicit bridge starts in tools-only degraded mode on stock upstream", () => {
+    const plan = planBridge(stockInput({}))
+    expect(plan.effectiveTransport).toBe("bridge")
+    expect(plan.startServer).toBe(true)
+    expect(plan.toolAllowlist).toEqual([])
+    expect(plan.mcpSurfaces).toEqual(["tools"])
+    expect(plan.degraded).toBe(true)
+    expect(plan.failClosedReason).toBeUndefined()
+    expect(plan.missingHostApis).toEqual([])
+    expect(plan.diagnostics).toHaveLength(1)
+    const diag = plan.diagnostics[0]!
+    expect(diag.level).toBe("warn")
+    expect(diag.message).toContain("degrades to tools-only")
+    expect(diag.fields).toMatchObject({ missing: [] })
+  })
+
+  it("explicit bridge with exposure on uses the allowlist in degraded tools-only mode", () => {
+    const plan = planBridge(stockInput({ toolExposeEnabled: true, allowlist: ["subagent"] }))
+    expect(plan.startServer).toBe(true)
+    expect(plan.toolAllowlist).toEqual(["subagent"])
+    expect(plan.mcpSurfaces).toEqual(["tools"])
+    expect(plan.degraded).toBe(true)
+    expect(plan.failClosedReason).toBeUndefined()
+  })
+
+  it("explicit bridge fails closed with missing_session_tool when neither session tool nor round-trip bridge is available", () => {
+    const plan = planBridge(
+      bridgeInput({ sessionToolAvailable: false, roundTripBridgeAvailable: false, mcpHost: { available: true, missing: [] } }),
+    )
+    expect(plan.effectiveTransport).toBe("bridge")
+    expect(plan.startServer).toBe(false)
+    expect(plan.toolAllowlist).toEqual([])
+    expect(plan.failClosedReason).toBe("missing_session_tool")
+    expect(plan.diagnostics).toHaveLength(1)
+    expect(plan.diagnostics[0]!.message).toContain("ctx.session.tool.execute")
+    expect(plan.diagnostics[0]!.message).toContain("failing closed")
+  })
+
+  it("explicit bridge fails closed with missing_session_tool even when mcpHost reports resources/prompts available", () => {
+    const plan = planBridge(
+      bridgeInput({ sessionToolAvailable: false, roundTripBridgeAvailable: false, mcpHost: { available: true, missing: [] } }),
+    )
+    expect(plan.mcpSurfaces).toBeUndefined()
+    expect(plan.degraded).toBe(false)
+  })
+
+  it("does not mutate the input", () => {
+    const input = stockInput({ toolExposeEnabled: true, allowlist: ["subagent"] })
+    planBridge(input)
+    expect(input.sessionToolAvailable).toBe(false)
+    expect(input.roundTripBridgeAvailable).toBe(true)
+    expect(input.allowlist).toEqual(["subagent"])
+  })
+})

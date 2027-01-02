@@ -28,6 +28,7 @@ import { loadConfig } from "./plugin/config/index"
 import type { LoadedConfig } from "./plugin/config/index"
 import { XHIGH_TIER_BUDGET } from "./plugin/acp/model-tiers"
 import { ProfileRuntimeManager } from "./plugin/profiles/runtime-manager"
+import { childRegistry } from "./plugin/acp/child-registry"
 
 const state = vi.hoisted(() => ({
   storage: new Map<string, unknown>(),
@@ -66,6 +67,7 @@ const acpConfigMock = {
   acp_auto_approve: false,
   acp_gemini_dir: "",
   acp_tool_narration: "summary",
+  acp_tool_display: "auto",
   acp_tool_expose: false,
   acp_tool_expose_allowlist: [] as string[],
   acp_native_subagent_guard: true,
@@ -158,6 +160,7 @@ vi.mock("./plugin/profiles/router", () => ({
     this.ensureDefaultConnection = vi.fn(async () => undefined)
     this.resolveProfileForRequest = vi.fn(async () => ({ id: "default" }))
     this.selectSessionProfile = vi.fn(async () => ({ ok: true }))
+    this.resolveTurnStack = vi.fn(async () => ({ profile: { id: "default" }, stack: { transport: { startStructuredTurn: vi.fn() }, runtime: {}, dispose: vi.fn() } }))
     this.dispose = vi.fn(async () => undefined)
   }),
 }))
@@ -169,6 +172,73 @@ vi.mock("./plugin/settings-service", () => ({
     this.save = vi.fn()
     this.migrate = vi.fn()
   }),
+}))
+
+// Task 9 mocks for the stock round-trip bridge and dual-path modules.
+const liveConfigCurrentValue = vi.hoisted(() => ({ value: undefined as typeof acpConfigMock | undefined }))
+const liveConfigSubscribeListener = vi.hoisted(() => ({ listener: undefined as ((next: unknown, prev: unknown) => void) | undefined }))
+vi.mock("./plugin/config/live-config", () => ({
+  createLiveConfigRef: vi.fn(() => ({
+    current: vi.fn(() => liveConfigCurrentValue.value ?? acpConfigMock),
+    refresh: vi.fn(() => liveConfigCurrentValue.value ?? acpConfigMock),
+    subscribe: vi.fn((listener: (next: unknown, prev: unknown) => void) => {
+      liveConfigSubscribeListener.listener = listener
+      return vi.fn()
+    }),
+  })),
+  TIER1_HOT_RELOAD_KEYS: new Set<string>(),
+}))
+
+const createAcpLanguageModelV3Mock = vi.hoisted(() => vi.fn(() => ({
+  specificationVersion: "v3",
+  provider: "antigravity-provider",
+  modelId: "mock-model",
+  supportedUrls: {},
+  doStream: vi.fn(),
+  doGenerate: vi.fn(),
+})))
+vi.mock("./plugin/acp/aisdk/language-model", () => ({
+  createAcpLanguageModelV3: createAcpLanguageModelV3Mock,
+}))
+
+const RoundTripCoordinatorMock = vi.hoisted(() => vi.fn(function RoundTripCoordinator(this: any, _options: { timeoutMs?: number; onDiagnostic?: (level: string, message: string, fields?: Record<string, unknown>) => void }) {
+  this.registerTurn = vi.fn()
+  this.tryResume = vi.fn()
+  this.suspendCall = vi.fn()
+  this.onStreamCancel = vi.fn()
+  this.abortSession = vi.fn()
+  this.dispose = vi.fn()
+}))
+vi.mock("./plugin/acp/aisdk/round-trip-coordinator", () => ({
+  RoundTripCoordinator: RoundTripCoordinatorMock,
+  ROUND_TRIP_TIMEOUT_MS: 300_000,
+  ROUND_TRIP_COALESCE_MS: 25,
+  ROUND_TRIP_MAX_BATCH: 8,
+  ROUND_TRIP_MAX_BUFFERED_UPDATES: 256,
+}))
+
+const RoundTripToolCatalogMock = vi.hoisted(() => vi.fn(function RoundTripToolCatalog(this: any) {
+  this.recordContextTools = vi.fn()
+  this.recordModelTools = vi.fn()
+  this.definitions = vi.fn(() => [])
+  this.clearSession = vi.fn()
+}))
+const createRoundTripSessionToolAdapterMock = vi.hoisted(() => vi.fn(() => ({
+  definitions: vi.fn(async () => []),
+  execute: vi.fn(async () => ({ status: "completed", callID: "c", content: [] })),
+})))
+vi.mock("./plugin/acp/aisdk/round-trip-adapter", () => ({
+  RoundTripToolCatalog: RoundTripToolCatalogMock,
+  createRoundTripSessionToolAdapter: createRoundTripSessionToolAdapterMock,
+}))
+
+const sanitizeProviderExecutedHistoryMock = vi.hoisted(() => vi.fn(() => ({
+  mutated: false,
+  sanitizedCalls: 0,
+  removedEmptyToolMessages: 0,
+})))
+vi.mock("./plugin/acp/aisdk/history-sanitizer", () => ({
+  sanitizeProviderExecutedHistory: sanitizeProviderExecutedHistoryMock,
 }))
 
 function baseModel(id: string, providerID: string): MutableModel {
@@ -318,6 +388,13 @@ beforeEach(() => {
   state.configProvenance = {}
   state.loadConfigStateDirs = []
   settingsServiceDeps.length = 0
+  liveConfigCurrentValue.value = acpConfigMock
+  liveConfigSubscribeListener.listener = undefined
+  createAcpLanguageModelV3Mock.mockClear()
+  RoundTripCoordinatorMock.mockClear()
+  RoundTripToolCatalogMock.mockClear()
+  createRoundTripSessionToolAdapterMock.mockClear()
+  sanitizeProviderExecutedHistoryMock.mockClear()
 })
 
 afterEach(async () => {
@@ -395,7 +472,12 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     }
     await callback(event)
     expect(event.response).toBeInstanceOf(Response)
-    expect(state.aisdkHookCalls).toHaveLength(0)
+    // Stock upstream hosts register the AISDK language hook (scoped to
+    // antigravity-provider), but never a google-scoped AISDK hook.
+    expect(state.aisdkHookCalls.filter(([, , scope]) => scope.providerID === "google")).toHaveLength(0)
+    const languageHook = state.aisdkHookCalls.find(([name]) => name === "language")
+    expect(languageHook).toBeDefined()
+    expect(languageHook?.[2]?.providerID).toBe("antigravity-provider")
   })
 
   it("does not access ctx.integration", async () => {
@@ -918,7 +1000,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     }
   })
 
-  it("starts no HTTP bridge server and falls back to Mode B overlay on stock OpenCode hosts without ctx.session.tool", async () => {
+  it("starts the HTTP bridge server on stock OpenCode hosts via the round-trip adapter when exposure is on", async () => {
     const prevExpose = acpConfigMock.acp_tool_expose
     const prevAllowlist = acpConfigMock.acp_tool_expose_allowlist
     acpConfigMock.acp_tool_expose = true
@@ -937,24 +1019,172 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
           }
         }
       }
-      expect(managerArgs?.policyEnforcer?.enabled).toBe(false)
+      // Stock + round-trip bridge available: the loopback server starts and the
+      // policy enforcer is enabled for Mode A guards.
+      expect(managerArgs?.policyEnforcer?.enabled).toBe(true)
       const opts = managerArgs?.transportConfig
+      expect(opts?.toolExposure?.enabled).toBe(true)
+      expect(opts?.toolExposure?.bridgeUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+      expect(typeof opts?.toolExposure?.bridgeToken).toBe("string")
+      expect(opts?.toolExposure?.bridgeToken?.length).toBeGreaterThan(0)
+      expect(opts?.toolExposure?.isToolPermitted).toBeDefined()
+      expect(typeof opts?.toolExposure?.isToolPermitted).toBe("function")
 
-      expect(opts?.toolExposure?.bridgeUrl).toBeUndefined()
-      expect(opts?.toolExposure?.bridgeToken).toBeUndefined()
-      expect(opts?.toolExposure?.isToolPermitted).toBeUndefined()
-
-      const contextHook = state.sessionHookCalls.find(([name]) => name === "context")?.[1] as (
-        event: { system: Array<{ type: string; text?: string }> },
-      ) => Promise<void>
-      const event = { system: [] as Array<{ type: string; text?: string }> }
-      await contextHook(event)
-      const overlayText = event.system.map((part) => part.text ?? "").join("\n")
-      expect(overlayText).toContain("You are a worker: OpenCode drives the session.")
-      expect(overlayText).not.toContain("opencode-tools")
+      // The loopback server is reachable and serves the tool list.
+      const listRes = await fetch(`${opts?.toolExposure?.bridgeUrl}/tools/list`, {
+        headers: { Authorization: `Bearer ${opts?.toolExposure?.bridgeToken}` },
+      })
+      expect(listRes.status).toBe(200)
     } finally {
       acpConfigMock.acp_tool_expose = prevExpose
       acpConfigMock.acp_tool_expose_allowlist = prevAllowlist
     }
+  })
+})
+
+describe("Task 9: stock upstream dual-path wiring", () => {
+  it("fork host does NOT register ctx.aisdk.hook('language') (zero fork regression)", async () => {
+    state.sessionTool = {
+      execute: vi.fn(async () => ({ status: "completed", callID: "c", content: [] })),
+      definitions: vi.fn(async () => []),
+    }
+    await host()
+    const languageHooks = state.aisdkHookCalls.filter(([name]) => name === "language")
+    expect(languageHooks).toHaveLength(0)
+    const httpRequest = state.sessionHookCalls.find(([name]) => name === "http.request")
+    expect(httpRequest).toBeDefined()
+    expect(httpRequest?.[2]?.providerID).toBe("antigravity-provider")
+  })
+
+  it("stock host registers ctx.aisdk.hook('language') scoped to antigravity-provider by default", async () => {
+    await host()
+    const languageHook = state.aisdkHookCalls.find(([name]) => name === "language")
+    expect(languageHook).toBeDefined()
+    expect(languageHook?.[2]?.providerID).toBe("antigravity-provider")
+  })
+
+  it("escape hatch: narration with no bridge leaves event.language unset", async () => {
+    const prev = acpConfigMock.acp_tool_display
+    acpConfigMock.acp_tool_display = "narration"
+    try {
+      await host()
+      const languageHook = state.aisdkHookCalls.find(([name]) => name === "language")?.[1]
+      expect(typeof languageHook).toBe("function")
+      const event = {
+        model: { modelID: "gemini-4-neon", id: "gemini-4-neon", providerID: "antigravity-provider" },
+        language: undefined as unknown,
+      }
+      await (languageHook as (event: unknown) => Promise<void> | void)(event)
+      expect(event.language).toBeUndefined()
+      expect(createAcpLanguageModelV3Mock).not.toHaveBeenCalled()
+    } finally {
+      acpConfigMock.acp_tool_display = prev
+    }
+  })
+
+  it("escape hatch off when the bridge is active: narration + bridge sets event.language", async () => {
+    const prevDisplay = acpConfigMock.acp_tool_display
+    const prevExpose = acpConfigMock.acp_tool_expose
+    const prevAllowlist = acpConfigMock.acp_tool_expose_allowlist
+    acpConfigMock.acp_tool_display = "narration"
+    acpConfigMock.acp_tool_expose = true
+    acpConfigMock.acp_tool_expose_allowlist = ["preset:v1"]
+    try {
+      await host()
+      const languageHook = state.aisdkHookCalls.find(([name]) => name === "language")?.[1]
+      const event = {
+        model: { modelID: "gemini-4-neon", id: "gemini-4-neon", providerID: "antigravity-provider" },
+        language: undefined as unknown,
+      }
+      await (languageHook as (event: unknown) => Promise<void> | void)(event)
+      expect(createAcpLanguageModelV3Mock).toHaveBeenCalledTimes(1)
+      expect(event.language).toBeDefined()
+    } finally {
+      acpConfigMock.acp_tool_display = prevDisplay
+      acpConfigMock.acp_tool_expose = prevExpose
+      acpConfigMock.acp_tool_expose_allowlist = prevAllowlist
+    }
+  })
+
+  it("registers unscoped #57044 sanitizer hooks for context, compaction, title, generate", async () => {
+    await host()
+    for (const name of ["context", "compaction", "title", "generate"] as const) {
+      const hook = state.sessionHookCalls.find(
+        ([n, , opts]) => n === name && !opts?.providerID,
+      )
+      expect(hook).toBeDefined()
+      expect(typeof hook?.[1]).toBe("function")
+    }
+    // The sanitizer runs on hook invocation, not at setup.
+    expect(sanitizeProviderExecutedHistoryMock).not.toHaveBeenCalled()
+  })
+
+  it("stock round-trip bridge starts LocalToolBridgeServer and captures context tools", async () => {
+    const prevExpose = acpConfigMock.acp_tool_expose
+    const prevAllowlist = acpConfigMock.acp_tool_expose_allowlist
+    acpConfigMock.acp_tool_expose = true
+    acpConfigMock.acp_tool_expose_allowlist = ["subagent", "shell"]
+    try {
+      await host()
+      expect(RoundTripToolCatalogMock).toHaveBeenCalledTimes(1)
+      expect(RoundTripCoordinatorMock).toHaveBeenCalledTimes(1)
+      expect(createRoundTripSessionToolAdapterMock).toHaveBeenCalledTimes(1)
+
+      const catalogInstance = RoundTripToolCatalogMock.mock.instances[0]
+      expect(catalogInstance).toBeDefined()
+      const contextHook = state.sessionHookCalls.find(
+        ([n, , opts]) => n === "context" && opts?.providerID === "antigravity-provider",
+      )?.[1] as (event: { sessionID: string; tools: Record<string, unknown> }) => Promise<void>
+      const event = {
+        sessionID: "ses_1",
+        tools: { read: { description: "Read a file", input: { type: "object" } } },
+      }
+      await contextHook(event)
+      expect(catalogInstance!.recordContextTools).toHaveBeenCalledWith("ses_1", event.tools)
+    } finally {
+      acpConfigMock.acp_tool_expose = prevExpose
+      acpConfigMock.acp_tool_expose_allowlist = prevAllowlist
+    }
+  })
+
+  it("session.deleted and session.archived abort round-trip sessions", async () => {
+    const adapter = await host()
+    const coordinatorInstance = RoundTripCoordinatorMock.mock.instances[0]
+    const catalogInstance = RoundTripToolCatalogMock.mock.instances[0]
+    expect(coordinatorInstance).toBeDefined()
+    expect(catalogInstance).toBeDefined()
+
+    adapter.emit({ type: "session.deleted", data: { sessionID: "ses_del" } } as unknown as V2Event)
+    adapter.emit({ type: "session.archived", data: { sessionID: "ses_arch" } } as unknown as V2Event)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(coordinatorInstance.abortSession).toHaveBeenCalledWith("ses_del", "Session closed")
+    expect(coordinatorInstance.abortSession).toHaveBeenCalledWith("ses_arch", "Session closed")
+    expect(catalogInstance.clearSession).toHaveBeenCalledWith("ses_del")
+    expect(catalogInstance.clearSession).toHaveBeenCalledWith("ses_arch")
+  })
+
+  it("cleanup disposes the round-trip coordinator", async () => {
+    const adapter = await host()
+    const coordinatorInstance = RoundTripCoordinatorMock.mock.instances[0]
+    expect(coordinatorInstance).toBeDefined()
+
+    await adapter.cleanup()
+    expect(coordinatorInstance.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it("Tier 1 LiveConfigRef updates childRegistry limit on config change", async () => {
+    const setLimitSpy = vi.spyOn(childRegistry, "setLimit")
+    await host()
+    setLimitSpy.mockClear()
+
+    const nextConfig = { ...acpConfigMock, acp_max_concurrent_children: 8 }
+    liveConfigCurrentValue.value = nextConfig
+    const listener = liveConfigSubscribeListener.listener
+    expect(typeof listener).toBe("function")
+    await (listener as (next: unknown, prev: unknown) => void)(nextConfig, acpConfigMock)
+
+    expect(setLimitSpy).toHaveBeenCalledWith(8)
+    setLimitSpy.mockRestore()
   })
 })

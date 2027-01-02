@@ -5,6 +5,7 @@
 // mapping, bounded FIFO tracker semantics, and idempotent shutdown.
 // Key Components: detectSessionToolAPI, createBridgedCallTracker, startLocalToolBridgeServer
 
+import { ServerResponse } from "node:http"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { CapabilityError } from "./capabilities/types"
@@ -1513,5 +1514,53 @@ describe("loopback bridge socket timeouts", () => {
     expect(res.status).toBe(200)
     const body = (await res.json()) as { tools: Array<{ name: string }> }
     expect(body.tools.map((t) => t.name)).toContain("skill")
+  })
+})
+
+describe("Review Focus #4: long-running round-trip socket timeout", () => {
+  it("clears the response socket timeout (setTimeout(0)) after body parsing while headersTimeout stays 10s", async () => {
+    const { api, executeSpy } = makeSessionTool({
+      execute: async () => {
+        // Simulate a long-running interactive/subagent tool (> 30s).
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        return { status: "completed", callID: "c1", content: [{ type: "text", text: "done" }] }
+      },
+    })
+    const handle = await startServer({
+      sessionTool: api,
+      allowlist: ["skill"],
+      resolveSessionContext: () => ({ openCodeSessionID: "ses_1", isAux: false }),
+    })
+
+    const setTimeoutSpy = vi.spyOn(ServerResponse.prototype, "setTimeout")
+
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${handle.token}`,
+    }
+
+    const res = await fetch(`${handle.url}/tools/call`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "skill",
+        arguments: {},
+        meta: { "antigravity.google/conversation_id": "conv_1" },
+      }),
+    })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ content: [{ type: "text", text: "done" }], isError: false })
+    expect(setTimeoutSpy).toHaveBeenCalledWith(0)
+    expect(executeSpy).toHaveBeenCalledWith({
+      sessionID: "ses_1",
+      tool: "skill",
+      input: {},
+    })
+    setTimeoutSpy.mockRestore()
+  })
+
+  it("keeps server.headersTimeout at BRIDGE_HEADERS_TIMEOUT_MS (10s) and requestTimeout at 30s", () => {
+    expect(BRIDGE_HEADERS_TIMEOUT_MS).toBe(10_000)
+    expect(BRIDGE_REQUEST_TIMEOUT_MS).toBe(30_000)
   })
 })

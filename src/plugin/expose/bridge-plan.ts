@@ -18,6 +18,10 @@ export interface BridgePlanInput {
   toolExposeEnabled: boolean
   allowlist: readonly string[]
   sessionToolAvailable: boolean
+  /** Stock upstream: the AISDK LanguageModelV3 round-trip bridge is available
+   * (ctx.aisdk.hook("language") exists), so a suspended-HTTP SessionToolAPI can
+   * back bridge execution even without ctx.session.tool. */
+  roundTripBridgeAvailable?: boolean
   mcpHost: { available: boolean; missing: ReadonlyArray<string> }
 }
 
@@ -51,16 +55,24 @@ export interface McpBridgeRuntimeStatus {
 export function planBridge(input: BridgePlanInput): BridgePlan {
   const diagnostics: BridgePlan["diagnostics"] = []
 
-  // Resolve "auto" to the effective transport: bridge when the session tool
-  // API is available (OpenCode fork), native on stock upstream OpenCode.
+  // A bridge execution path exists when either the fork session tool API is
+  // available or the stock upstream round-trip bridge (AISDK LanguageModelV3)
+  // can back a suspended-HTTP SessionToolAPI.
+  const hasBridgeExecution = input.sessionToolAvailable || input.roundTripBridgeAvailable === true
+
+  // Resolve "auto": bridge ONLY when the session tool API is available
+  // (OpenCode fork). On stock upstream OpenCode ("!sessionToolAvailable"),
+  // "auto" STILL resolves to "native", preserving external MCP mirroring.
   // Explicit "bridge"/"native" are used as-is.
   const effectiveTransport =
-    input.transport === "auto" ? (input.sessionToolAvailable ? "bridge" : "native") : input.transport
+    input.transport === "auto"
+      ? input.sessionToolAvailable ? "bridge" : "native"
+      : input.transport
 
   if (effectiveTransport === "native") {
     return {
       effectiveTransport: "native",
-      startServer: input.toolExposeEnabled && input.allowlist.length > 0 && input.sessionToolAvailable,
+      startServer: input.toolExposeEnabled && input.allowlist.length > 0 && hasBridgeExecution,
       toolAllowlist: [...input.allowlist],
       degraded: false,
       missingHostApis: [],
@@ -68,9 +80,9 @@ export function planBridge(input: BridgePlanInput): BridgePlan {
     }
   }
 
-  // effectiveTransport === "bridge": the session tool API is mandatory. Fail
-  // closed without it; native MCP is not used as a fallback.
-  if (!input.sessionToolAvailable) {
+  // effectiveTransport === "bridge": fail closed without any bridge execution
+  // path; native MCP is not used as a fallback.
+  if (!hasBridgeExecution) {
     return {
       effectiveTransport: "bridge",
       startServer: false,
@@ -91,7 +103,7 @@ export function planBridge(input: BridgePlanInput): BridgePlan {
 
   const toolAllowlist = input.toolExposeEnabled ? [...input.allowlist] : []
 
-  if (input.mcpHost.available) {
+  if (input.sessionToolAvailable && input.mcpHost.available) {
     return {
       effectiveTransport: "bridge",
       startServer: true,

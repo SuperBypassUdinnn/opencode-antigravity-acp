@@ -624,6 +624,12 @@ async function handleToolsCall(
 ): Promise<void> {
   const call = await authorizeBridgeCall(req, res, opts, auth)
   if (call === undefined) return
+  // F4: the request body is fully parsed at this point, so clearing the socket
+  // timeout hands the /tools/call response wait to the RoundTripCoordinator's
+  // 5-minute watchdog instead of the 30s server.requestTimeout severing
+  // long-running interactive/subagent round-trips prematurely. headersTimeout
+  // (10s) and requestTimeout (30s) stay intact for slowloris header/body protection.
+  res.setTimeout?.(0)
   const capabilities = opts.capabilities ?? {}
   const capabilityFactory = Object.hasOwn(capabilities, call.name) ? capabilities[call.name] : undefined
   if (capabilityFactory !== undefined) {

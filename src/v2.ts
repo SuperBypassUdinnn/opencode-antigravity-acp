@@ -5,7 +5,7 @@ import { z } from "zod"
 import { Model, Plugin, Provider } from "@opencode/plugin"
 
 import { createOpencodeFormGateway, supportsInteractiveAcpForms } from "./plugin/acp/host/opencode-form-gateway"
-import { activeFetch, clearActiveRouter, DISPOSED_MESSAGE, setActiveRouter } from "./plugin/acp/active-router"
+import { activeFetch, activeTurnResolver, clearActiveRouter, clearActiveTurnResolver, DISPOSED_MESSAGE, setActiveRouter, setActiveTurnResolver } from "./plugin/acp/active-router"
 import { createOpencodeToolPartGateway, detectToolPartAPI } from "./plugin/acp/host/opencode-tool-part-gateway"
 import { createOpencodeEditAttributionWriter } from "./plugin/acp/host/opencode-edit-attribution"
 import {
@@ -17,6 +17,14 @@ import { createOpencodeMcpCatalog, createMcpServerSelection } from "./plugin/acp
 import { createOpencodePermissionGateway } from "./plugin/acp/host/opencode-permission-gateway"
 import { applyPromptPolicy } from "./plugin/acp/host/opencode-prompt-policy"
 import type { AcpToolNarrationMode } from "./plugin/acp/dialect"
+import { createAcpLanguageModelV3 } from "./plugin/acp/aisdk/language-model"
+import { sanitizeProviderExecutedHistory } from "./plugin/acp/aisdk/history-sanitizer"
+import { RoundTripCoordinator } from "./plugin/acp/aisdk/round-trip-coordinator"
+import {
+  RoundTripToolCatalog,
+  createRoundTripSessionToolAdapter,
+} from "./plugin/acp/aisdk/round-trip-adapter"
+import type { TurnLiveConfig } from "./plugin/acp/transport"
 import { createOpencodeSessionIdentity } from "./plugin/acp/host/opencode-session-identity"
 import type { AcpFormField } from "./plugin/acp/elicitation"
 import { createOpencodeSessionStore } from "./plugin/acp/host/opencode-session-store"
@@ -41,12 +49,14 @@ import {
   selectMcpToolDefinitions,
   startLocalToolBridgeServer,
   type LocalToolBridgeServerHandle,
+  type SessionToolAPI,
 } from "./plugin/expose/host-server"
 import { detectMcpHostAPI } from "./plugin/expose/mcp-host"
 import type { McpHostPrompt, McpHostResource, McpHostResourceTemplate } from "./plugin/expose/mcp-host"
 import { planBridge, type McpBridgeRuntimeStatus } from "./plugin/expose/bridge-plan"
 import { configureFileSink, createLogger } from "./plugin/logger"
 import { loadConfigState } from "./plugin/config/index"
+import { createLiveConfigRef } from "./plugin/config/live-config"
 import { managedGeminiDir } from "./plugin/config/schema"
 import { migrateUserConfigV2ToV3, writeUserConfig } from "./plugin/config/writer"
 import { resolvePluginPaths } from "./plugin/paths"
@@ -164,6 +174,10 @@ export const AntigravityV2Plugin = Plugin.define({
     }
     const loaded = loadConfigState(ctx.location.directory)
     const acpConfig = loaded.config
+    // Tier 1 live config reference: detects antigravity.json mtime changes on
+    // every turn so `liveConfig.current()` always reflects the latest settings
+    // without a restart. `onSaved`/refresh wiring is added in Task 10.
+    const liveConfig = createLiveConfigRef({ directory: ctx.location.directory, env: process.env, initial: acpConfig })
     // Cap live agy acp children process-global across all host locations.
     childRegistry.setLimit(acpConfig.acp_max_concurrent_children)
     for (const diagnostic of loaded.diagnostics) {
@@ -289,6 +303,11 @@ export const AntigravityV2Plugin = Plugin.define({
     const exposeEnabled = acpConfig.acp_tool_expose === true
     const exposeAllowlist = acpConfig.acp_tool_expose_allowlist ?? []
     const sessionToolAvailable = sessionToolAPI !== undefined
+    // Dual-path host classification: fork hosts expose ctx.session.toolPart or
+    // ctx.session.tool; stock upstream OpenCode exposes neither.
+    const isForkHost = toolPartAPI !== undefined || sessionToolAPI !== undefined
+    const aisdkHook = (ctx as { aisdk?: { hook?: Plugin.Context["aisdk"]["hook"] } }).aisdk?.hook
+    const languageModelHookAvailable = !isForkHost && typeof aisdkHook === "function"
     // "auto" resolves to bridge on hosts that expose ctx.session.tool (OpenCode
     // fork) or native on stock upstream OpenCode; explicit values are used as-is.
     const configuredTransport: "auto" | "bridge" | "native" = acpConfig.acp_mcp_transport ?? "auto"
@@ -301,11 +320,29 @@ export const AntigravityV2Plugin = Plugin.define({
       toolExposeEnabled: exposeEnabled,
       allowlist: exposeAllowlist,
       sessionToolAvailable,
+      roundTripBridgeAvailable: languageModelHookAvailable,
       mcpHost: { available: mcpHostDetection.available, missing: mcpHostDetection.missing },
     })
     for (const diagnostic of plan.diagnostics) {
       onDiagnostic(diagnostic.level, diagnostic.message, diagnostic.fields)
     }
+    // Stock upstream round-trip bridge: a suspended-HTTP SessionToolAPI backed by
+    // RoundTripCoordinator + RoundTripToolCatalog when the AISDK language hook is
+    // available (stock upstream). Fork hosts keep using ctx.session.tool directly.
+    let roundTripCatalog: RoundTripToolCatalog | undefined
+    let roundTripCoordinator: RoundTripCoordinator | undefined
+    let roundTripSessionTool: SessionToolAPI | undefined
+    if (languageModelHookAvailable) {
+      roundTripCatalog = new RoundTripToolCatalog()
+      roundTripCoordinator = new RoundTripCoordinator({ onDiagnostic })
+      roundTripSessionTool = createRoundTripSessionToolAdapter({
+        catalog: roundTripCatalog,
+        coordinator: roundTripCoordinator,
+      })
+    }
+    // The effective session tool: fork ctx.session.tool on fork hosts, otherwise
+    // the stock round-trip adapter so LocalToolBridgeServer can start on stock.
+    const effectiveSessionTool: SessionToolAPI | undefined = sessionToolAPI ?? roundTripSessionTool
     let manager: ProfileRuntimeManager | undefined
     let bridgeServer: LocalToolBridgeServerHandle | undefined
     // Bridge runtime status captured for Task 7 Doctor wiring. Populated in
@@ -313,13 +350,15 @@ export const AntigravityV2Plugin = Plugin.define({
     // reloadFailures.
     let bridgeRuntimeStatus: McpBridgeRuntimeStatus | undefined
     if (mcpTransport === "native") {
-      // Native mode: keep the existing loopback server start condition and do
-      // not pass MCP surfaces or the host API into the server.
-      if (exposeEnabled && exposeAllowlist.length > 0 && sessionToolAPI !== undefined) {
+      // Native mode: start the loopback server when the plan says so
+      // (exposure on, non-empty allowlist, and a bridge execution path exists),
+      // wiring the effective session tool (fork ctx.session.tool or the stock
+      // round-trip adapter). No MCP surfaces are passed in native mode.
+      if (plan.startServer && effectiveSessionTool !== undefined) {
         try {
           bridgeServer = await startLocalToolBridgeServer({
-            sessionTool: sessionToolAPI,
-            allowlist: exposeAllowlist,
+            sessionTool: effectiveSessionTool,
+            allowlist: plan.toolAllowlist,
             resolveSessionContext: (conversationId) => manager?.resolveSessionContext(conversationId),
             isSessionCompacting: (sessionID) => manager?.isCompactionActive(sessionID) ?? false,
             listAgents: () => listBridgeAgents(ctx.agent),
@@ -336,10 +375,10 @@ export const AntigravityV2Plugin = Plugin.define({
       // Bridge mode: start the loopback server when the plan says so (even
       // without acp_tool_expose), wiring the MCP host API and selected
       // surfaces into the server. Never fall back to native MCP.
-      if (plan.startServer && sessionToolAPI !== undefined) {
+      if (plan.startServer && effectiveSessionTool !== undefined) {
         try {
           bridgeServer = await startLocalToolBridgeServer({
-            sessionTool: sessionToolAPI,
+            sessionTool: effectiveSessionTool,
             allowlist: plan.toolAllowlist,
             resolveSessionContext: (conversationId) => manager?.resolveSessionContext(conversationId),
             isSessionCompacting: (sessionID) => manager?.isCompactionActive(sessionID) ?? false,
@@ -395,9 +434,9 @@ export const AntigravityV2Plugin = Plugin.define({
     let nativeSubagentBridged = false
     let nativeShellBridged = false
     const refreshExposedTools = async (): Promise<string[] | undefined> => {
-      if (bridgeServer === undefined || sessionToolAPI === undefined) return undefined
+      if (bridgeServer === undefined || effectiveSessionTool === undefined) return undefined
       try {
-        const defs = await sessionToolAPI.definitions()
+        const defs = await effectiveSessionTool.definitions()
         const exposed = filterExposedTools(defs, plan.toolAllowlist)
         const ids = exposed.map((tool) => tool.id)
         const seen = new Set(ids)
@@ -628,6 +667,24 @@ export const AntigravityV2Plugin = Plugin.define({
       agyPath: acpConfig.agy_path,
     })
     let emitSessionCacheStateChanged: ((updates: SessionCacheStateUpdate[]) => void) | undefined
+    // Tier 1 live turn config: read live on every turn through startStructuredTurn
+    // so acp_tool_display, acp_tool_narration, and all other Tier 1 keys take
+    // effect on the very next turn with zero restartPending and zero agy respawn.
+    const resolveTurnConfig = (): TurnLiveConfig => {
+      const cfg = liveConfig.current()
+      return {
+        toolDisplay: cfg.acp_tool_display,
+        toolNarration: cfg.acp_tool_narration,
+        auxRequests: cfg.acp_aux_requests,
+        compactionStrategy: cfg.acp_compaction_strategy,
+        thoughtLevel: cfg.acp_thought_level,
+        permissionFallback: cfg.acp_permission_fallback,
+        revertCheckpoints: cfg.acp_revert_checkpoints,
+        revertMaxForksPerProcess: cfg.acp_revert_max_forks_per_process,
+        revertPruneOnRecycle: cfg.acp_revert_prune_on_recycle,
+        subagentShadowSessions: cfg.acp_subagent_shadow_sessions,
+      }
+    }
     manager = new ProfileRuntimeManager({
       sessionBindings,
       storage: ctx.storage,
@@ -639,6 +696,7 @@ export const AntigravityV2Plugin = Plugin.define({
       mcp: acpMcp,
       forms: acpFormGateway,
       onDiagnostic,
+      resolveTurnConfig,
       onAvailableModels: (profileID, models) => {
         modelCatalogService.observe(profileID, models)
       },
@@ -684,6 +742,20 @@ export const AntigravityV2Plugin = Plugin.define({
     // The manager resolves session -> profile -> persistent gemini root, so it
     // backs the shadow bridge's events lookups from here on.
     const activeManager = manager
+    // Live config subscription: childRegistry limit is updated eagerly on any
+    // Tier 1 change; the remaining Tier 1 turn settings are read live on every
+    // turn through resolveTurnConfig above (zero restartPending, zero respawn).
+    // A policy-enforcer state sync method is invoked if present (defensive:
+    // not provisioned on this manager; kept for forward compatibility).
+    const liveConfigUnsubscribe = liveConfig.subscribe((next) => {
+      childRegistry.setLimit(next.acp_max_concurrent_children)
+      // Defensive: a policy-enforcer state sync method may be provisioned on a
+      // future manager; absent here, so this is a no-op on current builds.
+      const enforcer = activeManager as { syncPolicyEnforcerState?: () => void } | undefined
+      if (typeof enforcer?.syncPolicyEnforcerState === "function") {
+        enforcer.syncPolicyEnforcerState()
+      }
+    })
     // Task 8: debounced bridge MCP catalog refresh (bridge mode only). Created
     // after the manager and bridge status are available; disposed in cleanup.
     let refresher: McpCatalogRefreshController | undefined
@@ -846,6 +918,9 @@ export const AntigravityV2Plugin = Plugin.define({
     // form closures.
     const locationKey = ctx.location.directory
     const routerGeneration = setActiveRouter((input, init) => router.fetch(input, init), locationKey)
+    // Stock upstream: turn resolver generation for the AISDK language hook
+    // (cleared in cleanup; fork hosts never register it).
+    let turnResolverGeneration: number | undefined
 
     // Dashboard RPC services. `getProfile` resolves a profile id to its
     // ProfileInfo for the quota and auth subprocesses. The settings service is
@@ -1128,8 +1203,14 @@ export const AntigravityV2Plugin = Plugin.define({
         "context",
         async (event) => {
           try {
+            // Stock upstream: capture the live session tool catalog from the
+            // context hook (runs before doStream / agy session/new) so the
+            // round-trip adapter can expose host tools in Mode A.
+            if (roundTripCatalog !== undefined && event.tools !== undefined) {
+              roundTripCatalog.recordContextTools(event.sessionID, event.tools)
+            }
             let overlay = AGY_OVERLAY_TEXT
-            if (bridgeServer !== undefined && sessionToolAPI !== undefined) {
+            if (bridgeServer !== undefined && effectiveSessionTool !== undefined) {
               const exposed = await refreshExposedTools()
               if (exposed !== undefined) {
                 overlay = buildAgyOverlay({
@@ -1166,6 +1247,34 @@ export const AntigravityV2Plugin = Plugin.define({
       ),
     )
 
+    // Stock upstream dual-path: AcpLanguageModelV3 via ctx.aisdk.hook("language"),
+    // scoped to antigravity-provider. Fork hosts (isForkHost === true) never
+    // register this: zero fork regression, http.request + SseSynthesizer stays.
+    if (languageModelHookAvailable && aisdkHook !== undefined) {
+      turnResolverGeneration = setActiveTurnResolver(
+        (sessionID, modelId) => router.resolveTurnStack(sessionID, modelId),
+        locationKey,
+      )
+      registrations.push(
+        await aisdkHook("language", (event) => {
+          const cfg = liveConfig.current()
+          // Escape hatch: narration with no active bridge server leaves
+          // event.language unset so the turn falls back to http.request SSE.
+          if (cfg.acp_tool_display === "narration" && bridgeServer === undefined) {
+            return
+          }
+          event.language = createAcpLanguageModelV3({
+            modelId: String(event.model.modelID ?? event.model.id),
+            resolveTurnStack: (sid, mid) => activeTurnResolver(locationKey)(sid, mid),
+            bridgedCalls,
+            onToolsObserved: (sid, tools) => roundTripCatalog?.recordModelTools(sid, tools),
+            roundTrip: roundTripCoordinator,
+            onDiagnostic,
+          })
+        }, { providerID: ACP_PROVIDER_ID }),
+      )
+    }
+
     // ACP model.transform: apply enabled/disabled from presence probe and account state.
     registrations.push(
       await ctx.model.transform((editor) => {
@@ -1178,6 +1287,38 @@ export const AntigravityV2Plugin = Plugin.define({
       }),
     )
 
+    // Global #57044 history sanitizer: unscoped (no providerID filter) so it
+    // runs on provider switches and auxiliary requests for every provider.
+    // Fail-open: a sanitizer error never breaks a session.
+    const registerSanitizer = async (
+      hookName: "context" | "compaction" | "title" | "generate",
+      kind: "primary" | "compaction" | "title" | "generate",
+    ): Promise<void> => {
+      registrations.push(
+        await ctx.session.hook(hookName, async (event: unknown) => {
+          try {
+            const message = event as { messages?: unknown; model?: { providerID?: unknown } }
+            sanitizeProviderExecutedHistory(
+              Array.isArray(message.messages) ? (message.messages as unknown as Array<Record<string, unknown>>) : [],
+              {
+                targetProviderID: String(message.model?.providerID ?? ""),
+                acpProviderID: ACP_PROVIDER_ID,
+                kind,
+              },
+            )
+          } catch (error) {
+            onDiagnostic("warn", `ACP: #57044 history sanitizer failed (${kind}); continuing unsanitized`, {
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }),
+      )
+    }
+    await registerSanitizer("context", "primary")
+    await registerSanitizer("compaction", "compaction")
+    await registerSanitizer("title", "title")
+    await registerSanitizer("generate", "generate")
+
     const cleanup = async () => {
       if (disposed) return
       disposed = true
@@ -1185,6 +1326,13 @@ export const AntigravityV2Plugin = Plugin.define({
       // reload the newer setup owns the registration and this cleanup must not
       // drop it.
       clearActiveRouter(routerGeneration, locationKey)
+      if (turnResolverGeneration !== undefined) {
+        clearActiveTurnResolver(turnResolverGeneration, locationKey)
+      }
+      liveConfigUnsubscribe()
+      // Dispose the round-trip coordinator (aborts all active bridges and
+      // rejects pending calls) before closing the loopback bridge server.
+      roundTripCoordinator?.dispose()
       lifetime.abort(new Error("Antigravity plugin disposed"))
       subagentSessions.dispose?.()
       refresher?.dispose()
@@ -1226,6 +1374,8 @@ export const AntigravityV2Plugin = Plugin.define({
         }
         subagentSessions.onParentTurnEnd?.({ openCodeSessionID: sessionID, outcome: "cancelled" })
         bridgeServer?.revokeSessionToken(sessionID)
+        roundTripCoordinator?.abortSession(sessionID, "Session closed")
+        roundTripCatalog?.clearSession(sessionID)
         await activeManager.clearSession(sessionID)
         await acpFormGateway.cancelAll(sessionID).catch((error) => {
           onDiagnostic("warn", "ACP: failed to cancel pending forms", {
