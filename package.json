@@ -1,6 +1,6 @@
 {
     "name": "opencode-antigravity-provider",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "ACP-only Google Antigravity provider for OpenCode: account-isolated agy inference, quota, question forms, MCP bridge, and TUI dashboard",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",

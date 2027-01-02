@@ -261,10 +261,10 @@ jobs:
           echo "ERROR: npm accepted the upload, but the version is still unavailable after 20 checks. Check npm processing before attempting another publication." >&2
           exit 1
 
-      - name: Generate release notes
+      - name: Generate notes and create GitHub release
         if: steps.determine.outputs.needs_release == 'true'
-        id: release_notes
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGE_NAME: ${{ steps.determine.outputs.package_name }}
         run: |
           set -euo pipefail
@@ -317,19 +317,7 @@ jobs:
 
           } >"$BODY_FILE"
           cat "$BODY_FILE"
-          {
-            echo "body<<EOF"
-            cat "$BODY_FILE"
-            echo "EOF"
-          } >>"$GITHUB_OUTPUT"
-
-      - name: Create GitHub release
-        if: steps.determine.outputs.needs_release == 'true'
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: v${{ steps.determine.outputs.current_version }}
-          release_name: v${{ steps.determine.outputs.current_version }}
-          body: ${{ steps.release_notes.outputs.body }}
-          generate_release_notes: false
+          gh release create "v${CURRENT_VERSION}" \
+            --title "v${CURRENT_VERSION}" \
+            --notes-file "$BODY_FILE" \
+            --verify-tag
