@@ -32,12 +32,14 @@ vi.mock("@opentui/solid/jsx-dev-runtime", () => ({
 
 import {
   DIALOG_CARD_INSET,
+  filterSelectListOptions,
   renderAlertView,
   renderConfirmView,
   renderDashboardMenuView,
   renderInfoView,
   renderLoginCodeView,
   renderPromptView,
+  renderSelectListView,
   renderSettingChoiceView,
   renderWideContent,
   resolveAlertKeyAction,
@@ -45,6 +47,7 @@ import {
   resolveDashboardMenuKeyAction,
   resolveInfoKeyAction,
   resolveLoginCodeKeyAction,
+  resolveSelectListKeyAction,
 } from "./view"
 
 interface MockNode {
@@ -61,6 +64,9 @@ const THEME = {
 }
 
 function collectNodes(value: unknown, predicate: (node: MockNode) => boolean, out: MockNode[] = []): MockNode[] {
+  if (typeof value === "function") {
+    return collectNodes((value as () => unknown)(), predicate, out)
+  }
   if (Array.isArray(value)) {
     for (const item of value) collectNodes(item, predicate, out)
     return out
@@ -219,7 +225,8 @@ describe("renderInfoView", () => {
     }) as unknown as MockNode
 
     expect(node.type).toBe("box")
-    expect(node.props.paddingTop).toBe(1)
+    // OpenCode's Dialog wrapper owns the 1-row top padding, so card shells omit duplicate paddingTop.
+    expect(node.props.paddingTop).toBeUndefined()
     assertNoNegativeMargins(node)
 
     const [contentBox, footerBox] = node.props.children as MockNode[]
@@ -722,7 +729,7 @@ describe("renderSettingChoiceView", () => {
 })
 
 describe("renderDashboardMenuView", () => {
-  it("renders credit, repo link, optional upstream notice, and handles keyboard navigation + open-repo", () => {
+  it("renders credit, indented clickable repo link, optional upstream notice, and handles keyboard navigation + open-repo", () => {
     expect(resolveDashboardMenuKeyAction({ name: "o" }, true)).toBe("open-repo")
     expect(resolveDashboardMenuKeyAction({ name: "o" }, false)).toBeUndefined()
     expect(resolveDashboardMenuKeyAction({ name: "j" }, true)).toBe("next")
@@ -736,7 +743,8 @@ describe("renderDashboardMenuView", () => {
         { value: "status", title: "Status", description: "session: alice@example.com" },
         { value: "fork-upgrade", title: "Upgrade to Fork", description: "Switch to fork" },
       ],
-      creditLines: ["Credit: opencode-antigravity-provider (MIT)", "GitHub: https://github.com/example/repo"],
+      creditLines: ["Credit: opencode-antigravity-provider (MIT)"],
+      repoUrl: "https://github.com/example/repo",
       noticeLines: ["Running on stock OpenCode. Select Upgrade to Fork above."],
       theme: THEME,
       onSelect,
@@ -745,11 +753,17 @@ describe("renderDashboardMenuView", () => {
     }) as unknown as MockNode
 
     assertNoNegativeMargins(node)
-    const rendered = collectNodes(node, (n) => n.type === "text").map(textOf).join("\n")
+    expect(node.props.paddingTop).toBeUndefined()
+    const rendered = collectNodes(node, (n) => n.type === "text" || n.type === "a").map(textOf).join("\n")
     expect(rendered).toContain("Credit: opencode-antigravity-provider (MIT)")
+    expect(rendered).toContain("GitHub: ")
     expect(rendered).toContain("https://github.com/example/repo")
     expect(rendered).toContain("Running on stock OpenCode.")
     expect(rendered).toContain("repo")
+
+    const link = collectNodes(node, (n) => n.type === "a")[0]
+    expect(link?.props.href).toBe("https://github.com/example/repo")
+    expect(textOf(link!)).toBe("https://github.com/example/repo")
 
     keyboardHandlers[0]!(makeKey({ name: "o" }))
     expect(onOpenRepo).toHaveBeenCalledTimes(1)
@@ -757,5 +771,64 @@ describe("renderDashboardMenuView", () => {
     keyboardHandlers[0]!(makeKey({ name: "down" }))
     keyboardHandlers[0]!(makeKey({ name: "return" }))
     expect(onSelect).toHaveBeenCalledWith("fork-upgrade")
+  })
+})
+
+describe("renderSelectListView", () => {
+  it("filters options, dispatches arrow/enter/esc/chord actions, and renders a right-aligned footer", () => {
+    const options = [
+      { value: "alpha", title: "alpha@example.com - default", description: "verified" },
+      { value: "beta", title: "beta@example.com", description: "needs verification" },
+    ]
+    expect(filterSelectListOptions(options, "")).toHaveLength(2)
+    expect(filterSelectListOptions(options, "verification").map((o) => o.value)).toEqual(["beta"])
+
+    expect(resolveSelectListKeyAction({ name: "down" })).toEqual({ kind: "next" })
+    expect(resolveSelectListKeyAction({ name: "up" })).toEqual({ kind: "prev" })
+    expect(resolveSelectListKeyAction({ name: "p", ctrl: true })).toEqual({ kind: "prev" })
+    expect(resolveSelectListKeyAction({ name: "n", ctrl: true })).toEqual({ kind: "next" })
+    expect(resolveSelectListKeyAction({ name: "g", ctrl: true }, [{ id: "add", key: "ctrl+g" }])).toEqual({
+      kind: "action",
+      id: "add",
+    })
+    expect(resolveSelectListKeyAction({ name: "a" })).toBeUndefined()
+
+    const onSelect = vi.fn()
+    const onCancel = vi.fn()
+    const onAdd = vi.fn()
+    createRoot((dispose) => {
+      const node = renderSelectListView({
+        title: "Accounts",
+        options,
+        compactRows: true,
+        actions: [{ id: "add", key: "ctrl+g", title: "Add account", onTrigger: onAdd }],
+        theme: THEME,
+        onSelect,
+        onCancel,
+      }) as unknown as MockNode
+
+      assertNoNegativeMargins(node)
+      expect(node.props.paddingTop).toBeUndefined()
+      const [, footerBox] = node.props.children as MockNode[]
+      expect(footerBox?.props.justifyContent).toBe("flex-end")
+      const footerText = collectNodes(footerBox, (n) => n.type === "text").map(textOf).join(" ")
+      expect(footerText).toContain("move")
+      expect(footerText).toContain("up/down")
+      expect(footerText).toContain("select")
+      expect(footerText).toContain("enter")
+      expect(footerText).toContain("Add account")
+      expect(footerText).toContain("ctrl+g")
+
+      keyboardHandlers[0]!(makeKey({ name: "g", ctrl: true }))
+      expect(onAdd).toHaveBeenCalledTimes(1)
+
+      keyboardHandlers[0]!(makeKey({ name: "down" }))
+      keyboardHandlers[0]!(makeKey({ name: "return" }))
+      expect(onSelect).toHaveBeenCalledWith("beta")
+
+      keyboardHandlers[0]!(makeKey({ name: "escape" }))
+      expect(onCancel).toHaveBeenCalledTimes(1)
+      dispose()
+    })
   })
 })

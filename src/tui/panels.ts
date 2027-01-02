@@ -26,7 +26,7 @@ import type { SettingView } from "../plugin/settings-service"
 import { pickCompatibleFallbackModel } from "../plugin/profiles/model-catalog"
 import { copyTextToClipboard, openUrlInBrowser } from "./desktop-helpers"
 import { ADVANCED_SETTING_KEYS, formatSettingLabel, formatSettingListDescription, getSettingMetadata } from "./setting-metadata"
-import type { DialogCardTheme, DialogFooterActionItem, SettingChoiceOption } from "./view"
+import type { DialogCardTheme, DialogFooterActionItem, SelectListOption, SettingChoiceOption } from "./view"
 
 export type DashboardArea = "status" | "accounts" | "quota" | "settings" | "doctor" | "fork-upgrade"
 
@@ -390,6 +390,72 @@ function openSelectDialog<Value>(
   const pending = dialog.select(options)
   applyDialogOptions(dialog, { size, centered: true })
   return pending
+}
+
+async function openSelectCard(
+  ctx: DashboardContext,
+  opts: {
+    readonly title: string
+    readonly options: readonly SelectListOption[]
+    readonly current?: string
+    readonly placeholder?: string
+    readonly compactRows?: boolean
+    readonly size?: DialogSize
+    readonly actions?: ReadonlyArray<{
+      readonly id: string
+      readonly bind: string
+      readonly title: string
+      readonly onTrigger: () => void
+    }>
+  },
+): Promise<string | undefined> {
+  const { ui } = ctx
+  const size = opts.size ?? "large"
+  if (!hasCustomDialog(ui)) {
+    return openSelectDialog(
+      ui.dialog,
+      {
+        title: opts.title,
+        current: opts.current,
+        placeholder: opts.placeholder,
+        options: opts.options.map((opt) => ({ ...opt })),
+        actions: opts.actions?.map((action) => ({
+          bind: action.bind,
+          title: action.title,
+          selection: "none" as const,
+          side: "right" as const,
+          onTrigger: action.onTrigger,
+        })),
+      },
+      size,
+    )
+  }
+  const { renderSelectListView } = await import("./view")
+  return showCustomDialog<string | undefined>(
+    ui.dialog,
+    (finish) =>
+      createComponent(renderSelectListView, {
+        title: opts.title,
+        options: opts.options,
+        initialValue: opts.current,
+        placeholder: opts.placeholder,
+        compactRows: opts.compactRows,
+        actions: opts.actions?.map((action) => ({
+          id: action.id,
+          key: action.bind,
+          title: action.title,
+          onTrigger: () => {
+            action.onTrigger()
+            finish(undefined)
+          },
+        })),
+        theme: ctx.dialogTheme,
+        onSelect: (value) => finish(value),
+        onCancel: () => finish(undefined),
+      }),
+    undefined,
+    { size, centered: true },
+  )
 }
 
 function hasCustomDialog(ui: DashboardContext["ui"]): boolean {
@@ -778,10 +844,7 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
     let choice: string | undefined
     if (hasCustomDialog(ui)) {
       const { renderDashboardMenuView } = await import("./view")
-      const creditLines = [
-        "Credit: opencode-antigravity-provider (MIT)",
-        `GitHub: ${PLUGIN_REPO_URL}`,
-      ]
+      const creditLines = ["Credit: opencode-antigravity-provider (MIT)"]
       const noticeLines = effectiveHostKind === "upstream" ? [UPSTREAM_FORK_NOTICE] : []
       choice = await showCustomDialog<string | undefined>(
         ui.dialog,
@@ -791,6 +854,7 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
             options,
             initialValue: selectedArea,
             creditLines,
+            repoUrl: PLUGIN_REPO_URL,
             noticeLines,
             theme: ctx.dialogTheme,
             onSelect: (value) => finish(value),
@@ -807,7 +871,7 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
             onCancel: () => finish(undefined),
           }),
         undefined,
-        { size: "medium", centered: true },
+        { size: "large", centered: true },
       )
     } else {
       choice = await openSelectDialog(ui.dialog, {
@@ -1378,17 +1442,15 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
 
     let triggered: "add" | "clear-pending" | undefined
     const actions: Array<{
+      id: string
       bind: string
       title: string
-      selection: "none"
-      side: "right"
       onTrigger: () => void
     }> = [
       {
+        id: "add",
         bind: ACCOUNT_ADD_BIND,
         title: "Add account",
-        selection: "none",
-        side: "right",
         onTrigger: () => {
           triggered = "add"
           ui.dialog.clear()
@@ -1397,10 +1459,9 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
     ]
     if (currentSessionID === undefined && pendingID !== undefined) {
       actions.push({
+        id: "clear-pending",
         bind: ACCOUNT_CLEAR_PENDING_BIND,
         title: "Clear pending account",
-        selection: "none",
-        side: "right",
         onTrigger: () => {
           triggered = "clear-pending"
           ui.dialog.clear()
@@ -1408,10 +1469,12 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
       })
     }
 
-    const choice = await openSelectDialog(ui.dialog, {
+    const choice = await openSelectCard(ctx, {
       title: "Accounts",
       current: selectedAccountID,
       options,
+      compactRows: true,
+      size: "large",
       actions,
     })
     if (triggered === "clear-pending") {
@@ -1457,10 +1520,11 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
         selectedAction = undefined
       }
 
-      const action = await openSelectDialog(ui.dialog, {
+      const action = await openSelectCard(ctx, {
         title: `Account ${label}`,
         current: selectedAction,
         options: actionOptions,
+        size: "medium",
       })
       if (action === undefined || action === "back" || action === "cancel") break
       selectedAction = action
@@ -1628,10 +1692,12 @@ export async function showQuickAccountPicker(ctx: DashboardContext): Promise<voi
     description: accounts.length === 0 ? NO_ACCOUNT_EMPTY_MESSAGE : "Sign in to add or refresh an Antigravity account",
   })
 
-  const choice = await openSelectDialog(ui.dialog, {
+  const choice = await openSelectCard(ctx, {
     title: "Switch Antigravity account",
     options,
     current: currentSessionID !== undefined ? activeAccountID : pendingID,
+    compactRows: true,
+    size: "large",
   })
   if (choice === undefined) return
   if (choice === CLEAR_PENDING_VALUE) {
@@ -2228,7 +2294,7 @@ async function showAdvancedSettings(ctx: DashboardContext): Promise<void> {
       selectedKey = undefined
     }
 
-    const choice = await openSelectDialog(ctx.ui.dialog, {
+    const choice = await openSelectCard(ctx, {
       title: "Advanced settings",
       current: selectedKey,
       options: advancedEditable.map((view) => ({
@@ -2236,6 +2302,7 @@ async function showAdvancedSettings(ctx: DashboardContext): Promise<void> {
         value: view.key,
         description: formatSettingListDescription(view),
       })),
+      size: "large",
     })
     if (choice === undefined) return
     selectedKey = choice
@@ -2287,10 +2354,11 @@ export async function showSettings(ctx: DashboardContext): Promise<void> {
       selectedSettingKey = undefined
     }
 
-    const choice = await openSelectDialog(ui.dialog, {
+    const choice = await openSelectCard(ctx, {
       title: "Settings",
       current: selectedSettingKey,
       options,
+      size: "large",
     })
     if (choice === undefined) return
     selectedSettingKey = choice
@@ -2478,8 +2546,14 @@ export async function showDoctor(ctx: DashboardContext, options: { pageSize?: nu
     if (canMigrate) bindings.m = "migrate"
     const hasPrev = slice.pageCount > 1 && slice.page > 0
     const hasNext = slice.pageCount > 1 && slice.page < slice.pageCount - 1
-    if (hasPrev) bindings.p = "prev"
-    if (hasNext) bindings.n = "next"
+    if (hasPrev) {
+      bindings.up = "prev"
+      bindings.k = "prev"
+    }
+    if (hasNext) {
+      bindings.down = "next"
+      bindings.j = "next"
+    }
 
     const title = slice.pageCount > 1 ? `Doctor (${slice.page + 1}/${slice.pageCount})` : "Doctor"
     const { renderInfoView } = await import("./view")
@@ -2497,10 +2571,10 @@ export async function showDoctor(ctx: DashboardContext, options: { pageSize?: nu
           footerActions.push({ title: "migrate", key: "m", onTrigger: () => onAction("migrate") })
         }
         if (hasPrev) {
-          footerActions.push({ title: "prev", key: "p", onTrigger: () => onAction("prev") })
+          footerActions.push({ title: "prev", key: "up", onTrigger: () => onAction("prev") })
         }
         if (hasNext) {
-          footerActions.push({ title: "next", key: "n", onTrigger: () => onAction("next") })
+          footerActions.push({ title: "next", key: "down", onTrigger: () => onAction("next") })
         }
         return createComponent(renderInfoView, {
           title,

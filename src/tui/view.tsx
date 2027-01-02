@@ -3,7 +3,7 @@
 // Key Components: DIALOG_CARD_INSET, DialogCardTheme, DialogFooterActionItem, InfoViewKeyEvent, resolveInfoKeyAction, resolveConfirmKeyAction, resolveLoginCodeKeyAction, resolveAlertKeyAction, renderWideContent, renderInfoView, renderAlertView, renderConfirmView, renderPromptView, renderLoginCodeView, renderProfileBadge
 /** @jsxImportSource @opentui/solid */
 
-import { createRenderEffect, createSignal, getOwner, onCleanup } from "solid-js"
+import { createComponent, createMemo, createRenderEffect, createSignal, For, getOwner, onCleanup } from "solid-js"
 import { useKeyboard, type JSX } from "@opentui/solid"
 import type { Plugin } from "@opencode/plugin/tui"
 
@@ -39,6 +39,31 @@ export interface DashboardMenuOption {
   readonly value: string
   readonly title: string
   readonly description?: string
+}
+
+export interface SelectListOption {
+  readonly value: string
+  readonly title: string
+  readonly description?: string
+}
+
+export interface SelectListAction {
+  readonly id: string
+  readonly key: string
+  readonly title: string
+  readonly onTrigger: () => void
+}
+
+export type SelectListKeyResult =
+  | { readonly kind: "prev" | "next" | "select" | "cancel" }
+  | { readonly kind: "action"; readonly id: string }
+
+interface ScrollBoxRef {
+  readonly y?: number
+  readonly height?: number
+  getChildren?(): ReadonlyArray<{ readonly y: number }>
+  scrollBy?(delta: number): void
+  scrollTo?(position: number): void
 }
 
 interface FocusInputRef {
@@ -161,6 +186,60 @@ export function resolveDashboardMenuKeyAction(
   return undefined
 }
 
+/** Case-insensitive substring filter over option title and description. */
+export function filterSelectListOptions(
+  options: readonly SelectListOption[],
+  query: string,
+): readonly SelectListOption[] {
+  const needle = query.trim().toLowerCase()
+  if (needle === "") return options
+  return options.filter((option) => `${option.title} ${option.description ?? ""}`.toLowerCase().includes(needle))
+}
+
+function matchesKeyChord(key: InfoViewKeyEvent, chord: string): boolean {
+  const parts = chord
+    .toLowerCase()
+    .split("+")
+    .filter((part) => part.length > 0)
+  const expectedKey = parts.at(-1)
+  if (expectedKey === undefined || key.name.toLowerCase() !== expectedKey) return false
+  const wantsCtrl = parts.includes("ctrl")
+  const wantsAlt = parts.includes("alt") || parts.includes("meta") || parts.includes("option")
+  const wantsShift = parts.includes("shift")
+  const hasAlt = key.meta === true || key.option === true
+  return (
+    (key.ctrl === true) === wantsCtrl &&
+    hasAlt === wantsAlt &&
+    (key.shift === true) === wantsShift &&
+    key.super !== true
+  )
+}
+
+/** Pure key dispatcher for searchable select list cards (navigation, select, cancel, and action chords). */
+export function resolveSelectListKeyAction(
+  key: InfoViewKeyEvent,
+  actions: readonly Pick<SelectListAction, "id" | "key">[] = [],
+): SelectListKeyResult | undefined {
+  for (const action of actions) {
+    if (matchesKeyChord(key, action.key)) {
+      return { kind: "action", id: action.id }
+    }
+  }
+  if (key.ctrl === true && key.meta !== true && key.option !== true && key.super !== true) {
+    const name = key.name.toLowerCase()
+    if (name === "p") return { kind: "prev" }
+    if (name === "n") return { kind: "next" }
+    return undefined
+  }
+  if (hasModifier(key)) return undefined
+  const name = key.name.toLowerCase()
+  if (name === "up") return { kind: "prev" }
+  if (name === "down") return { kind: "next" }
+  if (name === "return") return { kind: "select" }
+  if (name === "escape") return { kind: "cancel" }
+  return undefined
+}
+
 /** Pure key dispatcher for alert cards with optional copy and single-key bindings. */
 export function resolveAlertKeyAction(
   key: InfoViewKeyEvent,
@@ -222,8 +301,10 @@ function renderDialogCardShell(props: {
       ? props.footerActions!.map((item) => renderFooterActionItem(item, props.theme))
       : <text fg={props.theme?.textMuted}>{props.footerHint}</text>
 
+  // OpenCode's Dialog wrapper already provides top padding (1 row unless tight),
+  // so the card root omits extra paddingTop to match native DialogLayout screens.
   return (
-    <box flexDirection="column" paddingTop={1} gap={1}>
+    <box flexDirection="column" gap={1} paddingBottom={hasFooter ? 0 : 1}>
       <box
         flexDirection="column"
         paddingLeft={DIALOG_CARD_INSET}
@@ -562,13 +643,14 @@ export function renderSettingChoiceView(props: {
   })
 }
 
-/** Renders the main dashboard menu card with navigable areas, credit/repo lines,
+/** Renders the main dashboard menu card with navigable areas, credit/repo link,
  * and an optional upstream-only fork-upgrade recommendation notice. */
 export function renderDashboardMenuView(props: {
   readonly title: string
   readonly options: readonly DashboardMenuOption[]
   readonly initialValue?: string
   readonly creditLines?: readonly string[]
+  readonly repoUrl?: string
   readonly noticeLines?: readonly string[]
   readonly theme?: DialogCardTheme
   readonly onSelect: (value: string) => void
@@ -627,6 +709,7 @@ export function renderDashboardMenuView(props: {
 
   const creditLines = props.creditLines ?? []
   const noticeLines = props.noticeLines ?? []
+  const hasRepoUrl = props.repoUrl !== undefined && props.repoUrl !== ""
   const footerActions: DialogFooterActionItem[] = [
     { title: "move", key: "up/down" },
     { title: "select", key: "enter", onTrigger: () => selectAt(focusedIndex()) },
@@ -664,16 +747,248 @@ export function renderDashboardMenuView(props: {
           </box>
         ))}
       </box>
-      {creditLines.length > 0 || noticeLines.length > 0 ? (
+      {creditLines.length > 0 || hasRepoUrl || noticeLines.length > 0 ? (
         <box flexDirection="column" paddingLeft={1} paddingRight={1}>
           {creditLines.map((line) => (
             <text fg={props.theme?.textMuted} wrapMode="word">{line}</text>
           ))}
+          {hasRepoUrl ? (
+            <box flexDirection="row">
+              <text fg={props.theme?.textMuted} flexShrink={0}>{"GitHub: "}</text>
+              <box flexGrow={1}>
+                <text fg={props.theme?.textMuted} wrapMode="char">
+                  <a href={props.repoUrl!}>{props.repoUrl!}</a>
+                </text>
+              </box>
+            </box>
+          ) : null}
           {noticeLines.map((line) => (
             <text fg={props.theme?.textBase} wrapMode="word">{line}</text>
           ))}
         </box>
       ) : null}
+    </box>
+  )
+
+  return renderDialogCardShell({
+    title: props.title,
+    theme: props.theme,
+    onClose: props.onCancel,
+    footerActions,
+    children,
+  })
+}
+
+/** Renders a searchable, scrollable select list card with right-aligned footer actions. */
+export function renderSelectListView(props: {
+  readonly title: string
+  readonly options: readonly SelectListOption[]
+  readonly initialValue?: string
+  readonly placeholder?: string
+  readonly compactRows?: boolean
+  readonly actions?: readonly SelectListAction[]
+  readonly theme?: DialogCardTheme
+  readonly onSelect: (value: string) => void
+  readonly onCancel: () => void
+}) {
+  const [query, setQuery] = createSignal("")
+  const filtered = createMemo(() => filterSelectListOptions(props.options, query()))
+  const initialIndex = Math.max(
+    0,
+    props.options.findIndex((option) => option.value === props.initialValue),
+  )
+  const [focusedIndex, setFocusedIndex] = createSignal(initialIndex)
+  let inputRef: FocusInputRef | undefined
+  let scrollRef: ScrollBoxRef | undefined
+
+  const scrollToFocused = (index: number) => {
+    if (scrollRef === undefined) return
+    const target = scrollRef.getChildren?.()[index]
+    if (target === undefined || typeof scrollRef.y !== "number" || typeof scrollRef.height !== "number") return
+    const relativeY = target.y - scrollRef.y
+    if (relativeY >= scrollRef.height) {
+      scrollRef.scrollBy?.(relativeY - scrollRef.height + 1)
+    } else if (relativeY < 0) {
+      scrollRef.scrollBy?.(relativeY)
+      if (index === 0) scrollRef.scrollTo?.(0)
+    }
+  }
+
+  const moveFocus = (delta: number) => {
+    const items = filtered()
+    if (items.length === 0) return
+    const next = (focusedIndex() + delta + items.length) % items.length
+    setFocusedIndex(next)
+    scrollToFocused(next)
+  }
+
+  const selectAt = (index: number) => {
+    const option = filtered()[index]
+    if (option === undefined) return
+    props.onSelect(option.value)
+  }
+
+  const extraActions = props.actions ?? []
+  const handleKey = (key: HandledKeyEvent) => {
+    const result = resolveSelectListKeyAction(key, extraActions)
+    if (result === undefined) return
+    key.preventDefault()
+    key.stopPropagation()
+    if (result.kind === "cancel") {
+      props.onCancel()
+      return
+    }
+    if (result.kind === "prev") {
+      moveFocus(-1)
+      return
+    }
+    if (result.kind === "next") {
+      moveFocus(1)
+      return
+    }
+    if (result.kind === "select") {
+      selectAt(focusedIndex())
+      return
+    }
+    if (result.kind === "action") {
+      const matched = extraActions.find((action) => action.id === result.id)
+      matched?.onTrigger()
+    }
+  }
+
+  useKeyboard((key) => {
+    if (key.defaultPrevented) return
+    handleKey(key)
+  })
+
+  const footerActions: DialogFooterActionItem[] = [
+    { title: "move", key: "up/down" },
+    { title: "select", key: "enter", onTrigger: () => selectAt(focusedIndex()) },
+    ...extraActions.map((action) => ({
+      title: action.title,
+      key: action.key,
+      onTrigger: action.onTrigger,
+    })),
+  ]
+
+  const rows = createComponent(For, {
+    get each() {
+      return filtered()
+    },
+    fallback: (
+      <box paddingLeft={1} paddingRight={1}>
+        <text fg={props.theme?.textMuted}>No matching items</text>
+      </box>
+    ),
+    children: (option: SelectListOption, idx: () => number) => {
+      let rowBoxRef: HighlightBoxRef | undefined
+      if (getOwner() !== null) {
+        createRenderEffect(() => {
+          if (rowBoxRef !== undefined) {
+            rowBoxRef.backgroundColor = focusedIndex() === idx() ? props.theme?.footerBg : undefined
+          }
+        })
+      }
+      if (props.compactRows === true) {
+        return (
+          <box
+            flexDirection="row"
+            gap={1}
+            paddingLeft={1}
+            paddingRight={1}
+            backgroundColor={focusedIndex() === idx() ? props.theme?.footerBg : undefined}
+            ref={(node: HighlightBoxRef) => {
+              rowBoxRef = node
+              node.backgroundColor = focusedIndex() === idx() ? props.theme?.footerBg : undefined
+            }}
+            onMouseMove={() => setFocusedIndex(idx())}
+            onMouseUp={() => props.onSelect(option.value)}
+          >
+            <text fg={props.theme?.textBase} flexShrink={0}>
+              {reactiveText(() => (focusedIndex() === idx() ? "> " : "  "))}
+            </text>
+            <text fg={props.theme?.textBase} flexShrink={0}>{option.title}</text>
+            {option.description !== undefined && option.description !== "" ? (
+              <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
+            ) : null}
+          </box>
+        )
+      }
+      return (
+        <box
+          flexDirection="column"
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={focusedIndex() === idx() ? props.theme?.footerBg : undefined}
+          ref={(node: HighlightBoxRef) => {
+            rowBoxRef = node
+            node.backgroundColor = focusedIndex() === idx() ? props.theme?.footerBg : undefined
+          }}
+          onMouseMove={() => setFocusedIndex(idx())}
+          onMouseUp={() => props.onSelect(option.value)}
+        >
+          <box flexDirection="row">
+            <text fg={props.theme?.textBase} flexShrink={0}>
+              {reactiveText(() => (focusedIndex() === idx() ? "> " : "  "))}
+            </text>
+            <text fg={props.theme?.textBase}>{option.title}</text>
+          </box>
+          {option.description !== undefined && option.description !== "" ? (
+            <box paddingLeft={2}>
+              <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
+            </box>
+          ) : null}
+        </box>
+      )
+    },
+  })
+
+  const children = (
+    <box flexDirection="column" gap={1}>
+      <box
+        flexDirection="row"
+        paddingLeft={1}
+        paddingRight={1}
+        height={1}
+        backgroundColor={props.theme?.footerBg}
+      >
+        <input
+          ref={(r: FocusInputRef) => {
+            inputRef = r
+            r.editorView?.setScrollMargin?.(0)
+            setTimeout(() => {
+              if (!inputRef || r.isDestroyed) return
+              r.editorView?.setScrollMargin?.(0)
+              r.focus()
+            }, 1)
+          }}
+          flexGrow={1}
+          focused={true}
+          placeholder={props.placeholder ?? "Search"}
+          placeholderColor={props.theme?.textMuted}
+          backgroundColor="transparent"
+          focusedBackgroundColor="transparent"
+          textColor={props.theme?.textBase}
+          focusedTextColor={props.theme?.textBase}
+          cursorColor={props.theme?.textBase}
+          onInput={(next) => {
+            setQuery(next)
+            setFocusedIndex(0)
+            scrollRef?.scrollTo?.(0)
+          }}
+          onSubmit={() => selectAt(focusedIndex())}
+          onKeyDown={handleKey}
+        />
+      </box>
+      <scrollbox
+        maxHeight={12}
+        scrollbarOptions={{ visible: false }}
+        ref={(node: ScrollBoxRef) => {
+          scrollRef = node
+        }}
+      >
+        {rows}
+      </scrollbox>
     </box>
   )
 

@@ -109,14 +109,6 @@ interface ExperimentalProviderUiRegistration {
     readonly status: () => ExperimentalProviderAuthStatus
     readonly run: () => void | Promise<void>
   }
-  readonly modelPickerAction?: {
-    readonly title: string
-    readonly bind?: string
-    readonly run: (input: {
-      readonly providerID: string
-      readonly modelID: string
-    }) => void | Promise<void>
-  }
   readonly filterModel?: (input: {
     readonly providerID: string
     readonly modelID: string
@@ -1021,12 +1013,6 @@ export const AntigravityTuiPlugin = {
           },
           run: async () => {
             await showAccounts(makeDashboardContext())
-          },
-        },
-        modelPickerAction: {
-          title: "switch account",
-          run: async () => {
-            await showQuickAccountPicker(makeDashboardContext())
           },
         },
         filterModel: ({ providerID, modelID, sessionID }) => {

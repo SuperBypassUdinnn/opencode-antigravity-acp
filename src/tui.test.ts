@@ -211,6 +211,9 @@ function collectDialogNodes(
   predicate: (node: MockDialogNode) => boolean,
   out: MockDialogNode[] = [],
 ): MockDialogNode[] {
+  if (typeof value === "function") {
+    return collectDialogNodes((value as () => unknown)(), predicate, out)
+  }
   if (Array.isArray(value)) {
     for (const item of value) collectDialogNodes(item, predicate, out)
     return out
@@ -641,7 +644,11 @@ describe("showAccounts", () => {
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "system" }),
       },
     })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+    )
 
     await showAccounts(ctx)
 
@@ -660,7 +667,12 @@ describe("showAccounts", () => {
         }),
       },
     })
-    ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+      { kind: "close" },
+    )
 
     await showAccounts(ctx)
 
@@ -681,12 +693,14 @@ describe("showAccounts", () => {
         accountRetryAfterReview: vi.fn().mockResolvedValueOnce({ ok: true }),
       },
     })
-    ui.dialog.select
-      .mockResolvedValueOnce("work")
-      .mockResolvedValueOnce("set-default")
-      .mockResolvedValueOnce("work")
-      .mockResolvedValueOnce("retry")
-      .mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push(
+      { kind: "click", label: "work [benched]" },
+      { kind: "click", label: "Set default" },
+      { kind: "click", label: "work [benched]" },
+      { kind: "click", label: "Retry after review" },
+      { kind: "close" },
+      { kind: "close" },
+    )
 
     await showAccounts(ctx)
 
@@ -1010,11 +1024,11 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
       expect(reg.filterModel!({ providerID: "openai", modelID: "gpt-5" })).toBe(true)
 
       // Clicking ag: no account opens the Accounts dialog.
-      h.ui.dialog.select.mockResolvedValueOnce(undefined)
+      h.ui.dialogSteps.push({ kind: "close" })
       node?.props?.onMouseUp?.()
       await vi.waitFor(() => {
         expect(h.rpc.accounts).toHaveBeenCalledTimes(1)
-        expect(optionsOf<{ title: string }>(h.ui.dialog.select, 0).title).toBe("Accounts")
+        expect(h.ui.dialogSnapshots.some((text) => text.includes("Accounts"))).toBe(true)
       })
       dispose()
     })
@@ -1059,11 +1073,13 @@ describe("footer badge slots, acp_footer_show_profile retirement, and zero-accou
       expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-helium", sessionID: "sess-del" })).toBe(true)
     })
 
-    h.ui.dialog.select
-      .mockResolvedValueOnce(UUID_A)
-      .mockResolvedValueOnce("delete")
-      .mockResolvedValueOnce(undefined)
-    h.ui.dialogSteps.push({ kind: "confirm" }, { kind: "cancel" })
+    h.ui.dialogSteps.push(
+      { kind: "click", label: "only@example.com - default" },
+      { kind: "click", label: "Delete" },
+      { kind: "confirm" },
+      { kind: "cancel" },
+      { kind: "close" },
+    )
     await reg.auth!.run()
 
     expect(reg.filterModel!({ providerID: "antigravity-provider", modelID: "gemini-helium", sessionID: "sess-del" })).toBe(false)
@@ -1324,7 +1340,8 @@ describe("experimental.providerUi fork hooks and model fallback", () => {
     })
 
     const reg = h.getRegistration()!
-    expect(reg.modelPickerAction?.title).toBe("switch account")
+    expect(reg.auth?.name).toBe("Antigravity")
+    expect(reg.modelPickerAction).toBeUndefined()
 
     await vi.waitFor(() => {
       expect(reg.auth?.status()).toEqual({ connected: true, summary: "work@example.com" })
@@ -1334,11 +1351,12 @@ describe("experimental.providerUi fork hooks and model fallback", () => {
     expect(h.rpc.accountSelect).toHaveBeenCalledWith({ sessionID: "sess-acp", accountID: "work" })
     expect(h.pendingState.pendingProfileID).toBeUndefined()
 
-    h.ui.dialog.select.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+    h.ui.dialogSteps.push({ kind: "close" }, { kind: "close" })
     await reg.auth!.run()
-    expect(optionsOf<{ title: string }>(h.ui.dialog.select, 0).title).toBe("Accounts")
-    await reg.modelPickerAction!.run({ providerID: "antigravity-provider", modelID: "gemini-helium" })
-    expect(optionsOf<{ title: string }>(h.ui.dialog.select, 1).title).toBe("Switch Antigravity account")
+    expect(h.ui.dialogSnapshots[0]).toContain("Accounts")
+    const switcher = h.commands.find((c) => c.id === "antigravity.profile.switch")
+    await switcher!.run!()
+    expect(h.ui.dialogSnapshots[1]).toContain("Switch Antigravity account")
   })
 
   it("auto-switches model using accountModels when switching to an incompatible account", async () => {
@@ -1368,8 +1386,9 @@ describe("experimental.providerUi fork hooks and model fallback", () => {
         }),
       },
     })
-    h.ui.dialog.select.mockResolvedValueOnce(UUID_B)
-    await h.getRegistration()!.modelPickerAction!.run({ providerID: "antigravity-provider", modelID: "gemini-4-neon" })
+    h.ui.dialogSteps.push({ kind: "click", label: UUID_B.slice(0, 8) })
+    const switcher = h.commands.find((c) => c.id === "antigravity.profile.switch")
+    await switcher!.run!()
 
     expect(h.rpc.accountSelect).toHaveBeenCalledWith({ sessionID: "sess-1", accountID: UUID_B })
     expect(h.rpc.accountModels).toHaveBeenCalledWith({ accountID: UUID_B })
@@ -1485,13 +1504,12 @@ describe("dashboard loop, session resolution (C-17), and slash commands", () => 
         }),
       },
     })
-    ui.dialogSteps.push({ kind: "click", label: "Settings" }, { kind: "close" })
-    ui.dialog.select.mockResolvedValueOnce(undefined)
+    ui.dialogSteps.push({ kind: "click", label: "Settings" }, { kind: "close" }, { kind: "close" })
 
     await showDashboard(ctx)
 
     expect(rpc.status).toHaveBeenCalledTimes(2)
-    expect(ui.dialog.select).toHaveBeenCalledTimes(1)
+    expect(ui.dialogSnapshots[1]).toContain("Settings")
     expect(rpc.settingsSave).not.toHaveBeenCalled()
   })
 
@@ -1595,7 +1613,11 @@ describe("showStatus and showAccounts edge cases", () => {
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "work", unchanged: true, hadStoredSession: false }),
       },
     })
-    unchanged.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    unchanged.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+    )
     await showAccounts(unchanged.ctx)
     expect(findCall(unchanged.ui.toast.show, (o) => ((o as { message?: string }).message?.includes("already uses account work") ?? false) && (o as { variant?: string }).variant === "info")).toBeDefined()
 
@@ -1605,7 +1627,11 @@ describe("showStatus and showAccounts edge cases", () => {
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "system", unchanged: false, hadStoredSession: true }),
       },
     })
-    replay.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    replay.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+    )
     await showAccounts(replay.ctx)
     expect(findCall(replay.ui.toast.show, (o) => ((o as { message?: string }).message?.includes("replays the OpenCode transcript") ?? false))).toBeDefined()
 
@@ -1615,7 +1641,11 @@ describe("showStatus and showAccounts edge cases", () => {
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: true, previous: "system", unchanged: false, hadStoredSession: true, continuedConversation: true }),
       },
     })
-    shared.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    shared.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+    )
     await showAccounts(shared.ctx)
     expect(findCall(shared.ui.toast.show, (o) => ((o as { message?: string }).message?.includes("Conversation continues on the shared agy session") ?? false))).toBeDefined()
   })
@@ -1627,7 +1657,12 @@ describe("showStatus and showAccounts edge cases", () => {
         accountSelect: vi.fn().mockResolvedValueOnce({ ok: false, code: "profile-benched", message: "license required" }),
       },
     })
-    benched.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    benched.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+      { kind: "close" },
+    )
     await showAccounts(benched.ctx)
     expect(benched.ui.dialogSnapshots.some((text) => text.includes("profile-benched") && text.includes("license required"))).toBe(true)
 
@@ -1635,7 +1670,12 @@ describe("showStatus and showAccounts edge cases", () => {
       rpc: { accounts: vi.fn().mockResolvedValue({ accounts: [account("work"), account("system")] }), accountSelect: vi.fn() },
     })
     unbound.ctx.currentSessionID = undefined
-    unbound.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    unbound.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+      { kind: "close" },
+    )
     await showAccounts(unbound.ctx)
     expect(unbound.rpc.accountSelect).not.toHaveBeenCalled()
     expect(unbound.ui.dialogSnapshots.some((text) => text.includes("No active session"))).toBe(true)
@@ -1648,14 +1688,19 @@ describe("showStatus and showAccounts edge cases", () => {
         accountDelete: vi.fn().mockResolvedValueOnce({ deleted: true, clearedSessions: ["sess-1"], homeStatus: "removed" }),
       },
     })
-    pluginDel.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("delete").mockResolvedValueOnce(undefined)
-    pluginDel.ui.dialogSteps.push({ kind: "confirm" }, { kind: "confirm" })
+    pluginDel.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Delete" },
+      { kind: "confirm" },
+      { kind: "confirm" },
+      { kind: "close" },
+    )
     await showAccounts(pluginDel.ctx)
     expect(pluginDel.rpc.accountDelete).toHaveBeenCalledWith({ accountID: "work", deleteHome: true })
     expect(pluginDel.ui.dialog.confirm).not.toHaveBeenCalled()
-    expect(pluginDel.ui.dialogSnapshots[0]).toContain("Delete account")
-    expect(pluginDel.ui.dialogSnapshots[1]).toContain("Delete account home")
-    expect(pluginDel.ui.dialogSnapshots[1]).toContain("/tmp/work-home")
+    expect(pluginDel.ui.dialogSnapshots[2]).toContain("Delete account")
+    expect(pluginDel.ui.dialogSnapshots[3]).toContain("Delete account home")
+    expect(pluginDel.ui.dialogSnapshots[3]).toContain("/tmp/work-home")
 
     const pluginKeep = makeContext({
       rpc: {
@@ -1663,8 +1708,13 @@ describe("showStatus and showAccounts edge cases", () => {
         accountDelete: vi.fn().mockResolvedValueOnce({ deleted: true, clearedSessions: [], homeStatus: "retained" }),
       },
     })
-    pluginKeep.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("delete").mockResolvedValueOnce(undefined)
-    pluginKeep.ui.dialogSteps.push({ kind: "confirm" }, { kind: "cancel" })
+    pluginKeep.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Delete" },
+      { kind: "confirm" },
+      { kind: "cancel" },
+      { kind: "close" },
+    )
     await showAccounts(pluginKeep.ctx)
     expect(pluginKeep.rpc.accountDelete).toHaveBeenCalledWith({ accountID: "work", deleteHome: false })
 
@@ -1674,13 +1724,17 @@ describe("showStatus and showAccounts edge cases", () => {
         accountDelete: vi.fn().mockResolvedValueOnce({ deleted: true, clearedSessions: [], homeStatus: "not-owned" }),
       },
     })
-    userDel.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("delete").mockResolvedValueOnce(undefined)
-    userDel.ui.dialogSteps.push({ kind: "confirm" })
+    userDel.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Delete" },
+      { kind: "confirm" },
+      { kind: "close" },
+    )
     await showAccounts(userDel.ctx)
     expect(userDel.rpc.accountDelete).toHaveBeenCalledWith({ accountID: "work", deleteHome: false })
     expect(userDel.ui.dialog.confirm).not.toHaveBeenCalled()
-    expect(userDel.ui.dialogSnapshots[0]).toContain("Delete account")
-    expect(userDel.ui.dialogSnapshots[0]).not.toContain("Delete account home")
+    expect(userDel.ui.dialogSnapshots[2]).toContain("Delete account")
+    expect(userDel.ui.dialogSnapshots[2]).not.toContain("Delete account home")
 
     const blocked = makeContext({
       rpc: {
@@ -1688,8 +1742,15 @@ describe("showStatus and showAccounts edge cases", () => {
         accountDelete: vi.fn().mockRejectedValueOnce(new Error('account "work" has a live runtime or turn; deletion is blocked')),
       },
     })
-    blocked.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("delete").mockResolvedValueOnce("back").mockResolvedValueOnce(undefined)
-    blocked.ui.dialogSteps.push({ kind: "confirm" }, { kind: "confirm" })
+    blocked.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Delete" },
+      { kind: "confirm" },
+      { kind: "confirm" },
+      { kind: "close" },
+      { kind: "click", label: "Back" },
+      { kind: "close" },
+    )
     await showAccounts(blocked.ctx)
     expect(blocked.ui.dialogSnapshots.some((text) => text.includes("deletion is blocked"))).toBe(true)
   })
@@ -1707,8 +1768,13 @@ describe("showSettings, showQuota, showDoctor, showMigrate, and showReauth error
         settingsSave: vi.fn().mockResolvedValueOnce({ ok: true, value: { path: "/tmp/cfg/antigravity.json", removedKeys: [], preservedUnknownKeys: [] }, config: {} }),
       },
     })
-    normal.ui.dialog.select.mockResolvedValueOnce("acp_idle_ms").mockResolvedValueOnce("acp_idle_ms").mockResolvedValueOnce(undefined)
-    normal.ui.dialogSteps.push({ kind: "cancel" }, { kind: "input", value: "120000" })
+    normal.ui.dialogSteps.push(
+      { kind: "click", label: "Idle Timeout (ms)" },
+      { kind: "cancel" },
+      { kind: "click", label: "Idle Timeout (ms)" },
+      { kind: "input", value: "120000" },
+      { kind: "close" },
+    )
     await showSettings(normal.ctx)
     expect(normal.ui.dialog.prompt).not.toHaveBeenCalled()
     expect(normal.rpc.settingsSave).toHaveBeenCalledTimes(1)
@@ -1724,21 +1790,20 @@ describe("showSettings, showQuota, showDoctor, showMigrate, and showReauth error
         settingsSave: vi.fn().mockResolvedValueOnce({ ok: true, value: { path: "/tmp/cfg/antigravity.json", removedKeys: [], preservedUnknownKeys: [] }, config: {} }),
       },
     })
-    risky.ui.dialog.select
-      .mockResolvedValueOnce("acp_auto_approve")
-      .mockResolvedValueOnce("acp_auto_approve")
-      .mockResolvedValueOnce(undefined)
     risky.ui.dialogSteps.push(
+      { kind: "click", label: "Auto-Approve Tools" },
       { kind: "click", label: "true" },
       { kind: "cancel" },
+      { kind: "click", label: "Auto-Approve Tools" },
       { kind: "click", label: "true" },
       { kind: "confirm" },
+      { kind: "close" },
       { kind: "close" },
     )
     await showSettings(risky.ctx)
     expect(risky.ui.dialog.confirm).not.toHaveBeenCalled()
-    expect(risky.ui.dialogSnapshots[1]).toContain("Confirm risky change to acp_auto_approve")
-    expect(risky.ui.dialogSnapshots[4]).toContain("Spawn-time setting pending")
+    expect(risky.ui.dialogSnapshots[2]).toContain("Confirm risky change to acp_auto_approve")
+    expect(risky.ui.dialogSnapshots[6]).toContain("Spawn-time setting pending")
     expect(risky.rpc.settingsSave).toHaveBeenCalledTimes(1)
     expect(risky.rpc.settingsSave).toHaveBeenCalledWith({ updates: { acp_auto_approve: true }, confirmRisky: true })
   })
@@ -2112,7 +2177,12 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
       h.emit("session.idle", { type: "session.idle", data: { sessionID: "sess-race" } })
       expect(quotaGet).toHaveBeenCalledTimes(1)
 
-      h.ui.dialog.select.mockResolvedValueOnce(UUID_A).mockResolvedValueOnce("set-default").mockResolvedValueOnce(undefined)
+      h.ui.dialogSteps.push(
+        { kind: "click", label: `${UUID_A.slice(0, 8)} - default` },
+        { kind: "click", label: "Set default" },
+        { kind: "close" },
+        { kind: "close" },
+      )
       await h.getRegistration()!.auth!.run()
 
       await vi.waitFor(() => {
@@ -2163,14 +2233,13 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
       await vi.waitFor(() => {
         expect(renderedText(promptClaim!.render({ sessionID: "sess-live", mode: "normal", showDetails: false }))).toBe("ag: alice@example.com · 5h 80%")
       })
-      h.ui.dialog.select
-        .mockResolvedValueOnce("acp_footer_show_email")
-        .mockResolvedValueOnce("acp_footer_show_quota")
-        .mockResolvedValueOnce(undefined)
       h.ui.dialogSteps.push(
         { kind: "click", label: "Settings" },
+        { kind: "click", label: "Footer Account Email" },
         { kind: "click", label: "false" },
+        { kind: "click", label: "Footer Quota Badge" },
         { kind: "click", label: "false" },
+        { kind: "close" },
         { kind: "close" },
       )
       await h.command.run!("")
@@ -2506,7 +2575,12 @@ describe("renderProfileBadge click targets, quota dedupe, live settings, and non
       expect(homeClaim!.render({})).toBeFalsy()
       dispose()
     })
-    h.ui.dialog.select.mockResolvedValueOnce("work").mockResolvedValueOnce("set-default").mockResolvedValueOnce(undefined)
+    h.ui.dialogSteps.push(
+      { kind: "click", label: "work" },
+      { kind: "click", label: "Set default" },
+      { kind: "close" },
+      { kind: "close" },
+    )
     await reg.auth!.run()
     await vi.waitFor(() => {
       expect(reg.auth?.status()).toEqual({ connected: true, summary: "work@example.com" })
@@ -2666,7 +2740,11 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
         accountModels: vi.fn().mockResolvedValueOnce(freeTierCatalog),
       },
     })
-    compat.ui.dialog.select.mockResolvedValueOnce("free-tier").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    compat.ui.dialogSteps.push(
+      { kind: "click", label: "free-tier" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+    )
     await showAccounts(compat.ctx)
     expect(compat.ui.model.set).not.toHaveBeenCalled()
 
@@ -2679,7 +2757,11 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
         accountModels: vi.fn().mockResolvedValueOnce(freeTierCatalog),
       },
     })
-    noSet.ui.dialog.select.mockResolvedValueOnce("free-tier").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    noSet.ui.dialogSteps.push(
+      { kind: "click", label: "free-tier" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+    )
     await showAccounts(noSet.ctx)
     expect(findCall(noSet.ui.toast.show, (o) => (o as { variant?: string }).variant === "warning" && ((o as { message?: string }).message?.includes("gemini-helium#high") ?? false))).toBeDefined()
 
@@ -2693,7 +2775,11 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
       },
     })
     setFalse.ui.model.set!.mockReturnValueOnce(false)
-    setFalse.ui.dialog.select.mockResolvedValueOnce("free-tier").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    setFalse.ui.dialogSteps.push(
+      { kind: "click", label: "free-tier" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+    )
     await showAccounts(setFalse.ctx)
     expect(findCall(setFalse.ui.toast.show, (o) => (o as { variant?: string }).variant === "warning")).toBeDefined()
 
@@ -2706,7 +2792,11 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
         accountModels: vi.fn().mockRejectedValueOnce(new Error("probe timeout")),
       },
     })
-    rejected.ui.dialog.select.mockResolvedValueOnce("free-tier").mockResolvedValueOnce("select").mockResolvedValueOnce(undefined)
+    rejected.ui.dialogSteps.push(
+      { kind: "click", label: "free-tier" },
+      { kind: "click", label: "Use for this session" },
+      { kind: "close" },
+    )
     await showAccounts(rejected.ctx)
     expect(rejected.ui.model.set).not.toHaveBeenCalled()
     expect(rejected.ui.dialog.alert).not.toHaveBeenCalled()
@@ -2725,8 +2815,9 @@ describe("per-account filterModel narrowing and auto-fallback warning paths", ()
         accountModels: vi.fn().mockResolvedValue(freeTierCatalog),
       },
     })
-    h.ui.dialog.select.mockResolvedValueOnce("free-tier")
-    await h.getRegistration()!.modelPickerAction!.run({ providerID: "antigravity-provider", modelID: "gemini-4-neon" })
+    h.ui.dialogSteps.push({ kind: "click", label: "free-tier" })
+    const switcher = h.commands.find((c) => c.id === "antigravity.profile.switch")
+    await switcher!.run!()
     expect(h.pendingState.pendingProfileID).toBe("free-tier")
     expect(h.ui.model.set).toHaveBeenCalledWith(
       { providerID: "antigravity-provider", modelID: "gemini-helium", variant: "high" },
