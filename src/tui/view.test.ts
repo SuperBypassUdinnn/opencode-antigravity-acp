@@ -730,7 +730,7 @@ describe("renderSettingChoiceView", () => {
 })
 
 describe("renderDashboardMenuView", () => {
-  it("renders credit, indented clickable repo link, optional upstream notice, and handles keyboard navigation + open-repo", () => {
+  it("renders indented clickable repo link, optional upstream notice, and handles keyboard navigation + open-repo", () => {
     expect(resolveDashboardMenuKeyAction({ name: "o" }, true)).toBe("open-repo")
     expect(resolveDashboardMenuKeyAction({ name: "o" }, false)).toBeUndefined()
     expect(resolveDashboardMenuKeyAction({ name: "j" }, true)).toBe("next")
@@ -744,7 +744,7 @@ describe("renderDashboardMenuView", () => {
         { value: "status", title: "Status", description: "session: alice@example.com" },
         { value: "fork-upgrade", title: "Upgrade to Fork", description: "Switch to fork" },
       ],
-      creditLines: ["Credit: opencode-antigravity-provider (MIT)"],
+      initialValue: undefined,
       repoUrl: "https://github.com/example/repo",
       noticeLines: ["Running on stock OpenCode. Select Upgrade to Fork above."],
       theme: THEME,
@@ -756,7 +756,6 @@ describe("renderDashboardMenuView", () => {
     assertNoNegativeMargins(node)
     expect(node.props.paddingTop).toBeUndefined()
     const rendered = collectNodes(node, (n) => n.type === "text" || n.type === "a").map(textOf).join("\n")
-    expect(rendered).toContain("Credit: opencode-antigravity-provider (MIT)")
     expect(rendered).toContain("GitHub: ")
     expect(rendered).toContain("https://github.com/example/repo")
     expect(rendered).toContain("Running on stock OpenCode.")

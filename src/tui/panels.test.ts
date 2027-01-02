@@ -3053,7 +3053,7 @@ describe("restored regression suites (panels)", () => {
     expect(dialogSnapshots[5]).toMatch(/"> ".*?"alpha - default"/)
   })
 
-  it("renders credit, repo link, and upstream-only Upgrade to Fork notice/helper in showDashboard", async () => {
+  it("renders repo link and upstream-only Upgrade to Fork notice/helper in showDashboard", async () => {
     const upstream = makePanelHarness({
       rpc: {
         status: vi.fn().mockResolvedValue({

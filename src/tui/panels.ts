@@ -826,7 +826,7 @@ export function dashboardMenuOptions(status: DashboardStatus): { title: string; 
   return options
 }
 
-/** Opens the looping dashboard menu (custom card with credit/repo link and upstream fork notice). */
+/** Opens the looping dashboard menu (custom card with repo link and upstream fork notice). */
 export async function showDashboard(ctx: DashboardContext): Promise<void> {
   const { ui, rpc, currentSessionID } = ctx
   const openUrl = ctx.openUrl ?? openUrlInBrowser
@@ -846,7 +846,6 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
     let choice: string | undefined
     if (hasCustomDialog(ui)) {
       const { renderDashboardMenuView } = await import("./view")
-      const creditLines = ["Credit: opencode-antigravity-provider (MIT)"]
       const noticeLines = effectiveHostKind === "upstream" ? [UPSTREAM_FORK_NOTICE] : []
       choice = await showCustomDialog<string | undefined>(
         ui.dialog,
@@ -855,7 +854,6 @@ export async function showDashboard(ctx: DashboardContext): Promise<void> {
             title: "Antigravity dashboard",
             options,
             initialValue: selectedArea,
-            creditLines,
             repoUrl: PLUGIN_REPO_URL,
             noticeLines,
             theme: ctx.dialogTheme,
