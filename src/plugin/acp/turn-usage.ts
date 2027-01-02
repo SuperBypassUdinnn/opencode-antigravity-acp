@@ -177,19 +177,25 @@ export function resolveTurnUsage(input: ResolveTurnUsageInput): ResolvedTurnUsag
       false,
     )
     const totalOutput = outputTokens + thoughtTokens
-    const promptTokens =
-      stepPromptRaw > 0
-        ? clampOccupancyPromptTokens(input.modelId, stepPromptRaw)
-        : hasOccupancy
-          ? Math.max(0, occupiedTokens - totalOutput)
-          : occupiedTokens
-    const cachedContentTokens = Math.min(promptTokens, step.cachedReadTokens)
-    return {
-      promptTokens,
-      cachedContentTokens,
-      outputTokens,
-      thoughtTokens,
-      totalTokens: promptTokens + outputTokens + thoughtTokens,
+    const stepTotal = stepPromptRaw + totalOutput
+    // Guard against missed intermediate usage_update snapshots: a single step
+    // cannot exceed live context occupancy, so fall through to occupancy-bounded
+    // scaling whenever the candidate step delta still reflects multi-step totals.
+    if (!hasOccupancy || stepTotal <= occupiedTokens) {
+      const promptTokens =
+        stepPromptRaw > 0
+          ? clampOccupancyPromptTokens(input.modelId, stepPromptRaw)
+          : hasOccupancy
+            ? Math.max(0, occupiedTokens - totalOutput)
+            : occupiedTokens
+      const cachedContentTokens = Math.min(promptTokens, step.cachedReadTokens)
+      return {
+        promptTokens,
+        cachedContentTokens,
+        outputTokens,
+        thoughtTokens,
+        totalTokens: promptTokens + outputTokens + thoughtTokens,
+      }
     }
   }
 

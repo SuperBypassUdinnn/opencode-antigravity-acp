@@ -1139,7 +1139,7 @@ async function checkUsageCacheFrame(): Promise<CheckResult> {
   try {
     const { body, logPath } = await runTurn(transport, ["Reply with exactly: OK"])
     const frames = parseSseFrames(body)
-    const usageFrame = frames.find(
+    const usageFrame = frames.findLast(
       (frame) =>
         typeof frame === "object" &&
         frame !== null &&

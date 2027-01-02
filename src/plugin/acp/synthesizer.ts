@@ -462,7 +462,23 @@ export class SseSynthesizer {
         // dropped. Progressive occupancy-only usageMetadata frames are emitted
         // whenever clamped `used` changes so mid-turn consumers and aborted
         // turns observe live occupancy; final counters come from onTurnDone.
-        if (!this.promptWritten || !this.outputProduced) return
+        if (!this.promptWritten) return
+        // Capture `_meta.antigravity.turnUsage` as soon as the prompt is written:
+        // when step 1 triggers a tool call without a preceding thought/text chunk,
+        // agy emits step 1's `usage_update` just before `tool_call` (while
+        // `outputProduced` is still false). Recording the baseline snapshot here
+        // ensures step 2's cumulative delta does not include step 1.
+        const metaUsage = extractTurnUsageMeta(u.update)
+        if (metaUsage !== undefined) {
+          if (
+            this.lastCumulativeTurnUsage === undefined ||
+            hasUsageAdvanced(metaUsage, this.lastCumulativeTurnUsage)
+          ) {
+            this.prevCumulativeTurnUsage = this.lastCumulativeTurnUsage
+            this.lastCumulativeTurnUsage = metaUsage
+          }
+        }
+        if (!this.outputProduced) return
         const used = asNumber(u.update["used"])
         const size = asNumber(u.update["size"])
         if (used !== undefined) {
@@ -481,16 +497,6 @@ export class SseSynthesizer {
         if (size !== undefined) {
           this.peakOccupancy.size = Math.max(this.peakOccupancy.size, size)
           this.attributed = true
-        }
-        const metaUsage = extractTurnUsageMeta(u.update)
-        if (metaUsage !== undefined) {
-          if (
-            this.lastCumulativeTurnUsage === undefined ||
-            hasUsageAdvanced(metaUsage, this.lastCumulativeTurnUsage)
-          ) {
-            this.prevCumulativeTurnUsage = this.lastCumulativeTurnUsage
-            this.lastCumulativeTurnUsage = metaUsage
-          }
         }
         return
       }
@@ -575,7 +581,7 @@ export class SseSynthesizer {
       this.onVerifiedWindow(this.modelId, { used: this.peakOccupancy.used, size: this.peakOccupancy.size })
     }
     let lastStepUsage: AcpUsageTokens | undefined
-    if (this.lastCumulativeTurnUsage !== undefined) {
+    if (this.outputProduced && this.lastCumulativeTurnUsage !== undefined) {
       if (result.usage !== undefined && hasUsageAdvanced(result.usage, this.lastCumulativeTurnUsage)) {
         lastStepUsage = diffStepUsage(result.usage, this.lastCumulativeTurnUsage)
       } else {

@@ -196,4 +196,26 @@ describe("turn-usage", () => {
       usage: { inputTokens: -5, outputTokens: Number.NaN, thoughtTokens: Number.POSITIVE_INFINITY, cachedReadTokens: -1, cachedWriteTokens: Number.NaN, totalTokens: -9 },
     })).toEqual({ promptTokens: 100, cachedContentTokens: 0, outputTokens: 0, thoughtTokens: 0, totalTokens: 100 })
   })
+
+  it("falls back to occupancy-bounded scaling when lastStepUsage still exceeds live occupancy", () => {
+    const cumulativeMissedStep: AcpUsageTokens = {
+      inputTokens: 14_066,
+      cachedReadTokens: 9_501,
+      cachedWriteTokens: 0,
+      outputTokens: 138,
+      thoughtTokens: 64,
+      totalTokens: 23_705,
+    }
+    const resolved = resolveTurnUsage({
+      modelId: "gemini-4-neon-high",
+      occupancy: { used: 11_894, size: 1_048_576 },
+      promptEstimateTokens: 500,
+      usage: cumulativeMissedStep,
+      lastStepUsage: cumulativeMissedStep,
+    })
+    expect(resolved.totalTokens).toBe(11_894)
+    expect(resolved.promptTokens + resolved.outputTokens + resolved.thoughtTokens).toBe(11_894)
+    expect(resolved.cachedContentTokens).toBeLessThanOrEqual(resolved.promptTokens)
+    expect(resolved.thoughtTokens).toBeGreaterThan(0)
+  })
 })

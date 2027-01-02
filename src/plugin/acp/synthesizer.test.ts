@@ -246,6 +246,74 @@ describe("SseSynthesizer", () => {
     })
   })
 
+  it("captures step 1 turnUsage baseline when step 1 emits usage_update before tool_call without prior text/thought", () => {
+    const s = synth({ promptEstimateTokens: 100 })
+    s.markPromptWritten()
+    // Step 1: agy invokes a tool directly without thought/message text, emitting
+    // usage_update just before tool_call while outputProduced is still false.
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 11_811,
+        size: 1_048_576,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 11_747,
+              outputTokens: 64,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 40,
+              totalTokens: 11_811,
+            },
+          },
+        },
+      },
+    })
+    s.onUpdate(toolCall("run_command", "in_progress"))
+    s.onUpdate(messageChunk("acp-engine-ok"))
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 11_894,
+        size: 1_048_576,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 14_066,
+              outputTokens: 138,
+              cachedReadTokens: 9_501,
+              cachedWriteTokens: 0,
+              thoughtTokens: 64,
+              totalTokens: 23_705,
+            },
+          },
+        },
+      },
+    })
+    s.onTurnDone({
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 14_066,
+        outputTokens: 138,
+        cachedReadTokens: 9_501,
+        cachedWriteTokens: 0,
+        thoughtTokens: 64,
+        totalTokens: 23_705,
+      },
+    })
+    const frame = JSON.parse(s.chunks().at(-1)!.slice(5).slice(0, -2))
+    expect(frame.usageMetadata).toEqual({
+      promptTokenCount: 11_820,
+      candidatesTokenCount: 50,
+      thoughtsTokenCount: 24,
+      totalTokenCount: 11_894,
+      cachedContentTokenCount: 9_501,
+    })
+  })
+
   it("falls back to the prompt estimate without attributed occupancy", () => {
     const s = synth({ promptEstimateTokens: 400 })
     s.markPromptWritten()
