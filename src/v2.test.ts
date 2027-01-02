@@ -10,9 +10,11 @@ import { Model, Provider, type Plugin } from "@opencode/plugin"
 import type { ProviderEditor } from "@opencode/plugin/promise/provider"
 import type { ModelEditor } from "@opencode/plugin/promise/model"
 import type { AISDKHooks } from "@opencode/plugin/promise/aisdk"
-import type { DeepMutable } from "@opencode/plugin/promise/types"
 import type { V2Event } from "@opencode/client"
 import { EventEmitter, on } from "node:events"
+
+type MutableProvider = Parameters<Parameters<ProviderEditor["update"]>[1]>[0]
+type MutableModel = Parameters<Parameters<ProviderEditor["models"]["update"]>[2]>[0]
 
 import { AntigravityV2Plugin, getDoctorReport } from "./v2"
 import type { DoctorReport } from "./plugin/doctor"
@@ -169,14 +171,14 @@ vi.mock("./plugin/settings-service", () => ({
   }),
 }))
 
-function baseModel(id: string, providerID: string): DeepMutable<Model.Info> {
-  return Model.Info.default(Provider.ID.make(providerID), Model.ID.make(id)) as DeepMutable<Model.Info>
+function baseModel(id: string, providerID: string): MutableModel {
+  return Model.Info.default(Provider.ID.make(providerID), Model.ID.make(id)) as MutableModel
 }
 
 async function host() {
-  const models = new Map<string, DeepMutable<Model.Info>>()
+  const models = new Map<string, MutableModel>()
     const provider = { ...Provider.Info.empty(Provider.ID.google), name: "Google", package: "@opencode/google" }
-    const acpProviders = new Map<string, DeepMutable<Provider.Info>>()
+    const acpProviders = new Map<string, MutableProvider>()
     acpProviders.set("google", provider)
   const events = new EventEmitter<{ event: [V2Event] }>()
   const sdkHooks = new Map<string, (event: AISDKHooks["sdk"]) => Promise<void> | void>()
@@ -196,10 +198,10 @@ async function host() {
   }
   const providerEditor = {
     get: (id: string) => acpProviders.get(id),
-    add: (entry: { info: DeepMutable<Provider.Info>; models: DeepMutable<Model.Info>[] }) => {
+    add: (entry: { info: MutableProvider; models: MutableModel[] }) => {
       acpProviders.set(String(entry.info.id), entry.info)
     },
-    update: (id: string, update: (input: DeepMutable<Provider.Info>) => void) => {
+    update: (id: string, update: (input: MutableProvider) => void) => {
       const target = acpProviders.get(id) ?? provider
       update(target)
       acpProviders.set(id, target)
