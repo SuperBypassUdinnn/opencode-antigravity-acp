@@ -142,6 +142,7 @@ export class AcpV3StreamAdapter {
         }
         this.bufferedParts = []
       },
+      cancel: () => this.cancel(),
     })
     return this.streamInstance
   }
@@ -450,6 +451,7 @@ export class AcpV3StreamAdapter {
         }
         this.bufferedParts = []
       },
+      cancel: () => this.cancel(),
     })
     return this.streamInstance
   }
