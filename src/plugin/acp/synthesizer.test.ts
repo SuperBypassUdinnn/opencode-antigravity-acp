@@ -1133,6 +1133,39 @@ describe("SseSynthesizer native tool-start SSE barrier (P-20261228-06)", () => {
     expect(s.chunks().join("")).not.toContain("[tool]")
   })
 
+  it("fail() separates drained gate narration lines from preceding prose without a trailing newline", async () => {
+    const first = deferred<boolean>()
+    const second = deferred<boolean>()
+    const s = new SseSynthesizer({
+      modelId: "gemini-4-neon-high",
+      promptEstimateTokens: 0,
+      displayMode: "native",
+      toolNarration: "summary",
+      onToolObservation: (obs) => (obs.toolCallId === "call_1" ? first.promise : second.promise),
+      toolStartBarrierTimeoutMs: 5000,
+    })
+    s.start()
+    s.onUpdate(messageChunk("Checking files."))
+    s.onUpdate(toolCall("Read File a.ts", "in_progress", "call_1"))
+    s.onUpdate(toolCall("Read File b.ts", "in_progress", "call_2"))
+
+    // Resolve only the second gate so its narration line sits queued in fail().
+    second.resolve(false)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(s.chunks().join("")).toContain("Checking files.")
+    expect(s.chunks().join("")).not.toContain("[tool]")
+
+    s.fail(new Error("boom"))
+    const text = s.chunks()
+      .map((chunk) => JSON.parse(chunk.slice(5).slice(0, -2)).candidates?.[0]?.content?.parts?.[0]?.text ?? "")
+      .join("")
+    expect(text).toBe("Checking files.\n[tool] Read File b.ts\nboom")
+
+    first.resolve(false)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(s.chunks().join("")).not.toContain("[tool] Read File a.ts")
+  })
+
   it("does not gate SSE frames in narration mode even when onToolObservation is wired", () => {
     const gate = deferred<boolean>()
     const s = new SseSynthesizer({
