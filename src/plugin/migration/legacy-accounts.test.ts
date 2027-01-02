@@ -141,7 +141,7 @@ describe("cleanupLegacyAccounts failure preservation", () => {
     const home = makeRoot();
     const configDir = join(home, ".config", "opencode");
     const paths = resolvePluginPaths(injectedEnv(home), home);
-    mkdirSync(join(home, ".local", "state", "opencode-antigravity-acp"), { recursive: true });
+    mkdirSync(join(home, ".local", "state", "opencode-antigravity-provider"), { recursive: true });
     writeAccounts(configDir, "{}");
     // The backup target path is an existing file, so the backup directory cannot be created.
     writeFileSync(paths.backupsDir, "not a directory");

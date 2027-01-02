@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Solutions to common issues with the `opencode-antigravity-acp` ACP plugin. All
+Solutions to common issues with the `opencode-antigravity-provider` ACP plugin. All
 inference goes through Google's official `agy` binary over the Agent Client
 Protocol (ACP); the plugin owns no OAuth flow, credentials, or model catalog.
 
@@ -93,13 +93,13 @@ appear in the report.
 
 ## 6. Zero-account empty state
 
-When no accounts are configured, `antigravity-acp` models are hidden and every
+When no accounts are configured, `antigravity-provider` models are hidden and every
 model request is refused locally with `NO_ACCOUNT_ERROR_MESSAGE` without
 spawning `agy acp`. Add an account through Accounts (step 2) and retry.
 
 ## Still stuck?
 
 Open an issue on
-[GitHub](https://github.com/SuperBypassUdinnn/opencode-antigravity-acp/issues)
+[GitHub](https://github.com/SuperBypassUdinnn/opencode-antigravity-provider/issues)
 with the Doctor output, `opencode --version`, `agy --version`, and the OpenCode
 version you are running.

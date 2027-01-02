@@ -43,7 +43,7 @@ function configPath(dir: string): string {
 }
 
 function backupsDirFor(home: string): string {
-  return join(join(home, ".local", "state", "opencode-antigravity-acp"), "legacy-backups");
+  return join(join(home, ".local", "state", "opencode-antigravity-provider"), "legacy-backups");
 }
 
 function writeConfig(dir: string, value: unknown): void {

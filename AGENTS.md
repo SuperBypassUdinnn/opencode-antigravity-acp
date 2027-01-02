@@ -6,7 +6,7 @@ Guidance for AI agents working with this repository.
 
 OpenCode plugin for Google Antigravity over the Agent Client Protocol (ACP).
 Delegates all inference to Google's official `agy` binary over ACP; registers only
-the `antigravity-acp` provider. The native fetch interceptor, OAuth flow, request
+the `antigravity-provider` provider. The native fetch interceptor, OAuth flow, request
 transformation, account rotation, and `google_search` are removed.
 
 ## Build & Test Commands
@@ -192,7 +192,8 @@ verification evidence in the task report before handing off.
 ### Verification Pipeline
 
 - Install hooks once per clone: `bash scripts/install_git_hooks.sh` (sets `git config core.hooksPath .githooks`).
-- Pre-commit hook: `python3 scripts/verify_pipeline.py --fast` — typecheck (`src/` and `script/`), source hygiene check (`scripts/check_source_hygiene.py`), knip dead-code warnings, documentation drift gate.
+- Pre-commit hook: `python3 scripts/verify_pipeline.py --fast` — typecheck (`src/` and `script/`), source hygiene check (`scripts/check_source_hygiene.py`), knip dead-code warnings, documentation drift gate, and staged-only ledger validation (`scripts/check_ledger.py`).
+- Ledger validation gate: `python3 scripts/check_ledger.py --all` — validates execution ledgers under `docs/plans/NNNN-name-ledger.md` (blocking in full mode; runs in `--fast` when `docs/plans/` paths are staged).
 - Release hygiene: `src/release-invariants.test.ts` scans `script/` and `scripts/` (`.ts`, `.mjs`, `.js`, `.sh`) for OAuth client credential and legacy Cloud Code endpoint literals, and `.github/` for upstream-fork or legacy `opencode-antigravity-auth` references. Legacy quota, Raspberry Pi, and spike helper scripts were removed; do not reintroduce them.
 - Source hygiene gate: `python3 scripts/check_source_hygiene.py` — zero-dependency check blocking `as any`, `@ts-ignore`, `@ts-expect-error`, empty `catch {}`, and `console.log(` in `src/`.
 - Script typecheck: `npm run typecheck:scripts` (`tsconfig.scripts.json`) — checks `script/**/*.ts` in both fast and full pipeline modes.

@@ -72,7 +72,7 @@ const permissionParams = (sessionId, callId, command) => ({
 })
 const sessionCatalog = {
   // Advertise the family the packaged round trip selects
-  // (antigravity-acp/gemini-helium#high, available on the free account) so the
+  // (antigravity-provider/gemini-helium#high, available on the free account) so the
   // tiered-first set_model path is exercised.
   availableModels: [
     { modelId: "gemini-helium-high", name: "Gemini Helium (High)" },

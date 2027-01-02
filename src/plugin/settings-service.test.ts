@@ -423,7 +423,7 @@ describe("SettingsService.migrate", () => {
     expect(result.value.backup).toBeDefined();
     expect(result.value.backup!.size).toBeGreaterThan(0);
     expect(result.value.backup!.sha256).toBeDefined();
-    const backupDir = join(f.env.HOME, ".local", "state", "opencode-antigravity-acp", "legacy-backups");
+    const backupDir = join(f.env.HOME, ".local", "state", "opencode-antigravity-provider", "legacy-backups");
     expect(readdirSync(backupDir).length).toBe(1);
     // Config is now valid v3.
     expect(f.readConfig().config_version).toBe(3);
@@ -472,7 +472,7 @@ describe("SettingsService.migrate", () => {
     if (result.ok) throw new Error("expected not ok");
     expect(result.code).toBe("invalid-json");
     expect(readFileSync(configPath, "utf-8")).toBe("{ not valid json");
-    const backupDir = join(f.env.HOME, ".local", "state", "opencode-antigravity-acp", "legacy-backups");
+    const backupDir = join(f.env.HOME, ".local", "state", "opencode-antigravity-provider", "legacy-backups");
     expect(existsSync(backupDir)).toBe(false);
   });
 

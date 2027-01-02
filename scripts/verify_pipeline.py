@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""verify_pipeline.py - Automated multi-stack quality verification runner for opencode-antigravity-acp."""
+"""verify_pipeline.py - Automated multi-stack quality verification runner for opencode-antigravity-provider."""
 
 from __future__ import annotations
 
@@ -471,6 +471,34 @@ def main() -> int:
             "[WARN] scripts/doc_drift_check.py not found. "
             "Skipping documentation drift gate."
         )
+
+    # Ledger validation gate (blocking in full mode; in --fast mode only when
+    # a staged path falls under docs/plans/)
+    ledger_check = Path("scripts/check_ledger.py")
+    if ledger_check.exists():
+        staged: list[str] | None = None
+        if fast_mode and repo is not None:
+            staged_proc = subprocess.run(
+                ["git", "-C", str(repo), "diff", "--cached", "--name-only"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if staged_proc.returncode == 0:
+                staged = [line for line in staged_proc.stdout.splitlines() if line.strip()]
+        plans_staged = staged is None or any(
+            Path(path).parts[:2] == ("docs", "plans") for path in staged
+        )
+        if not fast_mode or plans_staged:
+            run_check(
+                [sys.executable, str(ledger_check), "--all"],
+                name="ledger validation",
+                timeout=60,
+            )
+        else:
+            print("[INFO] Skipping ledger validation: no staged docs/plans/ files.")
+    else:
+        print("[WARN] scripts/check_ledger.py not found. Skipping ledger validation.")
 
     # End-to-end verification gate
     run_e2e_checks(Path("."), fast_mode)

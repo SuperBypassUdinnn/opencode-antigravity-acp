@@ -32,17 +32,23 @@ vi.mock("@opentui/solid/jsx-dev-runtime", () => ({
 
 import {
   DIALOG_CARD_INSET,
+  filterSelectListOptions,
+  formatRepoLinkLines,
   renderAlertView,
   renderConfirmView,
+  renderDashboardMenuView,
   renderInfoView,
   renderLoginCodeView,
   renderPromptView,
+  renderSelectListView,
   renderSettingChoiceView,
   renderWideContent,
   resolveAlertKeyAction,
   resolveConfirmKeyAction,
+  resolveDashboardMenuKeyAction,
   resolveInfoKeyAction,
   resolveLoginCodeKeyAction,
+  resolveSelectListKeyAction,
 } from "./view"
 
 interface MockNode {
@@ -59,6 +65,9 @@ const THEME = {
 }
 
 function collectNodes(value: unknown, predicate: (node: MockNode) => boolean, out: MockNode[] = []): MockNode[] {
+  if (typeof value === "function") {
+    return collectNodes((value as () => unknown)(), predicate, out)
+  }
   if (Array.isArray(value)) {
     for (const item of value) collectNodes(item, predicate, out)
     return out
@@ -217,7 +226,8 @@ describe("renderInfoView", () => {
     }) as unknown as MockNode
 
     expect(node.type).toBe("box")
-    expect(node.props.paddingTop).toBe(1)
+    // OpenCode's Dialog wrapper owns the 1-row top padding, so card shells omit duplicate paddingTop.
+    expect(node.props.paddingTop).toBeUndefined()
     assertNoNegativeMargins(node)
 
     const [contentBox, footerBox] = node.props.children as MockNode[]
@@ -716,5 +726,305 @@ describe("renderSettingChoiceView", () => {
       "Reuse the loaded primary session with tool-free gating and automatic aux fallback.",
     )
     expect(descText?.props.wrapMode).toBe("word")
+  })
+})
+
+describe("renderDashboardMenuView", () => {
+  it("renders indented clickable repo link, optional upstream notice, and handles keyboard navigation + open-repo", () => {
+    expect(resolveDashboardMenuKeyAction({ name: "o" }, true)).toBe("open-repo")
+    expect(resolveDashboardMenuKeyAction({ name: "o" }, false)).toBeUndefined()
+    expect(resolveDashboardMenuKeyAction({ name: "j" }, true)).toBe("next")
+
+    const onSelect = vi.fn()
+    const onOpenRepo = vi.fn()
+    const onCancel = vi.fn()
+    const node = renderDashboardMenuView({
+      title: "Antigravity dashboard",
+      options: [
+        { value: "status", title: "Status", description: "session: alice@example.com" },
+        { value: "fork-upgrade", title: "Upgrade to Fork", description: "Switch to fork" },
+      ],
+      initialValue: undefined,
+      repoUrl: "https://github.com/example/repo",
+      noticeLines: ["Running on stock OpenCode. Select Upgrade to Fork above."],
+      theme: THEME,
+      onSelect,
+      onOpenRepo,
+      onCancel,
+    }) as unknown as MockNode
+
+    assertNoNegativeMargins(node)
+    expect(node.props.paddingTop).toBeUndefined()
+    const rendered = collectNodes(node, (n) => n.type === "text" || n.type === "a").map(textOf).join("\n")
+    expect(rendered).toContain("GitHub: ")
+    expect(rendered).toContain("https://github.com/example/repo")
+    expect(rendered).toContain("Running on stock OpenCode.")
+    expect(rendered).toContain("repo")
+
+    const link = collectNodes(node, (n) => n.type === "a")[0]
+    expect(link?.props.href).toBe("https://github.com/example/repo")
+    expect(textOf(link!)).toBe("https://github.com/example/repo")
+
+    keyboardHandlers[0]!(makeKey({ name: "o" }))
+    expect(onOpenRepo).toHaveBeenCalledTimes(1)
+
+    keyboardHandlers[0]!(makeKey({ name: "down" }))
+    keyboardHandlers[0]!(makeKey({ name: "return" }))
+    expect(onSelect).toHaveBeenCalledWith("fork-upgrade")
+  })
+
+  it("keeps the full GitHub URL split cleanly at slash boundaries, underlines all lines only on hover, and ignores ctrl+click in onMouseUp", () => {
+    const longUrl = "https://github.com/example-owner-name/opencode-antigravity-provider"
+    expect(formatRepoLinkLines("https://github.com/example/repo")).toEqual([
+      "https://github.com/example/repo",
+    ])
+    expect(formatRepoLinkLines(longUrl)).toEqual([
+      "https://github.com/example-owner-name/",
+      "opencode-antigravity-provider",
+    ])
+
+    const onOpenRepo = vi.fn()
+    vi.useFakeTimers()
+    try {
+      createRoot((dispose) => {
+        const node = renderDashboardMenuView({
+          title: "Antigravity dashboard",
+          options: [{ value: "status", title: "Status", description: "ok" }],
+          repoUrl: longUrl,
+          theme: THEME,
+          onSelect: vi.fn(),
+          onOpenRepo,
+          onCancel: vi.fn(),
+        }) as unknown as MockNode
+
+        const links = collectNodes(node, (n) => n.type === "a")
+        expect(links).toHaveLength(2)
+        expect(links.map(textOf).join("")).toBe(longUrl)
+        for (const link of links) {
+          expect(link.props.href).toBe(longUrl)
+          expect(link.props.style).toBeUndefined()
+          expect(textOf(link).length).toBeLessThanOrEqual(44)
+        }
+        const linkTexts = collectNodes(
+          node,
+          (n) => n.type === "text" && collectNodes(n, (c) => c.type === "a").length > 0,
+        )
+        expect(linkTexts).toHaveLength(2)
+        // Tight hit-box: container aligns start with no hover handler; each text width matches its line length.
+        const linkColumn = collectNodes(
+          node,
+          (n) => n.type === "box" && n.props.flexDirection === "column" && n.props.alignItems === "flex-start",
+        )[0]
+        expect(linkColumn).toBeDefined()
+        expect(linkColumn?.props.onMouseOver).toBeUndefined()
+        expect(linkColumn?.props.onMouseOut).toBeUndefined()
+        expect(linkTexts[0]?.props.width).toBe("https://github.com/example-owner-name/".length)
+        expect(linkTexts[1]?.props.width).toBe("opencode-antigravity-provider".length)
+        expect(linkTexts[0]?.props.wrapMode).toBe("none")
+        expect(linkTexts[1]?.props.wrapMode).toBe("none")
+        const refs = [{ attributes: -1 }, { attributes: -1 }]
+        ;(linkTexts[0]!.props.ref as (n: { attributes: number }) => void)(refs[0]!)
+        ;(linkTexts[1]!.props.ref as (n: { attributes: number }) => void)(refs[1]!)
+        // Not hovered: no underline on either line.
+        expect(refs.map((r) => r.attributes)).toEqual([0, 0])
+
+        // Hovering line 2 underlines both lines simultaneously.
+        ;(linkTexts[1]!.props.onMouseOver as () => void)()
+        expect(refs.map((r) => r.attributes)).toEqual([8, 8])
+
+        // Moving from line 2 to line 1 keeps both underlined with no flicker.
+        ;(linkTexts[1]!.props.onMouseOut as () => void)()
+        ;(linkTexts[0]!.props.onMouseOver as () => void)()
+        vi.runAllTimers()
+        expect(refs.map((r) => r.attributes)).toEqual([8, 8])
+
+        // Leaving the link clears underline on both lines.
+        ;(linkTexts[0]!.props.onMouseOut as () => void)()
+        vi.runAllTimers()
+        expect(refs.map((r) => r.attributes)).toEqual([0, 0])
+
+        // Ctrl+click is ignored by onMouseUp (left to terminal handler); plain click opens once.
+        ;(linkTexts[0]!.props.onMouseUp as (event?: { modifiers?: { ctrl?: boolean } }) => void)({
+          modifiers: { ctrl: true },
+        })
+        expect(onOpenRepo).not.toHaveBeenCalled()
+        ;(linkTexts[1]!.props.onMouseUp as (event?: { modifiers?: { ctrl?: boolean } }) => void)({
+          modifiers: { ctrl: false },
+        })
+        expect(onOpenRepo).toHaveBeenCalledTimes(1)
+        dispose()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("renderSelectListView", () => {
+  it("filters options, dispatches arrow/enter/esc/chord actions, and renders a right-aligned footer", () => {
+    const options = [
+      { value: "alpha", title: "alpha@example.com - default", description: "verified" },
+      { value: "beta", title: "beta@example.com", description: "needs verification" },
+    ]
+    expect(filterSelectListOptions(options, "")).toHaveLength(2)
+    expect(filterSelectListOptions(options, "verification").map((o) => o.value)).toEqual(["beta"])
+
+    expect(resolveSelectListKeyAction({ name: "down" })).toEqual({ kind: "next" })
+    expect(resolveSelectListKeyAction({ name: "up" })).toEqual({ kind: "prev" })
+    expect(resolveSelectListKeyAction({ name: "p", ctrl: true })).toEqual({ kind: "prev" })
+    expect(resolveSelectListKeyAction({ name: "n", ctrl: true })).toEqual({ kind: "next" })
+    expect(resolveSelectListKeyAction({ name: "g", ctrl: true }, [{ id: "add", key: "ctrl+g" }])).toEqual({
+      kind: "action",
+      id: "add",
+    })
+    expect(resolveSelectListKeyAction({ name: "a" })).toBeUndefined()
+
+    const onSelect = vi.fn()
+    const onCancel = vi.fn()
+    const onAdd = vi.fn()
+    createRoot((dispose) => {
+      const node = renderSelectListView({
+        title: "Accounts",
+        options,
+        compactRows: true,
+        actions: [{ id: "add", key: "ctrl+g", title: "Add account", onTrigger: onAdd }],
+        theme: THEME,
+        onSelect,
+        onCancel,
+      }) as unknown as MockNode
+
+      assertNoNegativeMargins(node)
+      expect(node.props.paddingTop).toBeUndefined()
+      const [, footerBox] = node.props.children as MockNode[]
+      expect(footerBox?.props.justifyContent).toBe("flex-end")
+      const footerText = collectNodes(footerBox, (n) => n.type === "text").map(textOf).join(" ")
+      expect(footerText).toContain("move")
+      expect(footerText).toContain("up/down")
+      expect(footerText).toContain("select")
+      expect(footerText).toContain("enter")
+      expect(footerText).toContain("Add account")
+      expect(footerText).toContain("ctrl+g")
+
+      keyboardHandlers[0]!(makeKey({ name: "g", ctrl: true }))
+      expect(onAdd).toHaveBeenCalledTimes(1)
+
+      keyboardHandlers[0]!(makeKey({ name: "down" }))
+      keyboardHandlers[0]!(makeKey({ name: "return" }))
+      expect(onSelect).toHaveBeenCalledWith("beta")
+
+      keyboardHandlers[0]!(makeKey({ name: "escape" }))
+      expect(onCancel).toHaveBeenCalledTimes(1)
+      dispose()
+    })
+  })
+
+  it("aligns compact row indentation without row gap, enables auto vertical scrollbar, renders emptyMessage, and scrolls full multi-line items into view", () => {
+    createRoot((dispose) => {
+      const compactNode = renderSelectListView({
+        title: "Accounts",
+        options: [{ value: "a", title: "alice@example.com", description: "verified" }],
+        compactRows: true,
+        theme: THEME,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      }) as unknown as MockNode
+
+      const scrollbox = collectNodes(compactNode, (n) => n.type === "scrollbox")[0]
+      expect(scrollbox?.props.horizontalScrollbarOptions).toEqual({ visible: false })
+      expect(scrollbox?.props.verticalScrollbarOptions).toMatchObject({
+        showArrows: false,
+        trackOptions: {
+          foregroundColor: THEME.textMuted,
+          backgroundColor: THEME.footerBg,
+        },
+      })
+
+      const row = collectNodes(compactNode, (n) => n.type === "box" && n.props.flexDirection === "row" && n.props.paddingLeft === 1 && n.props.paddingRight === 1 && typeof n.props.onMouseUp === "function")[0]
+      expect(row).toBeDefined()
+      expect(row!.props.gap).toBeUndefined()
+      const descBox = collectNodes(row, (n) => n.type === "box" && n.props.flexGrow === 1)[0]
+      expect(descBox).toBeDefined()
+      expect(descBox!.props.paddingLeft).toBe(1)
+      dispose()
+    })
+
+    createRoot((dispose) => {
+      const emptyNode = renderSelectListView({
+        title: "Accounts",
+        options: [],
+        emptyMessage: "No Antigravity accounts configured. Press ctrl+g to add an account.",
+        theme: THEME,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      }) as unknown as MockNode
+      const fallbackText = collectNodes(emptyNode, (n) => n.type === "text").map(textOf).join(" ")
+      expect(fallbackText).toContain("Press ctrl+g to add an account.")
+      dispose()
+    })
+
+    // Test height-aware scrolling when moving down to a multi-line option (fallback path + scrollChildIntoView path).
+    keyboardHandlers.length = 0
+    const scrolledBy: number[] = []
+    const childTargets = [
+      { y: 0, height: 3 },
+      { y: 3, height: 4 },
+      { y: 7, height: 4 },
+      { y: 11, height: 4 },
+    ]
+    createRoot((dispose) => {
+      const node = renderSelectListView({
+        title: "Settings",
+        options: [
+          { value: "k0", title: "K0", description: "desc 0" },
+          { value: "k1", title: "K1", description: "desc 1" },
+          { value: "k2", title: "K2", description: "desc 2" },
+          { value: "k3", title: "K3", description: "desc 3" },
+        ],
+        theme: THEME,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      }) as unknown as MockNode
+      const sb = collectNodes(node, (n) => n.type === "scrollbox")[0]
+      const sbRef = sb?.props.ref as (node: unknown) => void
+      sbRef({
+        y: 0,
+        height: 12,
+        getChildren: () => childTargets,
+        scrollBy: (delta: number) => scrolledBy.push(delta),
+        scrollTo: vi.fn(),
+      })
+      keyboardHandlers[0]!(makeKey({ name: "down" })) // idx 1: bottomY=7 <= 12
+      keyboardHandlers[0]!(makeKey({ name: "down" })) // idx 2: bottomY=11 <= 12
+      keyboardHandlers[0]!(makeKey({ name: "down" })) // idx 3: y=11 < 12, bottomY=15 > 12 -> scrollBy(3)
+      expect(scrolledBy).toEqual([3])
+      dispose()
+    })
+
+    keyboardHandlers.length = 0
+    const scrollChildIntoView = vi.fn()
+    createRoot((dispose) => {
+      const node = renderSelectListView({
+        title: "Settings",
+        options: [
+          { value: "k0", title: "K0", description: "desc 0" },
+          { value: "k1", title: "K1", description: "desc 1" },
+        ],
+        theme: THEME,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      }) as unknown as MockNode
+      const sb = collectNodes(node, (n) => n.type === "scrollbox")[0]
+      const sbRef = sb?.props.ref as (node: unknown) => void
+      sbRef({
+        y: 0,
+        height: 12,
+        getChildren: () => childTargets,
+        scrollChildIntoView,
+        scrollTo: vi.fn(),
+      })
+      keyboardHandlers[0]!(makeKey({ name: "down" }))
+      expect(scrollChildIntoView).toHaveBeenCalledWith(childTargets[1], { align: "nearest" })
+      dispose()
+    })
   })
 })

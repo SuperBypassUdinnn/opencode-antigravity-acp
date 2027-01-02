@@ -1092,4 +1092,41 @@ describe("collectDoctorReport deid", () => {
     expect(report.deid.diagnostics).toEqual([])
     expect(report.deid.hooks[0]!.geminiRoot).toBe(managedGeminiDir())
   })
+
+  it("detects user config schema version and needsMigration accurately", async () => {
+    const homeMissing = makeRoot()
+    const dirMissing = makeRoot()
+    const missingReport = await collectDoctorReport(baseInput(homeMissing, dirMissing))
+    expect(missingReport.config.userConfigExists).toBe(false)
+    expect(missingReport.config.latestSchemaVersion).toBe(3)
+    expect(missingReport.config.needsMigration).toBe(false)
+
+    const homeV3 = makeRoot()
+    const dirV3 = makeRoot()
+    const inputV3 = baseInput(homeV3, dirV3)
+    mkdirSync(inputV3.paths.configDir, { recursive: true })
+    writeJson(join(inputV3.paths.configDir, "antigravity.json"), {
+      config_version: 3,
+      default_account: "",
+      accounts: {},
+    })
+    const v3Report = await collectDoctorReport(inputV3)
+    expect(v3Report.config.userConfigExists).toBe(true)
+    expect(v3Report.config.schemaVersion).toBe(3)
+    expect(v3Report.config.needsMigration).toBe(false)
+
+    const homeV2 = makeRoot()
+    const dirV2 = makeRoot()
+    const inputV2 = baseInput(homeV2, dirV2)
+    mkdirSync(inputV2.paths.configDir, { recursive: true })
+    writeJson(join(inputV2.paths.configDir, "antigravity.json"), {
+      config_version: 2,
+      default_profile: "default",
+      profiles: {},
+    })
+    const v2Report = await collectDoctorReport(inputV2)
+    expect(v2Report.config.userConfigExists).toBe(true)
+    expect(v2Report.config.schemaVersion).toBe(2)
+    expect(v2Report.config.needsMigration).toBe(true)
+  })
 })

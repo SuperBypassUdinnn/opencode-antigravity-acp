@@ -33,11 +33,11 @@
  *     SseSynthesizer class, start()/onUpdate()/onTurnDone()/fail()/stream()
  *     /chunks(), the frame buffer, the attached ReadableStream controller.
  */
-import type { AcpTurnResult, AcpUpdate } from "./types"
+import type { AcpTurnResult, AcpUpdate, AcpUsageTokens } from "./types"
 import type { AcpToolNarrationMode } from "./dialect"
 import { formatToolFailure, formatToolNarration, toolFailureStatus } from "./dialect"
 import type { AcpToolCallObservation, AcpToolContentBlock, AcpToolContentChunk } from "./ports"
-import { clampOccupancyPromptTokens, resolveTurnUsage } from "./turn-usage"
+import { clampOccupancyPromptTokens, diffStepUsage, hasUsageAdvanced, resolveTurnUsage } from "./turn-usage"
 import type { VerifiedWindow } from "./verified-window"
 
 // Format authority (one `data: ` JSON line per frame, the native
@@ -95,7 +95,41 @@ function asTextBlock(value: unknown): { text: string } | undefined {
 }
 
 function asNumber(value: unknown): number | undefined {
-  return typeof value === "number" ? value : undefined
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+function extractTurnUsageMeta(update: Record<string, unknown>): AcpUsageTokens | undefined {
+  const meta = update["_meta"]
+  if (!meta || typeof meta !== "object") return undefined
+  const antigravity = (meta as Record<string, unknown>)["antigravity"]
+  if (!antigravity || typeof antigravity !== "object") return undefined
+  const raw = (antigravity as Record<string, unknown>)["turnUsage"]
+  if (!raw || typeof raw !== "object") return undefined
+  const record = raw as Record<string, unknown>
+  const inputTokens = asNumber(record["inputTokens"])
+  const outputTokens = asNumber(record["outputTokens"])
+  const thoughtTokens = asNumber(record["thoughtTokens"])
+  const cachedReadTokens = asNumber(record["cachedReadTokens"])
+  const cachedWriteTokens = asNumber(record["cachedWriteTokens"])
+  const totalTokens = asNumber(record["totalTokens"])
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    thoughtTokens === undefined &&
+    cachedReadTokens === undefined &&
+    cachedWriteTokens === undefined &&
+    totalTokens === undefined
+  ) {
+    return undefined
+  }
+  return {
+    inputTokens: inputTokens ?? 0,
+    outputTokens: outputTokens ?? 0,
+    thoughtTokens: thoughtTokens ?? 0,
+    cachedReadTokens: cachedReadTokens ?? 0,
+    cachedWriteTokens: cachedWriteTokens ?? 0,
+    totalTokens: totalTokens ?? 0,
+  }
 }
 
 function mapToolContentBlock(value: unknown): AcpToolContentBlock | undefined {
@@ -121,6 +155,9 @@ export class SseSynthesizer {
   private thinking = ""
   private usage: AccumulatedUsage = { ...EMPTY_USAGE }
   private peakOccupancy = { used: 0, size: 0 }
+  private lastAttributedUsed = 0
+  private prevCumulativeTurnUsage: AcpUsageTokens | undefined
+  private lastCumulativeTurnUsage: AcpUsageTokens | undefined
   private lastTitle: string | undefined
   private lastStatus: string | undefined
   private toolNarration: AcpToolNarrationMode = "summary"
@@ -232,6 +269,9 @@ export class SseSynthesizer {
     this.thinking = ""
     this.usage = { ...EMPTY_USAGE }
     this.peakOccupancy = { used: 0, size: 0 }
+    this.lastAttributedUsed = 0
+    this.prevCumulativeTurnUsage = undefined
+    this.lastCumulativeTurnUsage = undefined
     this.lastTitle = undefined
     this.lastStatus = undefined
     this.seenCallKeys.clear()
@@ -422,11 +462,28 @@ export class SseSynthesizer {
         // dropped. Progressive occupancy-only usageMetadata frames are emitted
         // whenever clamped `used` changes so mid-turn consumers and aborted
         // turns observe live occupancy; final counters come from onTurnDone.
-        if (!this.promptWritten || !this.outputProduced) return
+        if (!this.promptWritten) return
+        // Capture `_meta.antigravity.turnUsage` as soon as the prompt is written:
+        // when step 1 triggers a tool call without a preceding thought/text chunk,
+        // agy emits step 1's `usage_update` just before `tool_call` (while
+        // `outputProduced` is still false). Recording the baseline snapshot here
+        // ensures step 2's cumulative delta does not include step 1.
+        const metaUsage = extractTurnUsageMeta(u.update)
+        if (metaUsage !== undefined) {
+          if (
+            this.lastCumulativeTurnUsage === undefined ||
+            hasUsageAdvanced(metaUsage, this.lastCumulativeTurnUsage)
+          ) {
+            this.prevCumulativeTurnUsage = this.lastCumulativeTurnUsage
+            this.lastCumulativeTurnUsage = metaUsage
+          }
+        }
+        if (!this.outputProduced) return
         const used = asNumber(u.update["used"])
         const size = asNumber(u.update["size"])
         if (used !== undefined) {
           this.peakOccupancy.used = Math.max(this.peakOccupancy.used, used)
+          if (used > 0) this.lastAttributedUsed = used
           this.attributed = true
           // Emit monotonic peak occupancy mid-turn so fluctuating agy usage_update
           // notifications (e.g. during internal subagents or tool steps) never
@@ -523,11 +580,26 @@ export class SseSynthesizer {
     if (this.attributed && this.onVerifiedWindow) {
       this.onVerifiedWindow(this.modelId, { used: this.peakOccupancy.used, size: this.peakOccupancy.size })
     }
+    let lastStepUsage: AcpUsageTokens | undefined
+    if (this.outputProduced && this.lastCumulativeTurnUsage !== undefined) {
+      if (result.usage !== undefined && hasUsageAdvanced(result.usage, this.lastCumulativeTurnUsage)) {
+        lastStepUsage = diffStepUsage(result.usage, this.lastCumulativeTurnUsage)
+      } else {
+        lastStepUsage = diffStepUsage(this.lastCumulativeTurnUsage, this.prevCumulativeTurnUsage)
+      }
+    }
+    const occupancy = this.attributed
+      ? {
+          used: this.lastAttributedUsed > 0 ? this.lastAttributedUsed : this.peakOccupancy.used,
+          size: this.peakOccupancy.size,
+        }
+      : undefined
     const resolved = resolveTurnUsage({
       modelId: this.modelId,
-      usage: result.usage ?? this.usage,
-      occupancy: this.attributed ? this.peakOccupancy : undefined,
+      usage: result.usage ?? this.lastCumulativeTurnUsage ?? this.usage,
+      occupancy,
       promptEstimateTokens: this.promptEstimateTokens,
+      lastStepUsage,
     })
     // Gemini closes a stream with a finish-only chunk; repeating the turn text
     // here would make the SDK append the whole message a second time.

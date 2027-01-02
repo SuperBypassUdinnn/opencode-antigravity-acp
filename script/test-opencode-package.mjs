@@ -28,7 +28,7 @@ if (!existsSync(distEntry)) {
   throw new Error(`Built package entrypoint missing at ${distEntry}; run npm run build first`)
 }
 
-const temporary = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-acp-package-")))
+const temporary = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-provider-package-")))
 const config = join(temporary, "config", "opencode")
 const workspace = join(temporary, "workspace")
 const home = join(temporary, "home")
@@ -55,7 +55,7 @@ writeFileSync(logPath, "")
 const builtinHome = join(
   temporary,
   "state",
-  "opencode-antigravity-acp",
+  "opencode-antigravity-provider",
   "profiles",
   "builtin",
   "home",
@@ -169,7 +169,7 @@ try {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
-  for (const expected of ["antigravity-acp/gemini-4-neon", "antigravity-acp/claude-sonnet-5-5"]) {
+  for (const expected of ["antigravity-provider/gemini-4-neon", "antigravity-provider/claude-sonnet-5-5"]) {
     if (!modelIDs.includes(expected)) {
       throw new Error(`ACP model ${expected} is missing from the model picker`)
     }
@@ -192,7 +192,7 @@ try {
     // A model that is also available on the free account (proven live by
     // free-tier sessions), so the packaged round trip exercises a wire id the
     // plugin actually maps for free users.
-    "antigravity-acp/gemini-helium#high",
+    "antigravity-provider/gemini-helium#high",
     "--session",
     sessionId,
     prompt,
@@ -251,7 +251,7 @@ try {
   const builtinGeminiDir = join(
     temporary,
     "state",
-    "opencode-antigravity-acp",
+    "opencode-antigravity-provider",
     "profiles",
     "builtin",
     "home",

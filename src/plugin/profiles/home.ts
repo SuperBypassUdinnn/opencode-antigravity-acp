@@ -1,13 +1,13 @@
-// Purpose: Profile and account HOME validation, staging home lifecycle, duplicate token swap, ownership markers, and home removal for opencode-antigravity-acp.
+// Purpose: Profile and account HOME validation, staging home lifecycle, duplicate token swap, ownership markers, and home removal for opencode-antigravity-provider.
 // Data & Logic Flow: createStagingAccountHome/promoteStagingAccountHome manage .staging-<uuid> login dirs; swapStagingTokensIntoHome atomically renames regular antigravity-oauth-token* files without copying; removeStagingAccountHome/pruneStaleStagingHomes clean staging dirs without following symlinks.
 // Key Components: prepareNamedProfileHome, inspectProfileOwnership, removeProfileHome, createStagingAccountHome, promoteStagingAccountHome, swapStagingTokensIntoHome, removeStagingAccountHome, pruneStaleStagingHomes, STAGING_PREFIX
 
 /**
  * Profile HOME validation, ownership markers, and home removal for the
- * opencode-antigravity-acp plugin.
+ * opencode-antigravity-provider plugin.
  *
  * Named profiles run with an isolated $HOME. The plugin only owns a home
- * directory it created itself, evidenced by `.opencode-antigravity-acp-owner.json`
+ * directory it created itself, evidenced by `.opencode-antigravity-provider-owner.json`
  * containing `{ version: 1, profileId }` (legacy) or
  * `{ version: 2, storageId, profileId }` (current). New plugin-owned managed
  * homes are allocated under a stable UUID storage directory
@@ -32,7 +32,7 @@ export const STAGING_PREFIX = ".staging-"
 const TOKEN_FILE_PREFIX = "antigravity-oauth-token"
 const DEFAULT_STAGING_MAX_AGE_MS = 3_600_000
 const STAGING_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const OWNER_MARKER_FILENAME = ".opencode-antigravity-acp-owner.json"
+const OWNER_MARKER_FILENAME = ".opencode-antigravity-provider-owner.json"
 const OWNER_MARKER_VERSION_V1 = 1
 const OWNER_MARKER_VERSION_V2 = 2
 

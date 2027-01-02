@@ -39,7 +39,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const distEntry = join(root, "dist", "index.js")
 const binary = process.env.OPENCODE_BIN ?? "opencode"
 const AGY_PATH = process.env.ACP_INTEGRATION_AGY ?? "/usr/bin/agy"
-const ACP_MODEL = "antigravity-acp/gemini-4-neon"
+const ACP_MODEL = "antigravity-provider/gemini-4-neon"
 const ACP_MIN_VERSION = "1.5.22"
 const RUN_TIMEOUT_MS = 240_000
 const SERVER_STARTUP_MS = 45_000
@@ -233,7 +233,7 @@ function recordFinding(name, status, detail, evidence) {
 
 async function startServer(extraConfig, reuseDir = false) {
   if (!reuseDir || !temporary) {
-    temporary = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-acp-integration-")))
+    temporary = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-provider-integration-")))
   }
   const config = join(temporary, "config", "opencode")
   const data = join(temporary, "data")
@@ -607,7 +607,7 @@ async function scenarioQuestions() {
     try {
       await api("POST", "/api/session", {
         id: sessionID,
-        model: { providerID: "antigravity-acp", id: "gemini-4-neon" },
+        model: { providerID: "antigravity-provider", id: "gemini-4-neon" },
       })
       const firstPrompt = mode === "single"
         ? "You MUST ask exactly one single-select question using your question tool: should I pick option A or option B? Wait for my answer, then reply with exactly the option label I chose."
@@ -1110,7 +1110,7 @@ async function main() {
     console.error(`agy not found at ${AGY_PATH}; all agy-dependent scenarios report NOT PERFORMED`)
   }
 
-  const fixtureRoot = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-acp-fixtures-")))
+  const fixtureRoot = realpathSync(mkdtempSync(join(tmpdir(), "antigravity-provider-fixtures-")))
   mcpServerPath = await writeMcpServer(fixtureRoot)
 
   try {

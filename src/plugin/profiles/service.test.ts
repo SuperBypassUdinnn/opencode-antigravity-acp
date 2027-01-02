@@ -195,12 +195,12 @@ describe("ProfileService.list (Config v3)", () => {
     mkdirSync(alphaHome, { recursive: true })
     mkdirSync(betaHome, { recursive: true })
     writeFileSync(
-      join(systemHome, ".opencode-antigravity-acp-owner.json"),
+      join(systemHome, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 2, storageId: "builtin", profileId: "system" }),
       "utf8",
     )
     writeFileSync(
-      join(alphaHome, ".opencode-antigravity-acp-owner.json"),
+      join(alphaHome, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 1, profileId: "alpha" }),
       "utf8",
     )
@@ -528,7 +528,7 @@ describe("ProfileService.deleteProfile (uniform v3 deletion)", () => {
     const systemHome = builtinProfileHome(f.paths)
     mkdirSync(systemHome, { recursive: true })
     writeFileSync(
-      join(systemHome, ".opencode-antigravity-acp-owner.json"),
+      join(systemHome, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 2, storageId: "builtin", profileId: "system" }),
       "utf8",
     )

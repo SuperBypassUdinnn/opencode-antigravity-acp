@@ -1,11 +1,12 @@
-// Purpose: Build script that writes docs/SETTINGS.md settings reference from the setting registry.
-// Data & Logic Flow: reads SETTINGS, renders a markdown table of keys/defaults/channels/scopes plus obsolete keys, and writes docs/SETTINGS.md.
-// Key Components: SETTINGS, writeFileSync, console.log
+// Purpose: Build script that writes docs/SETTINGS.md settings reference from the setting registry and TUI setting metadata.
+// Data & Logic Flow: reads SETTINGS and formatDashboardSettingName, renders a markdown table of keys, TUI dashboard names, defaults, channels, and scopes plus obsolete keys, and writes docs/SETTINGS.md.
+// Key Components: SETTINGS, formatDashboardSettingName, writeFileSync, console.log
 
-import { writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SETTINGS } from "../src/plugin/config/schema.js";
+import { formatDashboardSettingName } from "../src/tui/setting-metadata.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(__dirname, "../docs/SETTINGS.md");
@@ -23,13 +24,16 @@ lines.push("in a project config they are ignored and reported by doctor. Other v
 lines.push("keys still apply, and project configs are never auto-written by the plugin.");
 lines.push("");
 lines.push("Keys marked `risky` change security-sensitive behavior and require explicit");
-lines.push("confirmation before saving in the settings editor.");
+lines.push("confirmation before saving in the settings editor. The **TUI Dashboard** column");
+lines.push("maps each JSON key to its label inside `/ag` -> **Settings** (or notes when a");
+lines.push("lifecycle key is managed outside the Settings editor).");
 lines.push("");
-lines.push("| Key | Default | Channel | Applies | Status | Since | Scope | Risk | Description |");
-lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+lines.push("| Key | TUI Dashboard | Default | Channel | Applies | Status | Since | Scope | Risk | Description |");
+lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 for (const def of SETTINGS) {
+  const dashboardName = formatDashboardSettingName(def.key);
   lines.push(
-    `| \`${def.key}\` | \`${JSON.stringify(def.defaultValue)}\` | ${def.channel} | ${def.applies} | ${def.status} | ${def.since ?? "-"} | ${def.scope} | ${def.risk ?? "-"} | ${def.description} |`,
+    `| \`${def.key}\` | ${dashboardName} | \`${JSON.stringify(def.defaultValue)}\` | ${def.channel} | ${def.applies} | ${def.status} | ${def.since ?? "-"} | ${def.scope} | ${def.risk ?? "-"} | ${def.description} |`,
   );
 }
 lines.push("");

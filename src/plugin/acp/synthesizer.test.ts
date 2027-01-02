@@ -161,7 +161,7 @@ describe("SseSynthesizer", () => {
     })
   })
 
-  it("ignores cumulative multi-step totals and reports attributed occupancy", () => {
+  it("bounds cumulative multi-step totals to attributed occupancy when per-step metadata is absent", () => {
     const s = synth({ promptEstimateTokens: 100 })
     s.markPromptWritten()
     s.onUpdate(messageChunk("working"))
@@ -172,11 +172,145 @@ describe("SseSynthesizer", () => {
     })
     const frame = JSON.parse(s.chunks().at(-1)!.slice(5).slice(0, -2))
     expect(frame.usageMetadata).toEqual({
-      promptTokenCount: 281_507,
-      candidatesTokenCount: 39_420,
-      totalTokenCount: 281_507 + 39_420 + 7_853,
-      thoughtsTokenCount: 7_853,
-      cachedContentTokenCount: 281_507,
+      promptTokenCount: 281_507 - 875 - 174,
+      candidatesTokenCount: 875,
+      totalTokenCount: 281_507,
+      thoughtsTokenCount: 174,
+      cachedContentTokenCount: 281_507 - 875 - 174,
+    })
+  })
+
+  it("uses exact final-step _meta.antigravity.turnUsage delta across multi-step tool turns without double-counting", () => {
+    const s = synth({ promptEstimateTokens: 100 })
+    s.markPromptWritten()
+    s.onUpdate(thoughtChunk("step 1 thinking"))
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 12_424,
+        size: 1_048_576,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 12_102,
+              outputTokens: 322,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 279,
+              totalTokens: 12_424,
+            },
+          },
+        },
+      },
+    })
+    s.onUpdate(messageChunk("final answer"))
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 12_506,
+        size: 1_048_576,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 14_668,
+              outputTokens: 377,
+              cachedReadTokens: 9_885,
+              cachedWriteTokens: 0,
+              thoughtTokens: 313,
+              totalTokens: 24_930,
+            },
+          },
+        },
+      },
+    })
+    s.onTurnDone({
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 14_668,
+        outputTokens: 377,
+        cachedReadTokens: 9_885,
+        cachedWriteTokens: 0,
+        thoughtTokens: 313,
+        totalTokens: 24_930,
+      },
+    })
+    const frame = JSON.parse(s.chunks().at(-1)!.slice(5).slice(0, -2))
+    expect(frame.usageMetadata).toEqual({
+      promptTokenCount: 12_451,
+      candidatesTokenCount: 21,
+      thoughtsTokenCount: 34,
+      totalTokenCount: 12_506,
+      cachedContentTokenCount: 9_885,
+    })
+  })
+
+  it("captures step 1 turnUsage baseline when step 1 emits usage_update before tool_call without prior text/thought", () => {
+    const s = synth({ promptEstimateTokens: 100 })
+    s.markPromptWritten()
+    // Step 1: agy invokes a tool directly without thought/message text, emitting
+    // usage_update just before tool_call while outputProduced is still false.
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 11_811,
+        size: 1_048_576,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 11_747,
+              outputTokens: 64,
+              cachedReadTokens: 0,
+              cachedWriteTokens: 0,
+              thoughtTokens: 40,
+              totalTokens: 11_811,
+            },
+          },
+        },
+      },
+    })
+    s.onUpdate(toolCall("run_command", "in_progress"))
+    s.onUpdate(messageChunk("acp-engine-ok"))
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 11_894,
+        size: 1_048_576,
+        _meta: {
+          antigravity: {
+            turnUsage: {
+              inputTokens: 14_066,
+              outputTokens: 138,
+              cachedReadTokens: 9_501,
+              cachedWriteTokens: 0,
+              thoughtTokens: 64,
+              totalTokens: 23_705,
+            },
+          },
+        },
+      },
+    })
+    s.onTurnDone({
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 14_066,
+        outputTokens: 138,
+        cachedReadTokens: 9_501,
+        cachedWriteTokens: 0,
+        thoughtTokens: 64,
+        totalTokens: 23_705,
+      },
+    })
+    const frame = JSON.parse(s.chunks().at(-1)!.slice(5).slice(0, -2))
+    expect(frame.usageMetadata).toEqual({
+      promptTokenCount: 11_820,
+      candidatesTokenCount: 50,
+      thoughtsTokenCount: 24,
+      totalTokenCount: 11_894,
+      cachedContentTokenCount: 9_501,
     })
   })
 
@@ -427,7 +561,7 @@ describe("SseSynthesizer", () => {
     const sse = s.chunks().join("")
     const google = createGoogleGenerativeAI({
       apiKey: "test",
-      baseURL: "https://antigravity-acp.invalid/v1beta",
+      baseURL: "https://antigravity-provider.invalid/v1beta",
       fetch: async () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
     })
     const { stream } = await google("gemini-4-neon-high").doStream({
@@ -468,7 +602,7 @@ describe("SseSynthesizer", () => {
     const sse = s.chunks().join("")
     const google = createGoogleGenerativeAI({
       apiKey: "test",
-      baseURL: "https://antigravity-acp.invalid/v1beta",
+      baseURL: "https://antigravity-provider.invalid/v1beta",
       fetch: async () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
     })
     const { stream } = await google("gemini-4-neon-high").doStream({

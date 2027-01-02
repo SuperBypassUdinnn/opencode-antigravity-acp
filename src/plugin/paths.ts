@@ -1,12 +1,12 @@
 // Purpose: Resolves plugin state/config paths (configDir, stateDir, backupsDir, profilesDir, sharedConversationsDir, userConfigPath) from injected env/home with XDG fallbacks, never mutating inputs so tests can isolate temp directories.
-// Data & Logic Flow: resolvePluginPaths reads HOME/XDG_STATE_HOME/XDG_CONFIG_HOME/OPENCODE_CONFIG_DIR from env (with homedir fallback) and composes stateDir under XDG_STATE_HOME/opencode-antigravity-acp and configDir under the OpenCode config dir, returning a PluginPaths object.
+// Data & Logic Flow: resolvePluginPaths reads HOME/XDG_STATE_HOME/XDG_CONFIG_HOME/OPENCODE_CONFIG_DIR from env (with homedir fallback) and composes stateDir under XDG_STATE_HOME/opencode-antigravity-provider and configDir under the OpenCode config dir, returning a PluginPaths object.
 // Key Components: PluginPaths, resolvePluginPaths, resolveHome
 
 /**
- * Plugin state and config path resolution for opencode-antigravity-acp.
+ * Plugin state and config path resolution for opencode-antigravity-provider.
  *
- * State lives at `$XDG_STATE_HOME/opencode-antigravity-acp` (or
- * `~/.local/state/opencode-antigravity-acp` fallback) and is owned by the
+ * State lives at `$XDG_STATE_HOME/opencode-antigravity-provider` (or
+ * `~/.local/state/opencode-antigravity-provider` fallback) and is owned by the
  * plugin: backups, profile homes, and runtime state go there. The user config
  * follows the existing OpenCode user config resolution (XDG_CONFIG_HOME or
  * `~/.config/opencode`, ending in `antigravity.json`).
@@ -37,7 +37,7 @@ export function resolvePluginPaths(env?: NodeJS.ProcessEnv, home?: string): Plug
   const resolvedHome = resolveHome(e, home);
 
   const xdgState = e.XDG_STATE_HOME ?? join(resolvedHome, ".local", "state");
-  const stateDir = join(xdgState, "opencode-antigravity-acp");
+  const stateDir = join(xdgState, "opencode-antigravity-provider");
 
   const xdgConfig = e.XDG_CONFIG_HOME ?? join(resolvedHome, ".config");
   const configDir = e.OPENCODE_CONFIG_DIR ?? join(xdgConfig, "opencode");

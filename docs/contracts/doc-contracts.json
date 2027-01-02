@@ -3,8 +3,10 @@
   "version": 2,
   "description": "Boundary-scoped documentation contracts and deterministic drift checks.",
   "linkCheckDocs": [
+    "README.md",
     "docs/ARCHITECTURE.md",
     "docs/architecture/*.md",
+    "docs/CREDITS.md",
     "docs/SETTINGS.md",
     "docs/ACP-AGENTS-OVERLAY.md",
     "docs/COMPATIBILITY.md",

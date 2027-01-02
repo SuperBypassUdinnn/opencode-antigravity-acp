@@ -1,4 +1,4 @@
-# Verification Policy — opencode-antigravity-acp
+# Verification Policy — opencode-antigravity-provider
 
 Canonical verification policy for this repository. All wording is
 machine-agnostic: the commands themselves live in `scripts/verify_pipeline.py`,

@@ -93,13 +93,13 @@ describe("prepareNamedProfileHome", () => {
     expect(result.value.home).toBe(join(paths.profilesDir, storageId, "home"));
 
     const marker = JSON.parse(
-      readFileSync(join(result.value.home, ".opencode-antigravity-acp-owner.json"), "utf8"),
+      readFileSync(join(result.value.home, ".opencode-antigravity-provider-owner.json"), "utf8"),
     );
     expect(marker.version).toBe(2);
     expect(marker.storageId).toBe(storageId);
     expect(marker.profileId).toBe("alpha");
     expect(
-      (statSync(join(result.value.home, ".opencode-antigravity-acp-owner.json")).mode & 0o777),
+      (statSync(join(result.value.home, ".opencode-antigravity-provider-owner.json")).mode & 0o777),
     ).toBe(0o600);
   });
 
@@ -276,7 +276,7 @@ describe("prepareNamedProfileHome", () => {
     expect(result.value.home).toBe(customHome);
     expect(result.value.ownership).toBe("user");
     expect(result.value.created).toBe(false);
-    expect(existsSync(join(customHome, ".opencode-antigravity-acp-owner.json"))).toBe(false);
+    expect(existsSync(join(customHome, ".opencode-antigravity-provider-owner.json"))).toBe(false);
   });
 
   it("creates a missing custom directory as user-owned without a marker", async () => {
@@ -302,7 +302,7 @@ describe("prepareNamedProfileHome", () => {
     expect(result.value.ownership).toBe("user");
     expect(result.value.created).toBe(true);
     expect(existsSync(customHome)).toBe(true);
-    expect(existsSync(join(customHome, ".opencode-antigravity-acp-owner.json"))).toBe(false);
+    expect(existsSync(join(customHome, ".opencode-antigravity-provider-owner.json"))).toBe(false);
   });
 });
 
@@ -326,7 +326,7 @@ describe("builtinProfileHome and ensureBuiltinProfileHome", () => {
     expect(statSync(dirname(first.home)).mode & 0o777).toBe(0o700);
     expect(statSync(first.home).mode & 0o777).toBe(0o700);
 
-    const markerPath = join(first.home, ".opencode-antigravity-acp-owner.json");
+    const markerPath = join(first.home, ".opencode-antigravity-provider-owner.json");
     expect(statSync(markerPath).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(markerPath, "utf8"))).toEqual({
       version: 2,
@@ -449,7 +449,7 @@ describe("prepareNamedProfileHome ownership recognition", () => {
     const home = join(root, "managed");
     mkdirSync(home, { recursive: true });
     writeFileSync(
-      join(home, ".opencode-antigravity-acp-owner.json"),
+      join(home, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 1, profileId: "alpha" }),
       "utf8",
     );
@@ -465,7 +465,7 @@ describe("prepareNamedProfileHome ownership recognition", () => {
     mkdirSync(home, { recursive: true });
     const storageId = "11111111-1111-1111-1111-111111111111";
     writeFileSync(
-      join(home, ".opencode-antigravity-acp-owner.json"),
+      join(home, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 2, storageId, profileId: "alpha" }),
       "utf8",
     );
@@ -482,12 +482,12 @@ describe("prepareNamedProfileHome ownership recognition", () => {
     mkdirSync(missingStorageHome, { recursive: true });
     mkdirSync(emptyStorageHome, { recursive: true });
     writeFileSync(
-      join(missingStorageHome, ".opencode-antigravity-acp-owner.json"),
+      join(missingStorageHome, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 2, profileId: "alpha" }),
       "utf8",
     );
     writeFileSync(
-      join(emptyStorageHome, ".opencode-antigravity-acp-owner.json"),
+      join(emptyStorageHome, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 2, storageId: "", profileId: "alpha" }),
       "utf8",
     );
@@ -510,19 +510,19 @@ describe("updateOwnerMarkerProfileId", () => {
     mkdirSync(home, { recursive: true });
     const storageId = "11111111-1111-1111-1111-111111111111";
     writeFileSync(
-      join(home, ".opencode-antigravity-acp-owner.json"),
+      join(home, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 2, storageId, profileId: "alpha" }),
       "utf8",
     );
-    chmodSync(join(home, ".opencode-antigravity-acp-owner.json"), 0o600);
+    chmodSync(join(home, ".opencode-antigravity-provider-owner.json"), 0o600);
 
     updateOwnerMarkerProfileId(home, "alpha", "beta");
 
     const marker = JSON.parse(
-      readFileSync(join(home, ".opencode-antigravity-acp-owner.json"), "utf8"),
+      readFileSync(join(home, ".opencode-antigravity-provider-owner.json"), "utf8"),
     );
     expect(marker).toEqual({ version: 2, storageId, profileId: "beta" });
-    expect((statSync(join(home, ".opencode-antigravity-acp-owner.json")).mode & 0o777)).toBe(0o600);
+    expect((statSync(join(home, ".opencode-antigravity-provider-owner.json")).mode & 0o777)).toBe(0o600);
     expect(await inspectProfileOwnership(home, "beta")).toBe("plugin");
     expect(await inspectProfileOwnership(home, "alpha")).toBe("user");
     expect(existsSync(home)).toBe(true);
@@ -533,7 +533,7 @@ describe("updateOwnerMarkerProfileId", () => {
     const home = join(root, "managed");
     mkdirSync(home, { recursive: true });
     writeFileSync(
-      join(home, ".opencode-antigravity-acp-owner.json"),
+      join(home, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 1, profileId: "alpha" }),
       "utf8",
     );
@@ -541,7 +541,7 @@ describe("updateOwnerMarkerProfileId", () => {
     updateOwnerMarkerProfileId(home, "alpha", "beta");
 
     const marker = JSON.parse(
-      readFileSync(join(home, ".opencode-antigravity-acp-owner.json"), "utf8"),
+      readFileSync(join(home, ".opencode-antigravity-provider-owner.json"), "utf8"),
     );
     expect(marker).toEqual({ version: 1, profileId: "beta" });
     expect(await inspectProfileOwnership(home, "beta")).toBe("plugin");
@@ -576,7 +576,7 @@ describe("updateOwnerMarkerProfileId", () => {
     mkdirSync(home, { recursive: true });
 
     expect(() => updateOwnerMarkerProfileId(home, "alpha", "beta")).toThrow(/ERR_OWNER_MARKER_MISSING.*no plugin owner marker/i);
-    expect(existsSync(join(home, ".opencode-antigravity-acp-owner.json"))).toBe(false);
+    expect(existsSync(join(home, ".opencode-antigravity-provider-owner.json"))).toBe(false);
     expect(existsSync(home)).toBe(true);
   });
 
@@ -585,7 +585,7 @@ describe("updateOwnerMarkerProfileId", () => {
     const home = join(root, "managed");
     mkdirSync(home, { recursive: true });
     writeFileSync(
-      join(home, ".opencode-antigravity-acp-owner.json"),
+      join(home, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({
         version: 2,
         storageId: "22222222-2222-2222-2222-222222222222",
@@ -596,7 +596,7 @@ describe("updateOwnerMarkerProfileId", () => {
 
     expect(() => updateOwnerMarkerProfileId(home, "gamma", "beta")).toThrow(/ERR_OWNER_MARKER_MISMATCH.*is for profile "alpha", not "gamma"/);
     const marker = JSON.parse(
-      readFileSync(join(home, ".opencode-antigravity-acp-owner.json"), "utf8"),
+      readFileSync(join(home, ".opencode-antigravity-provider-owner.json"), "utf8"),
     );
     expect(marker.profileId).toBe("alpha");
   });
@@ -606,7 +606,7 @@ describe("updateOwnerMarkerProfileId", () => {
     const home = join(root, "managed");
     mkdirSync(home, { recursive: true });
     writeFileSync(
-      join(home, ".opencode-antigravity-acp-owner.json"),
+      join(home, ".opencode-antigravity-provider-owner.json"),
       JSON.stringify({ version: 99, profileId: "alpha" }),
       "utf8",
     );
@@ -625,7 +625,7 @@ describe("inspectProfileOwnership", () => {
     const root = makeRoot();
     const home = join(root, "managed");
     mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, ".opencode-antigravity-acp-owner.json"), JSON.stringify({ version: 1, profileId: "alpha" }), "utf8");
+    writeFileSync(join(home, ".opencode-antigravity-provider-owner.json"), JSON.stringify({ version: 1, profileId: "alpha" }), "utf8");
 
     expect(await inspectProfileOwnership(home, "alpha")).toBe("plugin");
   });
@@ -634,7 +634,7 @@ describe("inspectProfileOwnership", () => {
     const root = makeRoot();
     const home = join(root, "managed");
     mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, ".opencode-antigravity-acp-owner.json"), JSON.stringify({ version: 1, profileId: "beta" }), "utf8");
+    writeFileSync(join(home, ".opencode-antigravity-provider-owner.json"), JSON.stringify({ version: 1, profileId: "beta" }), "utf8");
 
     expect(await inspectProfileOwnership(home, "alpha")).toBe("user");
   });
@@ -667,7 +667,7 @@ describe("removeProfileHome", () => {
     const root = makeRoot();
     const home = join(root, "managed");
     mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, ".opencode-antigravity-acp-owner.json"), JSON.stringify({ version: 1, profileId: "alpha" }), "utf8");
+    writeFileSync(join(home, ".opencode-antigravity-provider-owner.json"), JSON.stringify({ version: 1, profileId: "alpha" }), "utf8");
     writeFileSync(join(home, "secret.txt"), "token", "utf8");
 
     expect(await removeProfileHome(home, "alpha")).toBe("removed");
@@ -678,7 +678,7 @@ describe("removeProfileHome", () => {
     const root = makeRoot();
     const home = join(root, "managed");
     mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, ".opencode-antigravity-acp-owner.json"), JSON.stringify({ version: 1, profileId: "beta" }), "utf8");
+    writeFileSync(join(home, ".opencode-antigravity-provider-owner.json"), JSON.stringify({ version: 1, profileId: "beta" }), "utf8");
 
     expect(await removeProfileHome(home, "alpha")).toBe("not-owned");
     expect(existsSync(home)).toBe(true);
@@ -741,7 +741,7 @@ describe("staging account home lifecycle", () => {
     expect(existsSync(staging.stagingDir)).toBe(false);
     expect(readFileSync(join(promoted.home, "sentinel.txt"), "utf8")).toBe("keep");
 
-    const markerPath = join(promoted.home, ".opencode-antigravity-acp-owner.json");
+    const markerPath = join(promoted.home, ".opencode-antigravity-provider-owner.json");
     expect(statSync(markerPath).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(markerPath, "utf8"))).toEqual({
       version: 2,

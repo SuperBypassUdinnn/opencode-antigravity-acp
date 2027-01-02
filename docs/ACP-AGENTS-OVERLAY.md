@@ -1,13 +1,13 @@
 # ACP Agents Overlay (agy)
 
-This document publishes the agy overlay text shipped to every `antigravity-acp` turn, the dynamic hybrid subagent modes, the tool differences versus the native Antigravity provider, the question behaviour, the headless behaviour, and the SDD routing rule. The overlay builder lives in `src/plugin/acp/agy-overlay.ts` (`buildAgyOverlay`) and its Mode B default is exported as `AGY_OVERLAY_TEXT` for compatibility with the `createPromptPolicy({ overlay })` context hook.
+This document publishes the agy overlay text shipped to every `antigravity-provider` turn, the dynamic hybrid subagent modes, the tool differences versus the native Antigravity provider, the question behaviour, the headless behaviour, and the SDD routing rule. The overlay builder lives in `src/plugin/acp/agy-overlay.ts` (`buildAgyOverlay`) and its Mode B default is exported as `AGY_OVERLAY_TEXT` for compatibility with the `createPromptPolicy({ overlay })` context hook.
 
 ## Overlay text (Mode B default)
 
 `buildAgyOverlay({ bridgeActive: false, subagentBridged: false })` (and bare `buildAgyOverlay()`) returns `AGY_OVERLAY_TEXT`:
 
 ```
-You are an ACP model hosted by OpenCode through the antigravity-acp provider.
+You are an ACP model hosted by OpenCode through the antigravity-provider provider.
 You are a worker: OpenCode drives the session. Do not spawn writer or implementer subagents, and do not switch OpenCode modes or directly control the OpenCode conversation flow.
 Permit invoke_subagent only for bounded read-only work: broad codebase research and parallel code-review.
 
@@ -36,7 +36,7 @@ Every generated variant is well under 1,200 tokens so per-turn prompt overhead s
 
 ## Tool differences
 
-The `antigravity-acp` model runs inside `agy`, not inside OpenCode. OpenCode-side tools are never forwarded: the model cannot use OpenCode plugins, OpenCode's LSP or web-search tools, or this plugin's `google_search` tool. What the model can use is agy's own capability surface:
+The `antigravity-provider` model runs inside `agy`, not inside OpenCode. OpenCode-side tools are never forwarded: the model cannot use OpenCode plugins, OpenCode's LSP or web-search tools, or this plugin's `google_search` tool. What the model can use is agy's own capability surface:
 
 | OpenCode-facing capability | agy mapping |
 |---|---|
@@ -60,4 +60,4 @@ A non-interactive `opencode run` client cancels a pending question form instead 
 
 ## Worker routing rule
 
-An `antigravity-acp` model is a worker, not a controller. Controller sessions stay on native models; implementer and reviewer subagents may use `antigravity-acp/*`. The Mode B overlay states this explicitly: "You are a worker, not a controller: OpenCode drives the session. Do not attempt controller orchestration, do not spawn writer or implementer subagents, and do not switch OpenCode modes or directly control the OpenCode conversation flow." When `subagent` is exposed through the host bridge, Mode A instead delegates subagent work to OpenCode's `subagent` tool over `opencode-tools` with the async `<background-result kind="subagent">` lifecycle, and the policy-enforcer hook denies native `invoke_subagent` unless the conversation's OpenCode session is allowlisted. The agy session stays in `default` mode; `session/set_mode` and `set_config_option` are never called, so every tool asks unless `acp_auto_approve: true` is explicitly enabled.
+An `antigravity-provider` model is a worker, not a controller. Controller sessions stay on native models; implementer and reviewer subagents may use `antigravity-provider/*`. The Mode B overlay states this explicitly: "You are a worker, not a controller: OpenCode drives the session. Do not attempt controller orchestration, do not spawn writer or implementer subagents, and do not switch OpenCode modes or directly control the OpenCode conversation flow." When `subagent` is exposed through the host bridge, Mode A instead delegates subagent work to OpenCode's `subagent` tool over `opencode-tools` with the async `<background-result kind="subagent">` lifecycle, and the policy-enforcer hook denies native `invoke_subagent` unless the conversation's OpenCode session is allowlisted. The agy session stays in `default` mode; `session/set_mode` and `set_config_option` are never called, so every tool asks unless `acp_auto_approve: true` is explicitly enabled.

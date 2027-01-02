@@ -1,7 +1,7 @@
-# Migration to opencode-antigravity-acp
+# Migration to opencode-antigravity-provider
 
 This document describes migrating from the previous native Antigravity OAuth plugin
-(`opencode-antigravity-auth`) to the ACP-only release (`opencode-antigravity-acp`).
+(`opencode-antigravity-auth`) to the ACP-only release (`opencode-antigravity-provider`).
 The new release has a single inference path through Google's official `agy` binary
 over the Agent Client Protocol (ACP). The native fetch interceptor, OAuth flow,
 request transformation, account rotation, and `google_search` are removed.
@@ -13,12 +13,12 @@ Add the ACP-only plugin to `~/.config/opencode/opencode.json`:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-antigravity-acp@3.0.0"]
+  "plugins": ["opencode-antigravity-provider@0.1.0"]
 }
 ```
 
-The local package and plugin id is `opencode-antigravity-acp`; the provider id,
-config filename, and commands stay unchanged (`antigravity-acp`, `antigravity.json`,
+The local package and plugin id is `opencode-antigravity-provider`; the provider id,
+config filename, and commands stay unchanged (`antigravity-provider`, `antigravity.json`,
 `/antigravity`, `/ag`).
 
 For a local checkout, run `npm ci && npm run build` and replace the package name
@@ -27,13 +27,13 @@ above with the checkout's absolute path.
 ## Migration from the old package
 
 The old native package is kept installable as the rollback path. Do not install both
-plugins at the same time: they share the provider id `antigravity-acp` and the
+plugins at the same time: they share the provider id `antigravity-provider` and the
 `/antigravity` command surface, so installing both produces a duplicate registration.
 Remove the old package before installing the new one:
 
 ```sh
 npm uninstall -g opencode-antigravity-auth
-npm install -g opencode-antigravity-acp@3.0.0
+npm install -g opencode-antigravity-provider@0.1.0
 ```
 
 OpenCode config references the plugin by id, so updating the `plugins` array in
@@ -68,8 +68,8 @@ pinned (on agy 1.6.4 this redirects credential lookup as well as state).
 
 Sessions that were bound to the old native `google` provider fail with a missing
 provider error because that provider no longer exists in this release. OpenCode
-points those sessions at `antigravity-acp`; start a new conversation on the
-`antigravity-acp` provider (or an `antigravity-acp/*` model) to resume. No native
+points those sessions at `antigravity-provider`; start a new conversation on the
+`antigravity-provider` provider (or an `antigravity-provider/*` model) to resume. No native
 session state is carried forward, and no silent fallback routes work to another
 provider or profile.
 
@@ -124,5 +124,5 @@ Consequences when upgrading an existing named profile:
 
 Rollback is via the old npm package (`opencode-antigravity-auth`), which remains
 installable. The new major release has no runtime fallback to its native path, so
-after switching to `opencode-antigravity-acp` there is no dormant native path to
+after switching to `opencode-antigravity-provider` there is no dormant native path to
 reactivate. Reinstalling the old package restores the previous native behavior.

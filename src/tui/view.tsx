@@ -3,7 +3,7 @@
 // Key Components: DIALOG_CARD_INSET, DialogCardTheme, DialogFooterActionItem, InfoViewKeyEvent, resolveInfoKeyAction, resolveConfirmKeyAction, resolveLoginCodeKeyAction, resolveAlertKeyAction, renderWideContent, renderInfoView, renderAlertView, renderConfirmView, renderPromptView, renderLoginCodeView, renderProfileBadge
 /** @jsxImportSource @opentui/solid */
 
-import { createRenderEffect, createSignal, getOwner, onCleanup } from "solid-js"
+import { createComponent, createMemo, createRenderEffect, createSignal, For, getOwner, onCleanup } from "solid-js"
 import { useKeyboard, type JSX } from "@opentui/solid"
 import type { Plugin } from "@opencode/plugin/tui"
 
@@ -33,6 +33,41 @@ export interface SettingChoiceOption {
   readonly recommended?: boolean
   readonly locked?: boolean
   readonly lockedReason?: string
+}
+
+export interface DashboardMenuOption {
+  readonly value: string
+  readonly title: string
+  readonly description?: string
+}
+
+export interface SelectListOption {
+  readonly value: string
+  readonly title: string
+  readonly description?: string
+}
+
+export interface SelectListAction {
+  readonly id: string
+  readonly key: string
+  readonly title: string
+  readonly onTrigger: () => void
+}
+
+export type SelectListKeyResult =
+  | { readonly kind: "prev" | "next" | "select" | "cancel" }
+  | { readonly kind: "action"; readonly id: string }
+
+interface ScrollBoxRef {
+  readonly y?: number
+  readonly height?: number
+  getChildren?(): ReadonlyArray<{ readonly y: number; readonly height?: number }>
+  scrollBy?(delta: number): void
+  scrollTo?(position: number): void
+  scrollChildIntoView?(
+    child: unknown,
+    options?: { readonly align?: "nearest" | "start" | "end"; readonly inset?: number },
+  ): void
 }
 
 interface FocusInputRef {
@@ -142,6 +177,73 @@ export function resolveSettingChoiceKeyAction(
   return undefined
 }
 
+/** Pure key dispatcher for the main dashboard menu card. */
+export function resolveDashboardMenuKeyAction(
+  key: InfoViewKeyEvent,
+  hasOpenRepo = false,
+): "prev" | "next" | "select" | "open-repo" | "cancel" | undefined {
+  const base = resolveSettingChoiceKeyAction(key)
+  if (base !== undefined) return base
+  if (hasOpenRepo && !hasModifier(key) && key.name.toLowerCase() === "o") {
+    return "open-repo"
+  }
+  return undefined
+}
+
+/** Case-insensitive substring filter over option title and description. */
+export function filterSelectListOptions(
+  options: readonly SelectListOption[],
+  query: string,
+): readonly SelectListOption[] {
+  const needle = query.trim().toLowerCase()
+  if (needle === "") return options
+  return options.filter((option) => `${option.title} ${option.description ?? ""}`.toLowerCase().includes(needle))
+}
+
+function matchesKeyChord(key: InfoViewKeyEvent, chord: string): boolean {
+  const parts = chord
+    .toLowerCase()
+    .split("+")
+    .filter((part) => part.length > 0)
+  const expectedKey = parts.at(-1)
+  if (expectedKey === undefined || key.name.toLowerCase() !== expectedKey) return false
+  const wantsCtrl = parts.includes("ctrl")
+  const wantsAlt = parts.includes("alt") || parts.includes("meta") || parts.includes("option")
+  const wantsShift = parts.includes("shift")
+  const hasAlt = key.meta === true || key.option === true
+  return (
+    (key.ctrl === true) === wantsCtrl &&
+    hasAlt === wantsAlt &&
+    (key.shift === true) === wantsShift &&
+    key.super !== true
+  )
+}
+
+/** Pure key dispatcher for searchable select list cards (navigation, select, cancel, and action chords). */
+export function resolveSelectListKeyAction(
+  key: InfoViewKeyEvent,
+  actions: readonly Pick<SelectListAction, "id" | "key">[] = [],
+): SelectListKeyResult | undefined {
+  for (const action of actions) {
+    if (matchesKeyChord(key, action.key)) {
+      return { kind: "action", id: action.id }
+    }
+  }
+  if (key.ctrl === true && key.meta !== true && key.option !== true && key.super !== true) {
+    const name = key.name.toLowerCase()
+    if (name === "p") return { kind: "prev" }
+    if (name === "n") return { kind: "next" }
+    return undefined
+  }
+  if (hasModifier(key)) return undefined
+  const name = key.name.toLowerCase()
+  if (name === "up") return { kind: "prev" }
+  if (name === "down") return { kind: "next" }
+  if (name === "return") return { kind: "select" }
+  if (name === "escape") return { kind: "cancel" }
+  return undefined
+}
+
 /** Pure key dispatcher for alert cards with optional copy and single-key bindings. */
 export function resolveAlertKeyAction(
   key: InfoViewKeyEvent,
@@ -203,8 +305,10 @@ function renderDialogCardShell(props: {
       ? props.footerActions!.map((item) => renderFooterActionItem(item, props.theme))
       : <text fg={props.theme?.textMuted}>{props.footerHint}</text>
 
+  // OpenCode's Dialog wrapper already provides top padding (1 row unless tight),
+  // so the card root omits extra paddingTop to match native DialogLayout screens.
   return (
-    <box flexDirection="column" paddingTop={1} gap={1}>
+    <box flexDirection="column" gap={1} paddingBottom={hasFooter ? 0 : 1}>
       <box
         flexDirection="column"
         paddingLeft={DIALOG_CARD_INSET}
@@ -539,6 +643,497 @@ export function renderSettingChoiceView(props: {
       { title: "move", key: "up/down" },
       { title: "select", key: "enter", onTrigger: () => trySelect(focusedIndex()) },
     ],
+    children,
+  })
+}
+
+const MEDIUM_CARD_CONTENT_WIDTH = 52
+const INLINE_REPO_LABEL_MAX_WIDTH = MEDIUM_CARD_CONTENT_WIDTH - "GitHub: ".length
+// Matches OpenTUI native OT_ATTR_UNDERLINE (TextAttributes.UNDERLINE).
+const TEXT_ATTR_UNDERLINE = 8
+
+interface AttrTextRef {
+  attributes?: number
+}
+
+interface ClickMouseEvent {
+  readonly modifiers?: {
+    readonly ctrl?: boolean
+    readonly alt?: boolean
+    readonly shift?: boolean
+  }
+}
+
+/** Splits a repository URL onto clean lines (preferring `/` boundaries) that fit beside
+ * `"GitHub: "` inside a medium (60-col) card while preserving the entire URL verbatim. */
+export function formatRepoLinkLines(
+  url: string,
+  maxWidth: number = INLINE_REPO_LABEL_MAX_WIDTH,
+): readonly string[] {
+  if (url.length <= maxWidth) return [url]
+  const lines: string[] = []
+  let rest = url
+  while (rest.length > maxWidth) {
+    const windowSlice = rest.slice(0, maxWidth + 1)
+    const slashIdx = windowSlice.lastIndexOf("/")
+    const breakAt = slashIdx > 0 && slashIdx < maxWidth ? slashIdx + 1 : maxWidth
+    lines.push(rest.slice(0, breakAt))
+    rest = rest.slice(breakAt)
+  }
+  if (rest.length > 0) lines.push(rest)
+  return lines
+}
+
+function renderRepoLinkRow(repoUrl: string, theme?: DialogCardTheme, onOpenRepo?: () => void) {
+  const lines = formatRepoLinkLines(repoUrl)
+  const [hovered, setHovered] = createSignal(false)
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined
+  if (getOwner() !== null) {
+    onCleanup(() => {
+      if (leaveTimer !== undefined) {
+        clearTimeout(leaveTimer)
+        leaveTimer = undefined
+      }
+    })
+  }
+  const textNodes: Array<AttrTextRef | undefined> = []
+  const applyHover = (active: boolean) => {
+    setHovered(active)
+    const attrs = active ? TEXT_ATTR_UNDERLINE : 0
+    for (const node of textNodes) {
+      if (node !== undefined) node.attributes = attrs
+    }
+  }
+  const enterHover = () => {
+    if (leaveTimer !== undefined) {
+      clearTimeout(leaveTimer)
+      leaveTimer = undefined
+    }
+    applyHover(true)
+  }
+  const leaveHover = () => {
+    if (leaveTimer !== undefined) clearTimeout(leaveTimer)
+    leaveTimer = setTimeout(() => {
+      leaveTimer = undefined
+      applyHover(false)
+    }, 0)
+  }
+  if (getOwner() !== null) {
+    createRenderEffect(() => {
+      const attrs = hovered() ? TEXT_ATTR_UNDERLINE : 0
+      for (const node of textNodes) {
+        if (node !== undefined) node.attributes = attrs
+      }
+    })
+  }
+  // Ignore modified clicks (e.g. ctrl+click) so the terminal's own hyperlink
+  // handler and onMouseUp do not open the same URL twice.
+  const handleClick = onOpenRepo !== undefined
+    ? (event?: ClickMouseEvent) => {
+        if (event?.modifiers?.ctrl || event?.modifiers?.alt || event?.modifiers?.shift) return
+        onOpenRepo()
+      }
+    : undefined
+  return (
+    <box flexDirection="row">
+      <text fg={theme?.textMuted} flexShrink={0}>{"GitHub: "}</text>
+      <box flexDirection="column" flexGrow={1} alignItems="flex-start">
+        {lines.map((line, idx) => (
+          <text
+            fg={theme?.textMuted}
+            attributes={0}
+            width={line.length}
+            wrapMode="none"
+            ref={(node: AttrTextRef) => {
+              textNodes[idx] = node
+              node.attributes = hovered() ? TEXT_ATTR_UNDERLINE : 0
+            }}
+            onMouseOver={enterHover}
+            onMouseOut={leaveHover}
+            onMouseUp={handleClick}
+          >
+            <a href={repoUrl}>{line}</a>
+          </text>
+        ))}
+      </box>
+    </box>
+  )
+}
+
+/** Renders the main dashboard menu card with navigable areas, credit/repo link,
+ * and an optional upstream-only fork-upgrade recommendation notice. */
+export function renderDashboardMenuView(props: {
+  readonly title: string
+  readonly options: readonly DashboardMenuOption[]
+  readonly initialValue?: string
+  readonly creditLines?: readonly string[]
+  readonly repoUrl?: string
+  readonly noticeLines?: readonly string[]
+  readonly theme?: DialogCardTheme
+  readonly onSelect: (value: string) => void
+  readonly onOpenRepo?: () => void
+  readonly onCancel: () => void
+}) {
+  const initialIndex = Math.max(
+    0,
+    props.options.findIndex((option) => option.value === props.initialValue),
+  )
+  const [focusedIndex, setFocusedIndex] = createSignal(initialIndex)
+
+  const selectAt = (index: number) => {
+    const option = props.options[index]
+    if (option === undefined) return
+    props.onSelect(option.value)
+  }
+
+  useKeyboard((key) => {
+    const action = resolveDashboardMenuKeyAction(key, props.onOpenRepo !== undefined)
+    if (action === undefined) return
+    key.preventDefault()
+    key.stopPropagation()
+    if (action === "cancel") {
+      props.onCancel()
+      return
+    }
+    if (action === "open-repo") {
+      props.onOpenRepo?.()
+      return
+    }
+    if (action === "prev") {
+      if (props.options.length === 0) return
+      setFocusedIndex((idx) => (idx - 1 + props.options.length) % props.options.length)
+      return
+    }
+    if (action === "next") {
+      if (props.options.length === 0) return
+      setFocusedIndex((idx) => (idx + 1) % props.options.length)
+      return
+    }
+    selectAt(focusedIndex())
+  })
+
+  const rowNodes: Array<HighlightBoxRef | undefined> = []
+  if (getOwner() !== null) {
+    createRenderEffect(() => {
+      const active = focusedIndex()
+      for (let i = 0; i < rowNodes.length; i += 1) {
+        const node = rowNodes[i]
+        if (node === undefined) continue
+        node.backgroundColor = i === active ? props.theme?.footerBg : undefined
+      }
+    })
+  }
+
+  const creditLines = props.creditLines ?? []
+  const noticeLines = props.noticeLines ?? []
+  const hasRepoUrl = props.repoUrl !== undefined && props.repoUrl !== ""
+  const footerActions: DialogFooterActionItem[] = [
+    { title: "move", key: "up/down" },
+    { title: "select", key: "enter", onTrigger: () => selectAt(focusedIndex()) },
+  ]
+  if (props.onOpenRepo !== undefined) {
+    footerActions.push({ title: "repo", key: "o", onTrigger: () => props.onOpenRepo?.() })
+  }
+
+  const children = (
+    <box flexDirection="column" gap={1}>
+      <box flexDirection="column">
+        {props.options.map((option, idx) => (
+          <box
+            flexDirection="column"
+            paddingLeft={1}
+            paddingRight={1}
+            backgroundColor={idx === initialIndex ? props.theme?.footerBg : undefined}
+            ref={(node: HighlightBoxRef) => {
+              rowNodes[idx] = node
+              node.backgroundColor = focusedIndex() === idx ? props.theme?.footerBg : undefined
+            }}
+            onMouseUp={() => selectAt(idx)}
+          >
+            <box flexDirection="row">
+              <text fg={props.theme?.textBase}>
+                {reactiveText(() => (focusedIndex() === idx ? "> " : "  "))}
+              </text>
+              <text fg={props.theme?.textBase}>{option.title}</text>
+            </box>
+            {option.description !== undefined && option.description !== "" ? (
+              <box paddingLeft={2}>
+                <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
+              </box>
+            ) : null}
+          </box>
+        ))}
+      </box>
+      {creditLines.length > 0 || hasRepoUrl || noticeLines.length > 0 ? (
+        <box flexDirection="column" paddingLeft={1} paddingRight={1}>
+          {creditLines.map((line) => (
+            <text fg={props.theme?.textMuted} wrapMode="word">{line}</text>
+          ))}
+          {hasRepoUrl ? renderRepoLinkRow(props.repoUrl!, props.theme, props.onOpenRepo) : null}
+          {noticeLines.map((line) => (
+            <text fg={props.theme?.textBase} wrapMode="word">{line}</text>
+          ))}
+        </box>
+      ) : null}
+    </box>
+  )
+
+  return renderDialogCardShell({
+    title: props.title,
+    theme: props.theme,
+    onClose: props.onCancel,
+    footerActions,
+    children,
+  })
+}
+
+/** Renders a searchable, scrollable select list card with right-aligned footer actions. */
+export function renderSelectListView(props: {
+  readonly title: string
+  readonly options: readonly SelectListOption[]
+  readonly initialValue?: string
+  readonly placeholder?: string
+  readonly emptyMessage?: string
+  readonly compactRows?: boolean
+  readonly actions?: readonly SelectListAction[]
+  readonly theme?: DialogCardTheme
+  readonly onSelect: (value: string) => void
+  readonly onCancel: () => void
+}) {
+  const [query, setQuery] = createSignal("")
+  const filtered = createMemo(() => filterSelectListOptions(props.options, query()))
+  const initialIndex = Math.max(
+    0,
+    props.options.findIndex((option) => option.value === props.initialValue),
+  )
+  const [focusedIndex, setFocusedIndex] = createSignal(initialIndex)
+  let inputRef: FocusInputRef | undefined
+  let scrollRef: ScrollBoxRef | undefined
+
+  const scrollToFocused = (index: number) => {
+    if (scrollRef === undefined) return
+    const target = scrollRef.getChildren?.()[index]
+    if (target === undefined) return
+    if (typeof scrollRef.scrollChildIntoView === "function") {
+      scrollRef.scrollChildIntoView(target, { align: "nearest" })
+      if (index === 0) scrollRef.scrollTo?.(0)
+      return
+    }
+    if (typeof scrollRef.y !== "number" || typeof scrollRef.height !== "number") return
+    const relativeY = target.y - scrollRef.y
+    const targetHeight = typeof target.height === "number" && target.height > 0 ? target.height : 1
+    const bottomY = relativeY + targetHeight
+    if (bottomY > scrollRef.height) {
+      scrollRef.scrollBy?.(bottomY - scrollRef.height)
+    } else if (relativeY < 0) {
+      scrollRef.scrollBy?.(relativeY)
+      if (index === 0) scrollRef.scrollTo?.(0)
+    }
+  }
+
+  const moveFocus = (delta: number) => {
+    const items = filtered()
+    if (items.length === 0) return
+    const next = (focusedIndex() + delta + items.length) % items.length
+    setFocusedIndex(next)
+    scrollToFocused(next)
+  }
+
+  const selectAt = (index: number) => {
+    const option = filtered()[index]
+    if (option === undefined) return
+    props.onSelect(option.value)
+  }
+
+  const extraActions = props.actions ?? []
+  const handleKey = (key: HandledKeyEvent) => {
+    const result = resolveSelectListKeyAction(key, extraActions)
+    if (result === undefined) return
+    key.preventDefault()
+    key.stopPropagation()
+    if (result.kind === "cancel") {
+      props.onCancel()
+      return
+    }
+    if (result.kind === "prev") {
+      moveFocus(-1)
+      return
+    }
+    if (result.kind === "next") {
+      moveFocus(1)
+      return
+    }
+    if (result.kind === "select") {
+      selectAt(focusedIndex())
+      return
+    }
+    if (result.kind === "action") {
+      const matched = extraActions.find((action) => action.id === result.id)
+      matched?.onTrigger()
+    }
+  }
+
+  useKeyboard((key) => {
+    if (key.defaultPrevented) return
+    handleKey(key)
+  })
+
+  const footerActions: DialogFooterActionItem[] = [
+    { title: "move", key: "up/down" },
+    { title: "select", key: "enter", onTrigger: () => selectAt(focusedIndex()) },
+    ...extraActions.map((action) => ({
+      title: action.title,
+      key: action.key,
+      onTrigger: action.onTrigger,
+    })),
+  ]
+
+  const rows = createComponent(For, {
+    get each() {
+      return filtered()
+    },
+    fallback: (
+      <box paddingLeft={1} paddingRight={1}>
+        <text fg={props.theme?.textMuted} wrapMode="word">
+          {props.options.length === 0 && props.emptyMessage !== undefined && props.emptyMessage !== ""
+            ? props.emptyMessage
+            : "No matching items"}
+        </text>
+      </box>
+    ),
+    children: (option: SelectListOption, idx: () => number) => {
+      let rowBoxRef: HighlightBoxRef | undefined
+      if (getOwner() !== null) {
+        createRenderEffect(() => {
+          if (rowBoxRef !== undefined) {
+            rowBoxRef.backgroundColor = focusedIndex() === idx() ? props.theme?.footerBg : undefined
+          }
+        })
+      }
+      if (props.compactRows === true) {
+        return (
+          <box
+            flexDirection="row"
+            paddingLeft={1}
+            paddingRight={1}
+            backgroundColor={focusedIndex() === idx() ? props.theme?.footerBg : undefined}
+            ref={(node: HighlightBoxRef) => {
+              rowBoxRef = node
+              node.backgroundColor = focusedIndex() === idx() ? props.theme?.footerBg : undefined
+            }}
+            onMouseMove={() => setFocusedIndex(idx())}
+            onMouseUp={() => props.onSelect(option.value)}
+          >
+            <text fg={props.theme?.textBase} flexShrink={0}>
+              {reactiveText(() => (focusedIndex() === idx() ? "> " : "  "))}
+            </text>
+            <text fg={props.theme?.textBase} flexShrink={0}>{option.title}</text>
+            {option.description !== undefined && option.description !== "" ? (
+              <box flexGrow={1} paddingLeft={1}>
+                <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
+              </box>
+            ) : null}
+          </box>
+        )
+      }
+      return (
+        <box
+          flexDirection="column"
+          paddingLeft={1}
+          paddingRight={1}
+          backgroundColor={focusedIndex() === idx() ? props.theme?.footerBg : undefined}
+          ref={(node: HighlightBoxRef) => {
+            rowBoxRef = node
+            node.backgroundColor = focusedIndex() === idx() ? props.theme?.footerBg : undefined
+          }}
+          onMouseMove={() => setFocusedIndex(idx())}
+          onMouseUp={() => props.onSelect(option.value)}
+        >
+          <box flexDirection="row">
+            <text fg={props.theme?.textBase} flexShrink={0}>
+              {reactiveText(() => (focusedIndex() === idx() ? "> " : "  "))}
+            </text>
+            <box flexGrow={1}>
+              <text fg={props.theme?.textBase} wrapMode="word">{option.title}</text>
+            </box>
+          </box>
+          {option.description !== undefined && option.description !== "" ? (
+            <box paddingLeft={2}>
+              <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
+            </box>
+          ) : null}
+        </box>
+      )
+    },
+  })
+
+  const children = (
+    <box flexDirection="column" gap={1}>
+      <box
+        flexDirection="row"
+        paddingLeft={1}
+        paddingRight={1}
+        height={1}
+        backgroundColor={props.theme?.footerBg}
+      >
+        <input
+          ref={(r: FocusInputRef) => {
+            inputRef = r
+            r.editorView?.setScrollMargin?.(0)
+            setTimeout(() => {
+              if (!inputRef || r.isDestroyed) return
+              r.editorView?.setScrollMargin?.(0)
+              r.focus()
+            }, 1)
+          }}
+          flexGrow={1}
+          focused={true}
+          placeholder={props.placeholder ?? "Search"}
+          placeholderColor={props.theme?.textMuted}
+          backgroundColor="transparent"
+          focusedBackgroundColor="transparent"
+          textColor={props.theme?.textBase}
+          focusedTextColor={props.theme?.textBase}
+          cursorColor={props.theme?.textBase}
+          onInput={(next) => {
+            setQuery(next)
+            setFocusedIndex(0)
+            scrollRef?.scrollTo?.(0)
+          }}
+          onSubmit={() => selectAt(focusedIndex())}
+          onKeyDown={handleKey}
+        />
+      </box>
+      <scrollbox
+        maxHeight={12}
+        horizontalScrollbarOptions={{ visible: false }}
+        verticalScrollbarOptions={{
+          showArrows: false,
+          trackOptions: {
+            foregroundColor: props.theme?.textMuted,
+            backgroundColor: props.theme?.footerBg,
+          },
+        }}
+        ref={(node: ScrollBoxRef) => {
+          scrollRef = node
+          if (initialIndex > 0) {
+            setTimeout(() => {
+              if (scrollRef !== node) return
+              scrollToFocused(focusedIndex())
+            }, 1)
+          }
+        }}
+      >
+        {rows}
+      </scrollbox>
+    </box>
+  )
+
+  return renderDialogCardShell({
+    title: props.title,
+    theme: props.theme,
+    onClose: props.onCancel,
+    footerActions,
     children,
   })
 }

@@ -3,7 +3,7 @@
 // Key Components: runStartup, RunStartupInput, RunStartupResult
 
 /**
- * Startup wiring for opencode-antigravity-acp.
+ * Startup wiring for opencode-antigravity-provider.
  *
  * `runStartup` loads the effective configuration, runs legacy account cleanup
  * only when the configuration is usable, and starts the agy capability probe

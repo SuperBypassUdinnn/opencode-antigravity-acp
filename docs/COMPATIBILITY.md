@@ -1,6 +1,6 @@
 # Compatibility: agy-only OpenCode plugin
 
-This document classifies `opencode-antigravity-acp` against OpenCode host
+This document classifies `opencode-antigravity-provider` against OpenCode host
 capabilities, records the measured OpenCode/agy versions tested during
 implementation, documents the upstream tool-part anomaly status, and states
 the known limits and remote/server deployment posture.
@@ -21,8 +21,8 @@ plugin.
 
 ## Plugin class: runtime provider (ACP)
 
-`opencode-antigravity-acp` is a **runtime provider** in the OpenCode plugin
-classification: it provides a model provider (`antigravity-acp`) plus an
+`opencode-antigravity-provider` is a **runtime provider** in the OpenCode plugin
+classification: it provides a model provider (`antigravity-provider`) plus an
 external agent runtime (`agy acp`) and its protocol boundary. It is
 provider-bound to OpenCode's host contracts (session hooks, SDK hook, model
 transform, RPC, tool-part detection) and does not claim universal
@@ -30,8 +30,8 @@ provider-neutral compatibility.
 
 | Aspect | Coverage |
 | --- | --- |
-| Provider registration | `antigravity-acp` only (no native `google` provider) |
-| Model hooks | `model.request`, `model.transform` scoped to `antigravity-acp` |
+| Provider registration | `antigravity-provider` only (no native `google` provider) |
+| Model hooks | `model.request`, `model.transform` scoped to `antigravity-provider` |
 | Context hook | `context` applies the ACP prompt policy |
 | HTTP transport hook | `ctx.session.hook("http.request")` short-circuits `@opencode/ai/providers/google` requests through `activeFetch()` |
 | Tool-part detection | `ctx.session.toolPart` detected structurally at runtime |
@@ -86,9 +86,9 @@ and the configured narration value so operators can see which is active.
 
 - No native provider fallback: once the native path is removed, sessions that
   selected the removed native provider remain in history and fail as a missing
-  provider; Doctor warns and points to `antigravity-acp`.
+  provider; Doctor warns and points to `antigravity-provider`.
 - Old native-provider sessions fail as a missing provider and point to
-  `antigravity-acp`; there is no silent fallback to another provider, model, or
+  `antigravity-provider`; there is no silent fallback to another provider, model, or
   profile.
 - No automatic profile failover on quota exhaustion and no silent profile
   switching; benches clear only through explicit `retry after review`.
@@ -125,15 +125,15 @@ and the configured narration value so operators can see which is active.
   `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, verified on agy 1.6.4. Login, status,
   and quota commands keep `HOME=<profile home>`.
 - The npm package name is scoped
-  (`@SuperBypassUdinnn/opencode-antigravity-acp`); the OpenCode plugin id
-  remains `opencode-antigravity-acp`, and the two plugins must not be installed
+  (`opencode-antigravity-provider`); the OpenCode plugin id
+  remains `opencode-antigravity-provider`, and the two plugins must not be installed
   together (same provider id and command surface).
 
 ## Remote / server deployment row
 
 | Deployment element | Server host (`opencode serve`) | Connecting client |
 | --- | --- | --- |
-| Provider registration | Runs here (`antigravity-acp`) | Not applicable |
+| Provider registration | Runs here (`antigravity-provider`) | Not applicable |
 | ACP runtimes / agy children | Spawned here; `agy` must be installed and signed in | Not applicable |
 | Profile services + health/quota | Runs here; per-user credentials, no pooling | Not applicable |
 | Dashboard RPC | Served here; reachable over `--server` | Calls RPC methods (`status`, `profiles`, `settings`, `doctor`, …) |

@@ -34,7 +34,7 @@ export type { FooterQuotaBucket, FooterQuotaSnapshot }
  * or persisted.
  */
 
-const ACP_PROVIDER_ID = "antigravity-acp"
+const ACP_PROVIDER_ID = "antigravity-provider"
 const PENDING_PROFILE_STORAGE_KEY = "antigravity.pendingProfile"
 const DEFAULT_TERMINAL_WIDTH = 120
 
@@ -108,14 +108,6 @@ interface ExperimentalProviderUiRegistration {
     readonly searchText?: string
     readonly status: () => ExperimentalProviderAuthStatus
     readonly run: () => void | Promise<void>
-  }
-  readonly modelPickerAction?: {
-    readonly title: string
-    readonly bind?: string
-    readonly run: (input: {
-      readonly providerID: string
-      readonly modelID: string
-    }) => void | Promise<void>
   }
   readonly filterModel?: (input: {
     readonly providerID: string
@@ -439,7 +431,7 @@ function createPendingProfileAccessor(ctx: Plugin.Context): {
 }
 
 export const AntigravityTuiPlugin = {
-  id: "opencode-antigravity-acp",
+  id: "opencode-antigravity-provider",
   setup(ctx) {
     const rpc: RpcClient<typeof AntigravityDashboardRpc> = ctx.client.rpc(AntigravityDashboardRpc)
     const location = ctx.location === undefined ? { directory: "" } : { directory: ctx.location.directory }
@@ -729,6 +721,7 @@ export const AntigravityTuiPlugin = {
       location,
       currentSessionID: currentSessionID(),
       dialogTheme: resolveDialogCardTheme(ctx.theme),
+      hostKind: getExperimentalProviderUi(ctx) !== undefined ? "fork" : undefined,
       openUrl: openUrlInBrowser,
       copyText: copyTextToClipboard,
       pendingProfile: {
@@ -1008,7 +1001,7 @@ export const AntigravityTuiPlugin = {
         providerID: ACP_PROVIDER_ID,
         auth: {
           id: ACP_PROVIDER_ID,
-          name: "Antigravity (ACP)",
+          name: "Antigravity",
           category: "Popular",
           searchText: "antigravity agy gemini google acp account",
           status: () => {
@@ -1020,12 +1013,6 @@ export const AntigravityTuiPlugin = {
           },
           run: async () => {
             await showAccounts(makeDashboardContext())
-          },
-        },
-        modelPickerAction: {
-          title: "switch account",
-          run: async () => {
-            await showQuickAccountPicker(makeDashboardContext())
           },
         },
         filterModel: ({ providerID, modelID, sessionID }) => {
@@ -1129,10 +1116,10 @@ export const AntigravityTuiPlugin = {
       commands: [
         {
           id: "antigravity.dashboard",
-          title: "Antigravity account dashboard",
+          title: "Antigravity dashboard",
           group: "Antigravity",
           palette: true,
-          slash: { name: "antigravity", aliases: ["ag"] },
+          slash: { name: "ag", aliases: ["antigravity"] },
           run: async (input) => {
             const normalized = input?.trim().toLowerCase()
             if (normalized === "account" || normalized === "profile") {
@@ -1147,14 +1134,14 @@ export const AntigravityTuiPlugin = {
           title: "Switch Antigravity account",
           group: "Antigravity",
           palette: true,
-          slash: { name: "ag-profile", aliases: ["antigravity-profile"] },
+          slash: { name: "ag-account", aliases: ["antigravity-account"] },
           run: async () => {
             await showQuickAccountPicker(makeDashboardContext())
           },
         },
         {
           id: "antigravity.quota",
-          title: "Antigravity quota",
+          title: "Check Antigravity quota",
           group: "Antigravity",
           palette: true,
           slash: { name: "ag-quota", aliases: ["antigravity-quota"] },
