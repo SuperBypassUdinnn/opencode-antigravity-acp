@@ -218,6 +218,8 @@ Minimal example (`$XDG_CONFIG_HOME/opencode/antigravity.json`):
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Stock upstream vs. fork capability matrix and measured versions |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common `agy` ACP, login, MCP transport, and Doctor diagnostics |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Architecture overview and topic deep-dives (`docs/architecture/`) |
+| [docs/VERIFICATION.md](docs/VERIFICATION.md) | Verification policy, pipeline gates, and verify-once cache |
+| [GLOSSARY.md](GLOSSARY.md) | Canonical domain terminology and glossary contract |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | Migrating from legacy `opencode-antigravity-auth` / Config v2 to v3 |
 | [docs/CREDITS.md](docs/CREDITS.md) | Attribution, upstream OpenCode issues/PRs, and ecosystem references |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
