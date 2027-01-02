@@ -257,6 +257,11 @@ type ThemeSurfaceLike = {
   readonly text?: {
     readonly base?: Plugin.Context["theme"]["text"]["muted"]
     readonly muted?: Plugin.Context["theme"]["text"]["muted"]
+    readonly feedback?: {
+      readonly warning?: {
+        readonly base?: Plugin.Context["theme"]["text"]["muted"]
+      }
+    }
     readonly action?: {
       readonly primary?: {
         readonly focused?: Plugin.Context["theme"]["text"]["muted"]
@@ -295,6 +300,7 @@ function resolveDialogCardTheme(theme: Plugin.Context["theme"] | undefined): Dia
   return {
     textBase: surface?.text?.base,
     textMuted: surface?.text?.muted,
+    textWarning: surface?.text?.feedback?.warning?.base ?? theme.text?.feedback?.warning?.base,
     footerBg: surface?.background?.raised?.high,
     actionPrimaryBg: surface?.background?.action?.primary?.focused,
     actionPrimaryText: surface?.text?.action?.primary?.focused,
