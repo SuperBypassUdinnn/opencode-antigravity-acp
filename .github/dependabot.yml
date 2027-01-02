@@ -9,3 +9,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      opencode-sdk:
+        patterns:
+          - "@opencode/*"
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
+    ignore:
+      - dependency-name: "solid-js"
+        update-types:
+          - "version-update:semver-major"
