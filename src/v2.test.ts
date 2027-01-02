@@ -424,6 +424,16 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
     expect(String(deps.configDirectory)).toMatch(/opencode$/)
   })
 
+  it("wires languageModelBridge and onSaved into SettingsService", async () => {
+    await host()
+    const deps = settingsServiceDeps[0]!
+    expect(deps.hostCapabilities).toBeDefined()
+    expect((deps.hostCapabilities as Record<string, unknown>).languageModelBridge).toBe(true)
+    expect(typeof deps.onSaved).toBe("function")
+    // onSaved refreshes the live config (no throw on invocation).
+    await (deps.onSaved as () => unknown)()
+  })
+
   it("does not register the native google provider", async () => {
     const adapter = await host()
     // provider.transform was called; the editor's get/update for "google" should not have been invoked

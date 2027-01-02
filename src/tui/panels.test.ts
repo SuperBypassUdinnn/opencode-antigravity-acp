@@ -455,8 +455,8 @@ describe("formatDoctorReport", () => {
           bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 },
           diagnostic: "override clamped",
         },
-        toolParts: { mode: "narration", narration: "summary" },
-        expose: { enabled: false, allowlist: [], bridgeInjected: false, capabilities: [] },
+        toolParts: { mode: "narration", provider: "narration", displaySetting: "auto", narration: "summary" },
+        expose: { enabled: false, allowlist: [], bridgeInjected: false, capabilities: [], executionMode: "unavailable" },
         mcp: {
           transport: "native",
           bridge: { active: false, surfaces: [], degraded: false, missingHostApis: [] },
@@ -489,8 +489,55 @@ describe("formatDoctorReport", () => {
     expect(output).toContain("Incident (runtime): spawn warning")
     expect(output).toContain("https://example.com/incident")
     expect(output).toContain("copy-only")
-    expect(output).toContain("Tool exposure: disabled")
+    expect(output).toContain("Tool parts: narration (narration)")
+    expect(output).toContain("Tool expose: unavailable")
     expect(output).toContain("MCP transport: native")
+  })
+
+  it("reports native tool parts via aisdk-v3 and round-trip expose on stock 2.7.0+ hosts", () => {
+    const output = formatDoctorReport(
+      {
+        agy: { path: "/usr/bin/agy", reachable: true },
+        acp: { available: true, capabilities: [] },
+        activeProfile: undefined,
+        benches: [],
+        config: { usable: true, diagnostics: [], ignoredKeys: [], provenance: {} },
+        deid: {
+          integration: false,
+          mode: "partial",
+          active: false,
+          vaultDetected: false,
+          vaultReadable: false,
+          hooks: [],
+          diagnostics: [],
+          strict: {
+            denyRulesArmed: false,
+            mediaListSource: "off",
+            mediaExtensionCount: 0,
+            inboundScan: "off",
+          },
+        },
+        migrationBackups: [],
+        legacyArtifacts: [],
+        compaction: { configured: "opencode-managed", bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },
+        toolParts: { mode: "native", provider: "aisdk-v3", displaySetting: "auto", narration: "summary" },
+        expose: { enabled: true, allowlist: [], bridgeInjected: false, capabilities: [], executionMode: "round-trip" },
+        mcp: {
+          transport: "native",
+          bridge: { active: false, surfaces: [], degraded: false, missingHostApis: [] },
+          ignoredHomeMirrorEntries: [],
+          customRootWarnings: [],
+          mirrorDiagnostics: [],
+          reloadFailures: [],
+        },
+        staleSessionMappings: [],
+        renameWarnings: [],
+        incidents: [],
+      },
+      now,
+    )
+    expect(output).toContain("Tool parts: native (aisdk-v3)")
+    expect(output).toContain("Tool expose: round-trip")
   })
 
   it("falls back to the short account ID when no active account email is attached", () => {
@@ -2676,8 +2723,8 @@ describe("restored regression suites (panels)", () => {
         migrationBackups: [],
         legacyArtifacts: [],
         compaction: { configured: "85%", bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },
-        toolParts: { mode: "narration", narration: "summary" },
-        expose: { enabled: true, allowlist: ["local-capability"], bridgeInjected: true, capabilities: ["local-capability"] },
+        toolParts: { mode: "narration", provider: "narration", displaySetting: "auto", narration: "summary" },
+        expose: { enabled: true, allowlist: ["local-capability"], bridgeInjected: true, capabilities: ["local-capability"], executionMode: "direct" },
         mcp: {
           transport: "native",
           bridge: { active: false, surfaces: [], degraded: false, missingHostApis: [] },
@@ -2692,7 +2739,8 @@ describe("restored regression suites (panels)", () => {
       },
       now,
     )
-    expect(output).toContain("Tool exposure: enabled (bridge injected)")
+    expect(output).toContain("Tool parts: narration (narration)")
+    expect(output).toContain("Tool expose: direct (bridge injected)")
     expect(output).toContain("capabilities: local-capability")
     expect(output).toContain("Allowlist: local-capability")
     expect(output).toContain("MCP transport: native")

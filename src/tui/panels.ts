@@ -34,7 +34,7 @@ export const PLUGIN_REPO_URL = "https://github.com/SuperBypassUdinnn/opencode-an
 export const FORK_REPO_URL = "https://github.com/SuperBypassUdinnn/opencode"
 export const FORK_RELEASES_URL = "https://github.com/SuperBypassUdinnn/opencode/releases/latest"
 const UPSTREAM_FORK_NOTICE =
-  "Running on stock OpenCode. Upgrade to the OpenCode fork for native tool cards, MCP bridge, and live cache state: select Upgrade to Fork above."
+  "Running on stock OpenCode. The fork adds structured edit diff cards, progressive mid-turn usage, zero-round-trip ctx.session.tool plus MCP resources/prompts, interactive question forms, shadow subagent sessions, and the live cache-state footer badge: select Upgrade to Fork above."
 
 /** Five core dashboard areas in display order (Migrate lives in Doctor when needed). */
 export const DASHBOARD_AREAS: ReadonlyArray<{ id: Exclude<DashboardArea, "fork-upgrade">; label: string; description: string }> = [
@@ -820,7 +820,7 @@ export function dashboardMenuOptions(status: DashboardStatus): { title: string; 
     options.push({
       title: "Upgrade to Fork",
       value: "fork-upgrade",
-      description: "Switch from stock OpenCode to the fork for native tool cards, MCP bridge, and live cache state",
+      description: "Switch from stock OpenCode to the fork for structured edit diffs, progressive mid-turn usage, zero-round-trip host tools and MCP resources/prompts, interactive question forms, shadow subagents, and the live cache-state badge",
     })
   }
   return options
@@ -911,14 +911,15 @@ export function formatForkUpgradeGuide(): string[] {
     "Upgrade to the OpenCode fork (read-only guide)",
     "",
     "You are currently running stock upstream OpenCode. This plugin works out of",
-    "the box on stock OpenCode (text narration + native MCP), and unlocks the full",
-    "experience on the OpenCode fork:",
+    "the box on stock OpenCode (native tool cards via the aisdk-v3 language model",
+    "path and host-tool bridging through the round-trip adapter), and the fork adds:",
     "",
-    "  - Native display-only tool cards with minimal unified diffs",
-    "  - Single-owner loopback MCP bridge (tools, resources, prompts)",
-    "  - Live session cache state labels (warm / cold · reason) without new turns",
-    "  - Read-only shadow subagent sessions and compaction epoch tracking",
-    "  - Native /auth and /models account integration + interactive question forms",
+    "  - Structured edit diff cards with minimal unified diffs",
+    "  - Progressive mid-turn token usage updates",
+    "  - Zero-round-trip ctx.session.tool execution plus MCP resources and prompts (ctx.mcp)",
+    "  - Interactive question forms (ctx.session.form)",
+    "  - Read-only shadow subagent sessions (ctx.session.shadow)",
+    "  - Live session cache-state labels in the footer badge",
     "",
     `Fork repository: ${FORK_REPO_URL}`,
     `Latest releases: ${FORK_RELEASES_URL}`,
@@ -2420,7 +2421,8 @@ export function formatDoctorReport(report: DoctorReport, collectedAt?: number): 
     lines.push(`Incident (${incident.scope}): ${incident.message}${incident.appealUrl ? ` appeal: ${incident.appealUrl}` : ""}`)
   }
   const expose = report.expose
-  lines.push(`Tool exposure: ${expose.enabled ? "enabled" : "disabled"}${expose.bridgeInjected ? " (bridge injected)" : ""}${expose.capabilities.length > 0 ? ` capabilities: ${expose.capabilities.join(", ")}` : ""}`)
+  lines.push(`Tool parts: ${report.toolParts.mode} (${report.toolParts.provider ?? "narration"})`)
+  lines.push(`Tool expose: ${expose.executionMode ?? "unavailable"}${expose.bridgeInjected ? " (bridge injected)" : ""}${expose.capabilities.length > 0 ? ` capabilities: ${expose.capabilities.join(", ")}` : ""}`)
   if (expose.allowlist.length > 0) {
     lines.push(`Allowlist: ${expose.allowlist.join(", ")}`)
   }

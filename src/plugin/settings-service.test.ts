@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_CONFIG, SETTINGS, type AntigravityConfig } from "./config/registry";
+import { DEFAULT_CONFIG, SETTINGS, type AntigravityConfig, type SettingKey } from "./config/registry";
 import { writeUserConfig } from "./config/writer";
 import { SettingsService } from "./settings-service";
 
@@ -405,6 +405,36 @@ describe("SettingsService.save", () => {
     service.clearRestartPending();
     expect((await service.list()).settings.find((s) => s.key === "acp_sandbox")!.restartPending).toBe(false);
   });
+
+  it("never marks Tier 1 keys restartPending, marks Tier 2/3 keys, and invokes onSaved", async () => {
+    const savedKeys: string[] = [];
+    const f = createFixture();
+    const service = new SettingsService({
+      directory: f.directory,
+      configDirectory: f.configDir,
+      env: f.env,
+      markRestartPending: (keys: string[]) => {
+        f.restartPendingKeys.push(...keys);
+      },
+      onSaved: (keys: SettingKey[]) => {
+        savedKeys.push(...keys);
+      },
+    });
+
+    await service.save({ updates: { acp_tool_display: "native" }, confirmRisky: false });
+    await service.save({ updates: { debug: true }, confirmRisky: false });
+    await service.save({ updates: { acp_idle_ms: 120000 }, confirmRisky: false });
+
+    // Tier 1 (acp_tool_display, debug) never mark restartPending; Tier 3 spawn key acp_idle_ms does.
+    expect(f.restartPendingKeys).toEqual(["acp_idle_ms"]);
+    expect(savedKeys).toEqual(["acp_tool_display", "debug", "acp_idle_ms"]);
+
+    const list = await service.list();
+    const byKey = new Map(list.settings.map((s) => [s.key, s]));
+    expect(byKey.get("acp_tool_display")!.restartPending).toBe(false);
+    expect(byKey.get("debug")!.restartPending).toBe(false);
+    expect(byKey.get("acp_idle_ms")!.restartPending).toBe(true);
+  });
 });
 
 describe("SettingsService.migrate", () => {
@@ -678,5 +708,70 @@ describe("SettingsService host capability locks", () => {
     const shadow = settings.find((s) => s.key === "acp_subagent_shadow_sessions")!;
     expect(shadow.locked).toBeUndefined();
     expect(shadow.editable).toBe(true);
+  });
+
+  it("unlocks bridge settings on stock 2.7.0+ hosts with the language model bridge", async () => {
+    const f = createFixture();
+    const service = new SettingsService({
+      directory: f.directory,
+      configDirectory: f.configDir,
+      env: f.env,
+      hostCapabilities: {
+        sessionTool: false,
+        mcpHost: false,
+        toolPart: false,
+        shadowSession: false,
+        languageModelBridge: true,
+      },
+    });
+
+    const { settings } = await service.list();
+    const byKey = new Map(settings.map((s) => [s.key, s]));
+
+    for (const key of [
+      "acp_tool_expose",
+      "acp_tool_expose_allowlist",
+      "acp_native_subagent_guard",
+      "acp_native_subagent_allowlist",
+      "acp_native_shell_guard",
+      "acp_native_shell_allowlist",
+    ]) {
+      const view = byKey.get(key as SettingKey)!;
+      expect(view.editable).toBe(true);
+      expect(view.locked).toBeUndefined();
+      expect(view.hostNote).toContain("round-trip bridge");
+    }
+
+    const transport = byKey.get("acp_mcp_transport")!;
+    expect(transport.editable).toBe(true);
+    expect(transport.locked).toBeUndefined();
+    expect(transport.lockedValues).toBeUndefined();
+    expect(transport.hostNote).toContain("tools-only");
+
+    const narration = byKey.get("acp_tool_narration")!;
+    expect(narration.hostNote).toContain("Native tool parts are active on this host");
+    expect(narration.hostNote).toContain("override text narration");
+
+    const shadow = byKey.get("acp_subagent_shadow_sessions")!;
+    expect(shadow.editable).toBe(false);
+    expect(shadow.locked).toBe(true);
+    expect(shadow.lockedReason).toContain("ctx.session.shadow");
+  });
+
+  it("allows saving acp_mcp_transport=bridge on stock hosts with the language model bridge", async () => {
+    const f = createFixture();
+    const service = new SettingsService({
+      directory: f.directory,
+      configDirectory: f.configDir,
+      env: f.env,
+      hostCapabilities: { sessionTool: false, mcpHost: false, toolPart: false, languageModelBridge: true },
+    });
+
+    const result = await service.save({
+      updates: { acp_mcp_transport: "bridge" },
+      confirmRisky: false,
+    });
+    expect(result.ok).toBe(true);
+    expect(f.readConfig().acp_mcp_transport).toBe("bridge");
   });
 });

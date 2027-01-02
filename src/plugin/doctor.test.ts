@@ -78,6 +78,7 @@ function baseInput(home: string, directory: string, overrides: Partial<{
   legacyAccountsStatus: LegacyAccountsResult
   mcpHost: unknown
   mcpBridgeStatus: McpBridgeRuntimeStatus
+  languageModelBridge?: boolean
 }> = {}) {
   const paths = resolvePluginPaths(injectedEnv(home), home)
   return {
@@ -89,6 +90,7 @@ function baseInput(home: string, directory: string, overrides: Partial<{
     healthStore: makeHealthStore(overrides.healthStore ?? {}),
     host: overrides.host ?? undefined,
     mcpHost: overrides.mcpHost,
+    languageModelBridge: overrides.languageModelBridge,
     probeAgy: overrides.probeAgy ?? baseProbeAgy,
     legacyAccountsStatus: overrides.legacyAccountsStatus,
     mcpBridgeStatus: overrides.mcpBridgeStatus,
@@ -382,6 +384,7 @@ describe("collectDoctorReport expose", () => {
       bridgeInjected: false,
       capabilities: [],
       hostToolExecuteSupported: false,
+      executionMode: "unavailable",
     })
   })
 
@@ -400,6 +403,7 @@ describe("collectDoctorReport expose", () => {
       bridgeInjected: false,
       capabilities: [],
       hostToolExecuteSupported: false,
+      executionMode: "unavailable",
     })
   })
 
@@ -418,6 +422,7 @@ describe("collectDoctorReport expose", () => {
       bridgeInjected: false,
       capabilities: [],
       hostToolExecuteSupported: false,
+      executionMode: "unavailable",
     })
   })
 
@@ -445,6 +450,7 @@ describe("collectDoctorReport expose", () => {
       bridgeInjected: true,
       capabilities: [],
       hostToolExecuteSupported: true,
+      executionMode: "direct",
       presets: ["preset:v1"],
     })
   })
@@ -464,6 +470,56 @@ describe("collectDoctorReport expose", () => {
     expect(report.expose.hostToolExecuteSupported).toBe(false)
     expect(report.expose.bridgeInjected).toBe(false)
     expect(report.expose.presets).toEqual(["preset:v1"])
+    expect(report.expose.diagnostic).toContain("ctx.session.tool")
+  })
+
+  it("reports aisdk-v3 native mode and round-trip expose on stock 2.7.0+ hosts with the language model bridge", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const configDir = join(home, ".config", "opencode")
+    mkdirSync(configDir, { recursive: true })
+    writeJson(join(configDir, "antigravity.json"), {
+      acp_tool_expose: true,
+      acp_tool_expose_allowlist: ["preset:v1"],
+      acp_tool_display: "auto",
+      acp_tool_narration: "full",
+    })
+
+    const report = await collectDoctorReport(baseInput(home, directory, { languageModelBridge: true }))
+
+    expect(report.toolParts).toEqual({
+      mode: "native",
+      provider: "aisdk-v3",
+      displaySetting: "auto",
+      narration: "full",
+    })
+    expect(report.expose.executionMode).toBe("round-trip")
+    expect(report.expose.hostToolExecuteSupported).toBe(true)
+    // The round-trip bridge satisfies host-tool execution, so no bridging
+    // unavailable diagnostic is raised on stock hosts.
+    expect(report.expose.diagnostic).toBeUndefined()
+  })
+
+  it("reports narration mode and unavailable expose on stock hosts without the language model bridge", async () => {
+    const home = makeRoot()
+    const directory = makeRoot()
+    const configDir = join(home, ".config", "opencode")
+    mkdirSync(configDir, { recursive: true })
+    writeJson(join(configDir, "antigravity.json"), {
+      acp_tool_expose: true,
+      acp_tool_expose_allowlist: ["preset:v1"],
+    })
+
+    const report = await collectDoctorReport(baseInput(home, directory))
+
+    expect(report.toolParts).toEqual({
+      mode: "narration",
+      provider: "narration",
+      displaySetting: "auto",
+      narration: "summary",
+    })
+    expect(report.expose.executionMode).toBe("unavailable")
+    expect(report.expose.hostToolExecuteSupported).toBe(false)
     expect(report.expose.diagnostic).toContain("ctx.session.tool")
   })
 })

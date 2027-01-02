@@ -951,11 +951,18 @@ export const AntigravityV2Plugin = Plugin.define({
       configDirectory: paths.configDir,
       env: process.env,
       resolveBuiltinHome,
+      // Saving any Tier 1 setting via /ag -> Settings immediately refreshes the
+      // live config so childRegistry.setLimit and policy-enforcer state sync
+      // take effect synchronously on the next turn.
+      onSaved: () => {
+        liveConfig.refresh()
+      },
       hostCapabilities: {
         sessionTool: sessionToolAPI !== undefined,
         mcpHost: mcpHostDetection.available,
         toolPart: toolPartAPI !== undefined,
         shadowSession: shadowSessionApi !== undefined,
+        languageModelBridge: languageModelHookAvailable,
       },
     })
     const emptyDoctorReport = (): DoctorReport => {
@@ -980,13 +987,19 @@ export const AntigravityV2Plugin = Plugin.define({
         migrationBackups: [],
         legacyArtifacts: [],
         compaction: { configured: "opencode-managed", bounds: { percentMin: 50, percentMax: 95, tokenFloor: 131072 } },
-        toolParts: { mode: "narration", narration: acpConfig.acp_tool_narration },
+        toolParts: {
+          mode: "narration",
+          provider: "narration",
+          displaySetting: acpConfig.acp_tool_display,
+          narration: acpConfig.acp_tool_narration,
+        },
         expose: {
           enabled: false,
           allowlist: [],
           bridgeInjected: false,
           capabilities: [],
           hostToolExecuteSupported: sessionToolAPI !== undefined,
+          executionMode: sessionToolAPI !== undefined ? "direct" : "unavailable",
         },
         mcp: {
           transport: mcpTransport,
@@ -1039,6 +1052,7 @@ export const AntigravityV2Plugin = Plugin.define({
         mcpHost: ctx.mcp,
         probeAgy,
         legacyAccountsStatus: legacyAccounts,
+        languageModelBridge: languageModelHookAvailable,
         // Snapshot of the runtime bridge status: copy arrays so Doctor
         // collection stays read-only even if the status is later mutated.
         mcpBridgeStatus:
