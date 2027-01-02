@@ -14,7 +14,7 @@ in-place compaction, and a single-owner MCP bridge.
 [Quick Start](#quick-start) · [Features](#features) · [Stock OpenCode vs. Fork](#stock-opencode-vs-opencode-fork) · [Commands](#commands-and-tui-dashboard) · [Configuration (`SETTINGS.md`)](docs/SETTINGS.md) · [Multi-Account](docs/MULTI-ACCOUNT.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Credits](docs/CREDITS.md)
 
 <p align="center">
-  <img src="docs/assets/dashboard-preview.svg" alt="opencode-antigravity-provider TUI Dashboard and Footer Preview" width="820" />
+  <img src="docs/assets/dashboard-preview.png" alt="opencode-antigravity-provider TUI Dashboard Preview" width="602" />
 </p>
 
 ## Why ACP-Only?
@@ -74,8 +74,8 @@ Then point `"plugins"` at the absolute checkout path and restart OpenCode.
 
 ### 2. Sign In to an Account
 
-Restart OpenCode, then run **`/ag`** (or **`/antigravity`**) and open
-**Accounts -> Add account...**.
+Restart OpenCode, then run **`/ag`** (or **`/antigravity`**), open
+**Accounts**, and press **`ctrl+g`** to add an account.
 
 The login card opens the Google sign-in URL in your browser (with one-key copy
 fallback for headless/SSH machines), completes `agy login --no-browser` inside an
