@@ -9,7 +9,9 @@ import {
   PROMPT_CHARS_PER_TOKEN,
   PROMPT_TOKENS_PER_IMAGE,
   clampOccupancyPromptTokens,
+  diffStepUsage,
   estimatePromptTokens,
+  hasUsageAdvanced,
   resolveTurnUsage,
 } from "./turn-usage"
 import type { AcpUsageTokens } from "./types"
@@ -92,16 +94,64 @@ describe("turn-usage", () => {
       .toEqual({ promptTokens: 50, cachedContentTokens: 0, outputTokens: 0, thoughtTokens: 0, totalTokens: 50 })
   })
 
-  it("ignores cumulative multi-step totals", () => {
+  it("scales cumulative multi-step output and thought totals to occupancy without spiking totalTokens", () => {
     const out = resolveTurnUsage({
       modelId: "gemini-helium-medium",
       occupancy: { used: 281_507, size: 1_048_576 },
       promptEstimateTokens: 100,
       usage: { inputTokens: 0, outputTokens: 39_420, thoughtTokens: 7_853, cachedReadTokens: 12_678_526, cachedWriteTokens: 0, totalTokens: 12_725_799 },
     })
-    expect(out.promptTokens).toBe(281_507)
-    expect(out.cachedContentTokens).toBe(281_507)
-    expect(out.totalTokens).toBe(281_507 + 39_420 + 7_853)
+    expect(out.totalTokens).toBe(281_507)
+    expect(out.outputTokens).toBe(875)
+    expect(out.thoughtTokens).toBe(174)
+    expect(out.promptTokens).toBe(281_507 - 875 - 174)
+    expect(out.cachedContentTokens).toBe(out.promptTokens)
+  })
+
+  it("uses exact final-step delta from lastStepUsage without double-counting thoughts or output included in used", () => {
+    const step1: AcpUsageTokens = {
+      inputTokens: 12_102, outputTokens: 322, thoughtTokens: 279,
+      cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 12_424,
+    }
+    const step2: AcpUsageTokens = {
+      inputTokens: 14_668, outputTokens: 377, thoughtTokens: 313,
+      cachedReadTokens: 9_885, cachedWriteTokens: 0, totalTokens: 24_930,
+    }
+    expect(hasUsageAdvanced(step2, step1)).toBe(true)
+    expect(hasUsageAdvanced(step2, step2)).toBe(false)
+
+    const delta = diffStepUsage(step2, step1)
+    expect(delta).toEqual({
+      inputTokens: 2_566, outputTokens: 55, thoughtTokens: 34,
+      cachedReadTokens: 9_885, cachedWriteTokens: 0, totalTokens: 12_506,
+    })
+
+    const out = resolveTurnUsage({
+      modelId: "gemini-4-neon",
+      occupancy: { used: 12_506, size: 1_048_576 },
+      promptEstimateTokens: 100,
+      usage: step2,
+      lastStepUsage: delta,
+    })
+    expect(out).toEqual({
+      promptTokens: 12_451,
+      cachedContentTokens: 9_885,
+      outputTokens: 21,
+      thoughtTokens: 34,
+      totalTokens: 12_506,
+    })
+  })
+
+  it("treats non-monotonic turnUsage snapshots as already per-step in diffStepUsage", () => {
+    const prev: AcpUsageTokens = {
+      inputTokens: 12_102, outputTokens: 322, thoughtTokens: 279,
+      cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 12_424,
+    }
+    const perStep: AcpUsageTokens = {
+      inputTokens: 2_566, outputTokens: 55, thoughtTokens: 34,
+      cachedReadTokens: 9_885, cachedWriteTokens: 0, totalTokens: 12_506,
+    }
+    expect(diffStepUsage(perStep, prev)).toEqual(perStep)
   })
 
   it("counts serialized tool parts and nested functionResponse images in estimatePromptTokens", () => {
