@@ -35,7 +35,14 @@
  */
 import type { AcpTurnResult, AcpUpdate, AcpUsageTokens } from "./types"
 import type { AcpToolNarrationMode } from "./dialect"
-import { formatToolFailure, formatToolNarration, toolFailureStatus } from "./dialect"
+import { toolFailureStatus } from "./dialect"
+import {
+  formatStructuredToolFailure,
+  formatStructuredToolNarration,
+  hasIdentityFields,
+  resolveToolNarrationIdentity,
+  type ResolvedToolNarrationIdentity,
+} from "./tool-display"
 import type { AcpToolCallObservation, AcpToolContentBlock, AcpToolContentChunk } from "./ports"
 import { clampOccupancyPromptTokens, diffStepUsage, hasUsageAdvanced, resolveTurnUsage } from "./turn-usage"
 import type { VerifiedWindow } from "./verified-window"
@@ -158,8 +165,6 @@ export class SseSynthesizer {
   private lastAttributedUsed = 0
   private prevCumulativeTurnUsage: AcpUsageTokens | undefined
   private lastCumulativeTurnUsage: AcpUsageTokens | undefined
-  private lastTitle: string | undefined
-  private lastStatus: string | undefined
   private toolNarration: AcpToolNarrationMode = "summary"
   // Tool-call keys (agy tool-call id, falling back to title then status)
   // already narrated in summary mode, so each call emits exactly one line.
@@ -170,6 +175,13 @@ export class SseSynthesizer {
   // Keys whose failure line was already emitted, so a failure is reported
   // once per call even when several failed status updates arrive.
   private reportedFailureKeys = new Set<string>()
+  // Per-turn resolved narration identity keyed by tool call id, so sparse
+  // tool_call_update frames retain the canonical name and target.
+  private toolIdentities = new Map<string, ResolvedToolNarrationIdentity>()
+  // Full-mode transitions already emitted this turn, keyed by
+  // `${callKey}\0${status}`, so distinct calls with identical title + status
+  // are never deduplicated away.
+  private seenFullTransitions = new Set<string>()
   // Per-turn epoch incremented on start()/cancel() so late observation
   // callbacks from a prior turn cannot affect the current turn.
   private generation = 0
@@ -272,11 +284,11 @@ export class SseSynthesizer {
     this.lastAttributedUsed = 0
     this.prevCumulativeTurnUsage = undefined
     this.lastCumulativeTurnUsage = undefined
-    this.lastTitle = undefined
-    this.lastStatus = undefined
     this.seenCallKeys.clear()
     this.startedToolIds.clear()
     this.reportedFailureKeys.clear()
+    this.toolIdentities.clear()
+    this.seenFullTransitions.clear()
     this.finished = false
     this.cancelled = false
     this.streamClosed = false
@@ -323,15 +335,12 @@ export class SseSynthesizer {
         // attributed to this turn (spec 7.1.1).
         this.outputProduced = true
         const rawInput = u.update["rawInput"]
-        let toolSummary: string | undefined
         let rawInputRecord: Record<string, unknown> | undefined
         if (rawInput !== null && typeof rawInput === "object") {
-          const record = rawInput as Record<string, unknown>
-          rawInputRecord = record
-          if (typeof record.toolSummary === "string") {
-            toolSummary = record.toolSummary
-          }
+          rawInputRecord = rawInput as Record<string, unknown>
         }
+        const kind = u.update["kind"]
+        const kindStr = typeof kind === "string" ? kind : undefined
         const title = u.update["title"]
         const status = u.update["status"]
         const titleStr = typeof title === "string" ? title : undefined
@@ -354,18 +363,18 @@ export class SseSynthesizer {
           : undefined
         const rawOutput =
           u.update["rawOutput"] !== undefined ? u.update["rawOutput"] : u.update["output"]
-        const call = { title: titleStr, status: statusStr, toolSummary }
+        const call: AcpToolCallObservation = {
+          toolCallId: toolCallIdStr ?? idStr ?? "",
+          ...(nameStr !== undefined ? { name: nameStr } : {}),
+          ...(kindStr !== undefined ? { kind: kindStr } : {}),
+          ...(titleStr !== undefined ? { title: titleStr } : {}),
+          ...(statusStr !== undefined ? { status: statusStr } : {}),
+          ...(rawInputRecord !== undefined ? { rawInput: rawInputRecord } : {}),
+          ...(contentChunks !== undefined ? { content: contentChunks } : {}),
+          ...(rawOutput !== undefined ? { rawOutput } : {}),
+        }
 
         if (this.onToolObservation) {
-          const observation: AcpToolCallObservation = {
-            toolCallId: toolCallIdStr ?? idStr ?? "",
-            ...(nameStr !== undefined ? { name: nameStr } : {}),
-            ...(titleStr !== undefined ? { title: titleStr } : {}),
-            ...(statusStr !== undefined ? { status: statusStr } : {}),
-            ...(rawInputRecord !== undefined ? { rawInput: rawInputRecord } : {}),
-            ...(contentChunks !== undefined ? { content: contentChunks } : {}),
-            ...(rawOutput !== undefined ? { rawOutput } : {}),
-          }
           const gen = this.generation
           const effectiveToolId = toolCallIdStr ?? idStr
           const shouldGate =
@@ -410,7 +419,7 @@ export class SseSynthesizer {
               })
             }
 
-            void this.onToolObservation(observation)
+            void this.onToolObservation(call)
               .then((displayed) => {
                 if (gen !== this.generation || this.cancelled || this.streamClosed) {
                   release()
@@ -436,7 +445,7 @@ export class SseSynthesizer {
 
           // Non-gated observation (narration mode, id-less call, or update to
           // an already-started tool call): keep streaming unblocked.
-          void this.onToolObservation(observation)
+          void this.onToolObservation(call)
             .then((displayed) => {
               if (displayed || gen !== this.generation || this.cancelled || this.streamClosed) return
               this.narrateToolCall(call, toolCallIdStr, idStr, true)
@@ -512,25 +521,37 @@ export class SseSynthesizer {
    * hosts) or when the host refused to display the call as a tool part.
    */
   private narrateToolCall(
-    call: { title?: string; status?: string; toolSummary?: string },
+    observation: AcpToolCallObservation,
     toolCallIdStr: string | undefined,
     idStr: string | undefined,
     emit: boolean | ((line: string) => void) = false,
   ): void {
-    const statusStr = call.status
-    const titleStr = call.title
-
     if (this.toolNarration === "off") {
       return
     }
 
+    const statusStr = observation.status
+    const callKey = toolCallIdStr ?? idStr ?? observation.title ?? statusStr
+    if (callKey === undefined) {
+      return
+    }
+
+    // Resolve (or reuse) the per-call identity so sparse tool_call_update
+    // frames retain the canonical name and target (Review Focus #1).
+    const prior = this.toolIdentities.get(callKey)
+    const resolved = resolveToolNarrationIdentity(observation)
+    const identity = prior && !hasIdentityFields(observation) ? prior : resolved
+    this.toolIdentities.set(callKey, identity)
+
     if (this.toolNarration === "full") {
-      if (titleStr === this.lastTitle && statusStr === this.lastStatus) {
+      // Dedup strictly per (call, status) so two distinct calls with
+      // identical title + status are never dropped.
+      const transitionKey = `${callKey}\0${statusStr ?? ""}`
+      if (this.seenFullTransitions.has(transitionKey)) {
         return
       }
-      this.lastTitle = titleStr
-      this.lastStatus = statusStr
-      const narration = formatToolNarration(call, "full")
+      this.seenFullTransitions.add(transitionKey)
+      const narration = formatStructuredToolNarration(observation, "full", identity)
       if (narration) {
         this.enqueueNarrationLine(narration, emit)
       }
@@ -540,32 +561,28 @@ export class SseSynthesizer {
     // summary mode: one narration line per tool call, keyed by the agy
     // toolCallId (the live wire field) with id as fallback, then title,
     // then status; updates with no derivable key are skipped.
-    const key = toolCallIdStr ?? idStr ?? titleStr ?? statusStr
-    if (key === undefined) {
-      return
-    }
-    if (this.seenCallKeys.has(key)) {
+    if (this.seenCallKeys.has(callKey)) {
       if (
         toolFailureStatus(statusStr) &&
-        !this.reportedFailureKeys.has(key)
+        !this.reportedFailureKeys.has(callKey)
       ) {
-        this.reportedFailureKeys.add(key)
-        const failure = formatToolFailure(call)
+        this.reportedFailureKeys.add(callKey)
+        const failure = formatStructuredToolFailure(observation, identity)
         if (failure) {
           this.enqueueNarrationLine(failure, emit)
         }
       }
       return
     }
-    this.seenCallKeys.add(key)
+    this.seenCallKeys.add(callKey)
     if (toolFailureStatus(statusStr)) {
-      this.reportedFailureKeys.add(key)
-      const failure = formatToolFailure(call)
+      this.reportedFailureKeys.add(callKey)
+      const failure = formatStructuredToolFailure(observation, identity)
       if (failure) {
         this.enqueueNarrationLine(failure, emit)
       }
     } else {
-      const narration = formatToolNarration(call, "summary")
+      const narration = formatStructuredToolNarration(observation, "summary", identity)
       if (narration) {
         this.enqueueNarrationLine(narration, emit)
       }
@@ -736,6 +753,8 @@ export class SseSynthesizer {
         self.deferredQueue = []
         self.resolveFlushWaiters()
         self.controller = null
+        self.toolIdentities.clear()
+        self.seenFullTransitions.clear()
         if (!self.cancelNotified) {
           self.cancelNotified = true
           self.onCancel?.()

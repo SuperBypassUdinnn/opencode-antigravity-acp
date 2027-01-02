@@ -831,3 +831,315 @@ export function selectToolDisplay(input: {
     ? { kind: "native", gateway: input.gateway }
     : { kind: "narration", narration: input.narration }
 }
+
+/**
+ * The resolved action-aware identity of one tool call: the canonical native
+ * display name, a clear distinct target string, and the native spec used to
+ * redact input and drive detail excerpts.
+ */
+export interface ResolvedToolNarrationIdentity {
+  readonly canonicalName: string
+  readonly target: string
+  readonly spec: NativeToolSpec
+}
+
+/** True when the observation carries enough information to (re)resolve an identity. */
+export function hasIdentityFields(observation: AcpToolCallObservation): boolean {
+  return (
+    observation.name !== undefined ||
+    observation.kind !== undefined ||
+    observation.title !== undefined ||
+    observation.rawInput !== undefined
+  )
+}
+
+/** Strips the redundant leading "File " prefix agy prepends to some file titles. */
+function cleanTitle(title: string): string {
+  return title.startsWith("File ") ? title.slice(5) : title
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined
+}
+
+function asFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+/** Resolves the display path: canonical input path first, then the cleaned title. */
+function pathFrom(redacted: Record<string, unknown> | undefined, title: string): string {
+  const path = asString(redacted?.path)
+  return path !== undefined ? path : cleanTitle(title)
+}
+
+function collapseNewlines(text: string): string {
+  return text.replace(/\n/g, " | ")
+}
+
+function boundText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  return text.slice(0, Math.max(0, maxChars - 3)) + "..."
+}
+
+/**
+ * Resolves the canonical name, clear target, and native spec for one tool
+ * observation. When neither `name` nor `kind` is present the title is used as
+ * the lookup name so title-only frames still resolve cleanly.
+ */
+export function resolveToolNarrationIdentity(
+  observation: AcpToolCallObservation,
+): ResolvedToolNarrationIdentity {
+  const name = observation.name
+  const kind = observation.kind
+  const title = observation.title ?? ""
+  const lookupName = name !== undefined || kind !== undefined ? (name ?? "") : title
+  const spec = mapToolForDisplay(lookupName, kind)
+  const canonicalName = spec.name
+  const redacted = redactInput(observation.rawInput, spec.inputFields)
+  const target = buildTarget(spec, redacted, observation.rawInput, title)
+  return { canonicalName, target, spec }
+}
+
+function buildTarget(
+  spec: NativeToolSpec,
+  redacted: Record<string, unknown> | undefined,
+  rawInput: Record<string, unknown> | undefined,
+  title: string,
+): string {
+  switch (spec.name) {
+    case "read": {
+      const path = pathFrom(redacted, title)
+      const offset = asFiniteNumber(redacted?.offset)
+      const limit = asFiniteNumber(redacted?.limit)
+      if (offset !== undefined && limit !== undefined) {
+        return `${path} (L${offset}-${offset + limit - 1})`
+      }
+      if (offset !== undefined) {
+        return `${path} (L${offset}+)`
+      }
+      return path
+    }
+    case "write":
+    case "edit":
+      return pathFrom(redacted, title)
+    case "shell": {
+      const toolSummary = asString(rawInput?.toolSummary)
+      if (toolSummary) return toolSummary
+      const command = asString(redacted?.command)
+      if (command) return command
+      return title
+    }
+    case "grep":
+    case "glob": {
+      const pattern = asString(redacted?.pattern)
+      const path = asString(redacted?.path)
+      if (!pattern) return ""
+      return path ? `"${pattern}" in ${path}` : `"${pattern}"`
+    }
+    case "websearch": {
+      const query = asString(redacted?.query)
+      return query ? `"${query}"` : ""
+    }
+    case "webfetch":
+      return asString(redacted?.url) ?? ""
+    case "subagent": {
+      const agent = asString(redacted?.agent)
+      const description = asString(redacted?.description)
+      if (agent && description) return `(${agent}) ${description}`
+      if (description) return description
+      if (agent) return agent
+      return ""
+    }
+    case "call_mcp_tool": {
+      const server = asString(redacted?.server)
+      const tool = asString(redacted?.tool)
+      if (server && tool) return `${server}/${tool}`
+      return ""
+    }
+    case "list_resources":
+    case "read_resource": {
+      const server = asString(redacted?.server)
+      const uri = asString(redacted?.uri)
+      if (!server) return ""
+      return uri ? `${server} ${uri}` : server
+    }
+    case "todowrite": {
+      const todos = normalizeTodoInput(redacted)
+      const count = todos ? todos.todos.length : 0
+      return count > 0 ? `(${count} items)` : ""
+    }
+    case "question": {
+      const questions = redacted?.questions
+      const count = Array.isArray(questions) ? questions.length : 0
+      return count > 0 ? `(${count} questions)` : ""
+    }
+    case "manage_subagents": {
+      const action = asString(redacted?.action)
+      const agentName = asString(redacted?.agent_name)
+      if (!action) return ""
+      return agentName ? `${action} ${agentName}` : action
+    }
+    case "manage_task": {
+      const action = asString(redacted?.action)
+      const taskId = asString(redacted?.task_id)
+      if (!action) return ""
+      return taskId ? `${action} ${taskId}` : action
+    }
+    case "swarm": {
+      const action = asString(redacted?.action)
+      const name = asString(redacted?.name)
+      if (!action) return ""
+      return name ? `${action} ${name}` : action
+    }
+    case "schedule": {
+      const cron = asString(redacted?.cron_expression)
+      const duration = asFiniteNumber(redacted?.duration_seconds)
+      if (cron) return cron
+      if (duration !== undefined) return `${duration}`
+      return ""
+    }
+    case "define_subagent":
+      return asString(redacted?.name) ?? ""
+    case "send_message":
+      return asString(redacted?.recipient) ?? ""
+    case "run_workflow": {
+      const description = asString(redacted?.description)
+      const scriptPath = asString(redacted?.script_path)
+      if (description) return description
+      if (scriptPath) return scriptPath
+      return ""
+    }
+    default: {
+      const cleaned = cleanTitle(title)
+      if (cleaned !== "" && cleaned !== spec.name) return cleaned
+      return asString(rawInput?.toolSummary) ?? ""
+    }
+  }
+}
+
+/**
+ * A bounded single-line preview of tool content text, with newlines collapsed
+ * to ` | `, used for terminal-status detail and failure excerpts.
+ */
+function contentPreview(content: AcpToolCallObservation["content"] | undefined, maxChars: number): string | undefined {
+  const texts = extractTextContent(content)
+  if (texts.length === 0) return undefined
+  return boundText(collapseNewlines(texts.join(" | ")), maxChars)
+}
+
+/** Short diff line preview from diff blocks when no +/- counts are available. */
+function diffPreview(content: AcpToolCallObservation["content"] | undefined): string | undefined {
+  if (!content) return undefined
+  for (const chunk of content) {
+    if (!chunk || typeof chunk !== "object") continue
+    const text =
+      asString(chunk.text) ??
+      asString((chunk as { newText?: unknown }).newText) ??
+      asString((chunk as { oldText?: unknown }).oldText)
+    if (text) return boundText(collapseNewlines(text), 80)
+    const inner = (chunk as { content?: unknown }).content
+    if (inner && typeof inner === "object" && asString((inner as { text?: unknown }).text)) {
+      return boundText(collapseNewlines(asString((inner as { text?: unknown }).text)!), 80)
+    }
+  }
+  return undefined
+}
+
+/**
+ * Counts added (`+`) and removed (`-`) lines across diff texts, or returns a
+ * short diff preview when there are none.
+ */
+function editDetail(observation: AcpToolCallObservation): string | undefined {
+  const diffs = extractDiffs(observation.content)
+  if (diffs) {
+    let add = 0
+    let del = 0
+    for (const diff of diffs) {
+      for (const line of diff.split("\n")) {
+        if (line.startsWith("+")) add += 1
+        else if (line.startsWith("-")) del += 1
+      }
+    }
+    if (add > 0 || del > 0) return `+${add}/-${del}`
+  }
+  return diffPreview(observation.content)
+}
+
+/**
+ * Bounded detail excerpt appended on terminal statuses: diff counts for edit,
+ * a single-line checklist preview for todowrite, and a content excerpt
+ * otherwise.
+ */
+function terminalDetail(observation: AcpToolCallObservation, spec: NativeToolSpec): string | undefined {
+  if (spec.diff) return editDetail(observation)
+  if (spec.todo) {
+    const redacted = redactInput(observation.rawInput, spec.inputFields)
+    const todos = normalizeTodoInput(redacted)
+    if (todos) return boundText(collapseNewlines(formatTodoOutput(todos.todos)), 200)
+    return undefined
+  }
+  return contentPreview(observation.content, 200)
+}
+
+function narrationLine(identity: ResolvedToolNarrationIdentity): string {
+  const action = identity.canonicalName === "call_mcp_tool" ? "mcp" : identity.canonicalName
+  return identity.target ? `[tool] ${action} ${identity.target}` : `[tool] ${action}`
+}
+
+/** True for terminal statuses that receive a bounded detail excerpt in full mode. */
+function isTerminalStatus(status: string | undefined): boolean {
+  if (!status) return false
+  const lowered = status.toLowerCase()
+  return (
+    lowered === "completed" ||
+    lowered === "failed" ||
+    lowered === "error" ||
+    lowered === "cancelled" ||
+    lowered === "canceled"
+  )
+}
+
+/**
+ * Formats one structured tool narration line. Returns `undefined` in `off`
+ * mode. Merges a prior per-call identity with any new identity fields on the
+ * observation so sparse `tool_call_update` frames retain `canonicalName` and
+ * `target`.
+ */
+export function formatStructuredToolNarration(
+  observation: AcpToolCallObservation,
+  mode: AcpToolNarrationMode,
+  prior?: ResolvedToolNarrationIdentity,
+): string | undefined {
+  if (mode === "off") return undefined
+  const resolved = prior && !hasIdentityFields(observation) ? prior : resolveToolNarrationIdentity(observation)
+  let line = narrationLine(resolved)
+  if (mode === "full") {
+    const status = observation.status
+    if (status) {
+      line += ` (${status})`
+      if (isTerminalStatus(status)) {
+        const detail = terminalDetail(observation, resolved.spec)
+        if (detail) line += ` — ${detail}`
+      }
+    }
+  }
+  return mode === "summary" ? boundText(line, 100) : line
+}
+
+/**
+ * Formats one structured tool failure line: `[tool] <action> <target>
+ * (<status>)` plus a bounded failure detail from `observation.content` when
+ * present.
+ */
+export function formatStructuredToolFailure(
+  observation: AcpToolCallObservation,
+  prior?: ResolvedToolNarrationIdentity,
+): string {
+  const resolved = prior && !hasIdentityFields(observation) ? prior : resolveToolNarrationIdentity(observation)
+  let line = narrationLine(resolved)
+  const status = observation.status
+  if (status) line += ` (${status})`
+  const detail = contentPreview(observation.content, 200)
+  if (detail) line += ` — ${detail}`
+  return line
+}

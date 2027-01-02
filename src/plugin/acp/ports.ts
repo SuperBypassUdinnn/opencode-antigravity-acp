@@ -128,6 +128,7 @@ export interface AcpToolContentChunk extends AcpToolContentBlock {
 export interface AcpToolCallObservation {
   toolCallId: string
   name?: string
+  kind?: string
   title?: string
   status?: string
   rawInput?: Record<string, unknown>

@@ -824,8 +824,8 @@ describe("SseSynthesizer", () => {
     s.onUpdate(toolCall("echo hi", "execute", "call_1"))
     s.onUpdate(toolCallUpdate("completed", "call_1", "echo hi"))
     s.onTurnDone(result)
-    expect(s.chunks().some((c) => c.includes("[tool] echo hi execute"))).toBe(true)
-    expect(s.chunks().some((c) => c.includes("[tool] echo hi completed"))).toBe(true)
+    expect(s.chunks().some((c) => c.includes("[tool] echo hi (execute)"))).toBe(true)
+    expect(s.chunks().some((c) => c.includes("[tool] echo hi (completed)"))).toBe(true)
   })
 
   it("synthesizes agy 1.6.7 native call_mcp_tool lifecycle in summary and full modes", () => {
@@ -859,18 +859,18 @@ describe("SseSynthesizer", () => {
     summary.onTurnDone(result)
     const summaryNarrations = summary.chunks().filter((c) => c.includes("[tool]"))
     expect(summaryNarrations).toHaveLength(1)
-    expect(summaryNarrations[0]!).toContain("[tool] MCP Tool echo\\n")
+    expect(summaryNarrations[0]!).toContain("[tool] mcp echo-mcp/echo\\n")
 
     const full = new SseSynthesizer({ modelId: "gemini-4-neon-high", promptEstimateTokens: 0, toolNarration: "full" })
     full.start()
     for (const u of lifecycle) full.onUpdate(u)
     full.onTurnDone(result)
     const fullNarrations = full.chunks().filter((c) => c.includes("[tool]"))
-    expect(fullNarrations).toHaveLength(4)
-    expect(fullNarrations[0]!).toContain("[tool] MCP Tool echo in_progress\\n")
-    expect(fullNarrations[1]!).toContain("[tool] MCP Tool echo pending\\n")
-    expect(fullNarrations[2]!).toContain("[tool] MCP Tool echo in_progress\\n")
-    expect(fullNarrations[3]!).toContain("[tool] MCP Tool echo completed\\n")
+    // The repeated in_progress for the same call is deduplicated by (call, status).
+    expect(fullNarrations).toHaveLength(3)
+    expect(fullNarrations[0]!).toContain("[tool] mcp echo-mcp/echo (in_progress)\\n")
+    expect(fullNarrations[1]!).toContain("[tool] mcp echo-mcp/echo (pending)\\n")
+    expect(fullNarrations[2]!).toContain("[tool] mcp echo-mcp/echo (completed) — acp-mcp-ok\\n")
   })
 
   it("uses the agy tool summary for the narration label", () => {
@@ -879,8 +879,97 @@ describe("SseSynthesizer", () => {
     s.onTurnDone(result)
     const narrations = s.chunks().filter((c) => c.includes("[tool]"))
     expect(narrations).toHaveLength(1)
-    expect(narrations[0]!).toContain("[tool] run echo")
-    expect(narrations[0]!).not.toContain("[tool] echo hi")
+    expect(narrations[0]!).toContain("[tool] echo hi run echo")
+  })
+
+  it("narrates write, read and edit as distinct actions on the same File title", () => {
+    const s = synth()
+    s.onUpdate(
+      toolCallFull({
+        sessionUpdate: "tool_call",
+        toolCallId: "w1",
+        name: "write_file",
+        title: "File ../../tmp/dummy.txt",
+        status: "completed",
+        rawInput: { Path: "../../tmp/dummy.txt" },
+      }),
+    )
+    s.onUpdate(
+      toolCallFull({
+        sessionUpdate: "tool_call",
+        toolCallId: "r1",
+        name: "read_file",
+        title: "File ../../tmp/dummy.txt",
+        status: "completed",
+        rawInput: { Path: "../../tmp/dummy.txt", StartLine: 1, EndLine: 10 },
+      }),
+    )
+    s.onUpdate(
+      toolCallFull({
+        sessionUpdate: "tool_call",
+        toolCallId: "e1",
+        name: "edit_file",
+        title: "File ../../tmp/dummy.txt",
+        status: "completed",
+        rawInput: { Path: "../../tmp/dummy.txt" },
+      }),
+    )
+    s.onTurnDone(result)
+    const narrations = s.chunks().filter((c) => c.includes("[tool]"))
+    expect(narrations).toHaveLength(3)
+    expect(narrations.some((c) => c.includes("[tool] write ../../tmp/dummy.txt"))).toBe(true)
+    expect(narrations.some((c) => c.includes("[tool] read ../../tmp/dummy.txt (L1-10)"))).toBe(true)
+    expect(narrations.some((c) => c.includes("[tool] edit ../../tmp/dummy.txt"))).toBe(true)
+  })
+
+  it("retains edit identity on a sparse tool_call_update with no name or rawInput (Review Focus #1)", () => {
+    const s = new SseSynthesizer({
+      modelId: "gemini-4-neon-high",
+      promptEstimateTokens: 0,
+      toolNarration: "full",
+    })
+    s.start()
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "c1",
+        name: "edit_file",
+        title: "File x.ts",
+        status: "in_progress",
+        rawInput: { Path: "x.ts", OldStr: "a", NewStr: "b" },
+      },
+    })
+    // Sparse update carries only id + status; the prior identity is retained.
+    s.onUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "c1",
+        status: "completed",
+      },
+    })
+    s.onTurnDone(result)
+    const full = s.chunks().filter((c) => c.includes("[tool]"))
+    expect(full).toHaveLength(2)
+    expect(full[0]!).toContain("[tool] edit x.ts (in_progress)")
+    expect(full[1]!).toContain("[tool] edit x.ts (completed)")
+  })
+
+  it("never deduplicates two distinct calls with identical title + status in full mode", () => {
+    const s = new SseSynthesizer({
+      modelId: "gemini-4-neon-high",
+      promptEstimateTokens: 0,
+      toolNarration: "full",
+    })
+    s.start()
+    s.onUpdate(toolCall("write config", "completed", "write_1"))
+    s.onUpdate(toolCall("write config", "completed", "write_2"))
+    s.onTurnDone(result)
+    const full = s.chunks().filter((c) => c.includes("[tool]"))
+    expect(full).toHaveLength(2)
+    expect(full[0]!).toContain("[tool] write config (completed)")
+    expect(full[1]!).toContain("[tool] write config (completed)")
   })
 })
 
