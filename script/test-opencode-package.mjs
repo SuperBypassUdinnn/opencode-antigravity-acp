@@ -340,6 +340,125 @@ try {
   }
 
   console.log(`PASS packaged plugin loaded by OpenCode ${runtimeLabel} and completed the ACP turn`)
+
+  // v0.2.0 E2E Check 2: Native tool cards on both stock OpenCode 2.7.0+
+  // (LanguageModelV3 providerExecuted) and fork (ctx.session.toolPart).
+  const nativeSessionId = "ses_packaged_native_tools"
+  const nativeResult = await run([
+    "run",
+    "--standalone",
+    "--auto",
+    "--format",
+    "json",
+    "--model",
+    "antigravity-provider/gemini-helium#high",
+    "--session",
+    nativeSessionId,
+    "Run native tool cards check",
+  ])
+  const nativeEvents = parseJsonLines(nativeResult.output)
+  if (nativeEvents.some((event) => event.type === "error")) {
+    throw new Error(`OpenCode emitted an error on native tool cards check: ${nativeResult.output.slice(-2000)}`)
+  }
+  const nativeText = nativeEvents
+    .filter((event) => event.type === "text")
+    .map((event) => event.part?.text ?? "")
+    .join("")
+  if (!nativeText.includes("FAKE_AGY_REPLY: NATIVE_TOOLS_OK")) {
+    throw new Error(`Missing NATIVE_TOOLS_OK text: ${nativeResult.output.slice(-2000)}`)
+  }
+  if (nativeText.includes("[tool]")) {
+    throw new Error(`Expected native tool cards without [tool] narration lines, got: ${nativeText}`)
+  }
+  const nativeExport = JSON.parse(
+    (await run(["session", "export", nativeSessionId, "--standalone"])).output,
+  )
+  const nativeExportJson = JSON.stringify(nativeExport)
+  for (const expectedTool of ['"write"', '"read"', '"edit"']) {
+    if (!nativeExportJson.includes(expectedTool)) {
+      throw new Error(`Expected persisted native tool part ${expectedTool} in session export, got: ${nativeExportJson.slice(0, 1200)}`)
+    }
+  }
+  if (!nativeExportJson.includes("-old") || !nativeExportJson.includes("+new")) {
+    throw new Error(`Expected unified diff (-old / +new) in edit tool part, got: ${nativeExportJson.slice(0, 1200)}`)
+  }
+  console.log(`PASS native tool cards (write/read/edit + diff) persisted on ${runtimeLabel}`)
+
+  // v0.2.0 E2E Check 3: Escape hatch acp_tool_display="narration" produces
+  // distinct action-aware write/read/edit lines instead of identical "File".
+  const baseAntigravityConfig = JSON.parse(readFileSync(join(config, "antigravity.json"), "utf8"))
+  writeFileSync(
+    join(config, "antigravity.json"),
+    JSON.stringify({
+      ...baseAntigravityConfig,
+      acp_tool_display: "narration",
+      acp_tool_narration: "summary",
+    }),
+  )
+  const narrationSessionId = "ses_packaged_narration_escape"
+  const narrationResult = await run([
+    "run",
+    "--standalone",
+    "--auto",
+    "--format",
+    "json",
+    "--model",
+    "antigravity-provider/gemini-helium#high",
+    "--session",
+    narrationSessionId,
+    "Run native tool cards check",
+  ])
+  const narrationText = parseJsonLines(narrationResult.output)
+    .filter((event) => event.type === "text")
+    .map((event) => event.part?.text ?? "")
+    .join("")
+  for (const expectedLine of ["[tool] write dummy.txt", "[tool] read dummy.txt", "[tool] edit dummy.txt"]) {
+    if (!narrationText.includes(expectedLine)) {
+      throw new Error(`Expected distinct action-aware narration line ${expectedLine}, got: ${narrationText}`)
+    }
+  }
+  if (narrationText.includes("[tool] File dummy.txt")) {
+    throw new Error(`Narration regressed to generic [tool] File dummy.txt: ${narrationText}`)
+  }
+  console.log(`PASS acp_tool_display=narration escape hatch with distinct write/read/edit lines on ${runtimeLabel}`)
+
+  // v0.2.0 E2E Check 4: Host-tool round-trip bridge (shell) completes end-to-end
+  // on both stock OpenCode 2.7.0+ (suspended HTTP + finishReason: tool-calls)
+  // and fork (direct ctx.session.tool.execute).
+  writeFileSync(
+    join(config, "antigravity.json"),
+    JSON.stringify({
+      ...baseAntigravityConfig,
+      acp_tool_display: "auto",
+      acp_tool_expose: true,
+      acp_tool_expose_allowlist: ["shell"],
+    }),
+  )
+  const bridgeSessionId = "ses_packaged_round_trip_bridge"
+  const bridgeResult = await run([
+    "run",
+    "--standalone",
+    "--auto",
+    "--format",
+    "json",
+    "--model",
+    "antigravity-provider/gemini-helium#high",
+    "--session",
+    bridgeSessionId,
+    "Run round-trip bridge check",
+  ])
+  const bridgeEvents = parseJsonLines(bridgeResult.output)
+  if (bridgeEvents.some((event) => event.type === "error")) {
+    throw new Error(`OpenCode emitted an error on round-trip bridge check: ${bridgeResult.output.slice(-2000)}`)
+  }
+  const bridgeText = bridgeEvents
+    .filter((event) => event.type === "text")
+    .map((event) => event.part?.text ?? "")
+    .join("")
+  if (!bridgeText.includes("FAKE_AGY_REPLY: ROUND_TRIP_OK") || !bridgeText.includes("ROUND_TRIP_LIVE_OK")) {
+    throw new Error(`Expected ROUND_TRIP_OK + ROUND_TRIP_LIVE_OK from host shell bridge, got: ${bridgeText.slice(-2000)} ${bridgeResult.errors.slice(-2000)}`)
+  }
+  console.log(`PASS host-tool bridge round-trip (shell) completed end-to-end on ${runtimeLabel}`)
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1

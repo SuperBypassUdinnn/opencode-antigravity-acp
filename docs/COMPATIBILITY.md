@@ -11,7 +11,7 @@ the known limits and remote/server deployment posture.
 | --- | --- | --- |
 | OpenCode CLI / server | `v2.7.0` | `opencode --version` |
 | agy | `1.6.7` | `agy --version` |
-| OpenCode plugin host | `@opencode/plugin ^2.1.2` | package.json dependency |
+| OpenCode plugin host | `@opencode/plugin ^2.7.0` | package.json dependency |
 | Zod | `^4.6.7` | package.json dependency |
 
 The plugin loads under OpenCode `v2.7.0` and drives `agy 1.6.7` over ACP.
@@ -48,11 +48,16 @@ guards against `__proto__` and non-function capability shapes.
 
 | Host exposes `ctx.session.toolPart` | Active mode | Narration |
 | --- | --- | --- |
-| Yes | Native (display-only tool parts) | Forced off; tool calls render as native parts, excluded from model context |
-| No | Narration | Controlled by `acp_tool_narration`: `summary` (default), `full`, `off` |
+| Yes (fork host) | Native (display-only tool parts) | Forced off; tool calls render as native parts, excluded from model context |
+| No (stock upstream 2.7.0+) | Native tool cards via `ctx.aisdk.hook("language")` `LanguageModelV3` (`providerExecuted: true`); falls back to narration only when `acp_tool_display` is `"narration"` and the round-trip bridge is inactive | Controlled by `acp_tool_narration`: `summary` (default), `full`, `off` |
 
-Native tool parts are preferred automatically whenever detected; narration is
-the supported fallback and upstream availability is not a release prerequisite.
+Native tool parts are preferred automatically whenever detected. On stock
+upstream OpenCode `2.7.0+` without `ctx.session.toolPart`, `AcpLanguageModelV3`
+renders native tool cards (`providerExecuted: true`, unified diff output for
+`edit`, ASCII checklists for `todowrite`) through `ctx.aisdk.hook("language")`;
+the escape hatch `acp_tool_display: "narration"` bypasses it and falls back to
+text narration controlled by `acp_tool_narration`. Narration is the supported
+fallback and upstream availability is not a release prerequisite.
 
 The pure L2 mapping table (`src/plugin/acp/tool-display.ts`) translates agy
 tool names and kinds into canonical OpenCode display names and the canonical
@@ -81,6 +86,60 @@ issue is not guaranteed to be present in any OpenCode version, so the plugin
 treats native tool parts as an optional enhancement and narration as the
 supported fallback. Doctor reports the tool-part mode (`native` vs `narration`)
 and the configured narration value so operators can see which is active.
+
+## Dual-path host architecture (stock upstream 2.7.0+ vs fork)
+
+The plugin classifies each OpenCode host at setup by structural feature
+detection of `ctx.session.toolPart` and `ctx.session.tool`:
+
+- **Fork hosts** (either `ctx.session.toolPart` or `ctx.session.tool` present):
+  stay on the existing fork path unchanged — `ctx.session.hook("http.request")`
+  short-circuits to `activeFetch()`, `SseSynthesizer` streams Gemini SSE, and
+  tool calls render through `ctx.session.toolPart` native display-only parts
+  plus direct `ctx.session.tool` execution. `acp_tool_display` set to
+  `"narration"` forces text narration instead; `"auto"` and `"native"` preserve
+  native behavior.
+
+- **Stock upstream OpenCode `2.7.0+` hosts** (neither host API present): route
+  model requests through `ctx.aisdk.hook("language", ...)` scoped to
+  `{ providerID: "antigravity-provider" }`, which attaches `AcpLanguageModelV3`
+  (an `@ai-sdk/provider` `LanguageModelV3` adapter) whenever `acp_tool_display`
+  is not `"narration"` or the stock round-trip bridge is active.
+  `AcpLanguageModelV3` uses the direct structured turn seam
+  (`ProfileRequestRouter.resolveTurnStack` + `AcpTransport.startStructuredTurn`)
+  so there is no double serialization of prompts. Native tool cards render with
+  `providerExecuted: true`, including unified diff output for `edit` calls and
+  ASCII checklists for `todowrite`. The escape hatch `acp_tool_display:
+  "narration"` bypasses `LanguageModelV3` entirely (when the bridge is
+  inactive) and falls back to `http.request` + `SseSynthesizer` text narration.
+
+Cross-cutting on both paths:
+
+- The global unscoped `#57044` history sanitizer runs on `context`,
+  `compaction`, `title`, and `generate` hooks and converts Antigravity
+  `providerExecuted` tool parts into bounded text summaries before history
+  reaches another provider or an auxiliary request.
+
+- Stock host-tool and Code Mode bridging uses `RoundTripSessionToolAdapter`
+  (implementing `SessionToolAPI`) backed by `RoundTripCoordinator`. It reuses
+  `LocalToolBridgeServer`, `allowlist`, `HARD_DENYLIST`, and `policy-enforcer`,
+  unlocking `acp_tool_expose` and the native guards on stock hosts.
+  `acp_mcp_transport: "auto"` stays `"native"` for external MCP on stock
+  upstream; explicit `"bridge"` runs tools-only in degraded mode. Resources and
+  prompts remain unavailable through the bridge on stock hosts.
+
+### Capabilities that remain fork-only
+
+The following capabilities require fork-only host APIs and stay locked on stock
+upstream OpenCode `2.7.0+`:
+
+- Structured edit diff metadata (`anomalyco/opencode#70022`).
+- Progressive mid-turn token usage updates.
+- Zero-round-trip `ctx.session.tool` execution and MCP resources/prompts
+  (`ctx.mcp`).
+- Interactive question forms (`ctx.session.form`).
+- Shadow subagent sessions (`ctx.session.shadow`).
+- Live cache-state footer badge (`sessionCacheState`).
 
 ## Known limits
 

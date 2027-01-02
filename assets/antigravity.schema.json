@@ -168,6 +168,16 @@
       ],
       "description": "How agy tool calls are narrated into the transcript: summary (one line per call), full (per status change), or off. Fallback while native tool parts are unavailable."
     },
+    "acp_tool_display": {
+      "default": "auto",
+      "type": "string",
+      "enum": [
+        "auto",
+        "native",
+        "narration"
+      ],
+      "description": "Controls how agy tool calls are presented to the user: \"auto\" uses native tool parts (ctx.session.toolPart on OpenCode fork hosts, LanguageModelV3 on stock upstream OpenCode 2.7.0+), \"native\" explicitly requests native tool parts with narration as the only fallback, and \"narration\" forces text narration via acp_tool_narration, bypassing native tool parts entirely on stock upstream OpenCode when the round-trip bridge is inactive. Applies on the next turn with zero restart and zero agy respawn."
+    },
     "acp_deid_integration": {
       "default": true,
       "type": "boolean",

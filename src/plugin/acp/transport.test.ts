@@ -12,9 +12,14 @@ import { createFakeAgy } from "./testing/fake-agy"
 import type { AcpPermissionOption } from "./types"
 import type { AcpToolCallObservation, EditAttributionBridge, PermissionGateway, SubagentSessionBridge, ToolPartGateway } from "./ports"
 import type { SpawnAcpProcess } from "./connection"
+import type { AcpToolNarrationMode } from "./dialect"
+import type { AcpTurnSink } from "./runtime"
 import {
   AcpTransport,
   type AcpTransportConfig,
+  type StructuredTurnParams,
+  type StructuredTurnSession,
+  type TurnLiveConfig,
   composeAcpModelId,
   parseCompactionEpochHeader,
   resolveAcpMode,
@@ -2381,5 +2386,380 @@ describe("parseCompactionEpochHeader", () => {
       authoritative: true,
       epoch: "msg_cmp_2",
     })
+  })
+})
+
+describe("AcpTransport.startStructuredTurn", () => {
+  function makeTransport(configOverrides: Partial<AcpTransportConfig> = {}): {
+    transport: AcpTransport
+    runtime: { recordVerifiedWindow: ReturnType<typeof vi.fn>; startTurn: ReturnType<typeof vi.fn> }
+    startTurnCalls: Array<{ input: unknown; sink: AcpTurnSink }>
+    setResolveTurnConfig: (fn: (() => TurnLiveConfig) | undefined) => void
+  } {
+    const config: AcpTransportConfig = {
+      agyPath: "agy",
+      minVersion: "1.5.22",
+      sandbox: false,
+      idleMs: 5000,
+      permissionFallback: "deny",
+      autoApprove: false,
+      mcpScope: "inherit",
+      geminiDir: "",
+      disableTelemetry: false,
+      maxConcurrentChildren: 4,
+      ...configOverrides,
+    }
+    const startTurnCalls: Array<{ input: unknown; sink: AcpTurnSink }> = []
+    const recordVerifiedWindow = vi.fn().mockResolvedValue(undefined)
+    const runtime = {
+      startTurn: vi.fn(async (_input: unknown, _sink: AcpTurnSink) => {
+        startTurnCalls.push({ input: _input, sink: _sink })
+        return { done: Promise.resolve({ result: { stopReason: "end_turn" } }), cancel: vi.fn() }
+      }),
+      recordVerifiedWindow,
+      dispose: vi.fn().mockResolvedValue(undefined),
+    }
+    const transport = new AcpTransport({
+      config,
+      cwd: "/tmp/agy-acp-transport-struct-test",
+      runtime: runtime as unknown as import("./runtime").AcpRuntime,
+      spawnProcess: () => createFakeAgy("catalog"),
+    })
+    return {
+      transport,
+      runtime,
+      startTurnCalls,
+      setResolveTurnConfig: (fn: (() => TurnLiveConfig) | undefined) => {
+        config.resolveTurnConfig = fn
+      },
+    }
+  }
+
+  function turnContents(): StructuredTurnParams["contents"] {
+    return [{ role: "user", parts: [{ text: "hi" }] }]
+  }
+
+  it("resolves session key, composed model id, and thought level and starts the runtime turn", async () => {
+    const { transport, startTurnCalls } = makeTransport()
+    const session = await transport.startStructuredTurn(
+      {
+        modelId: "gemini-4-neon",
+        contents: turnContents(),
+        headers: new Headers({ "x-opencode-session-id": "ses_struct" }),
+        body: {},
+      },
+      { onUpdate: vi.fn() },
+    )
+    expect(startTurnCalls).toHaveLength(1)
+    const input = startTurnCalls[0]!.input as {
+      key: { kind: string; openCodeSessionID?: string }
+      modelId: string
+      thoughtLevel: string | undefined
+      headless: boolean
+    }
+    expect(input.key).toEqual({ kind: "primary", openCodeSessionID: "ses_struct" })
+    expect(input.modelId).toBe("gemini-4-neon")
+    expect(input.headless).toBe(true)
+    expect(session.key).toEqual({ kind: "primary", openCodeSessionID: "ses_struct" })
+    expect(session.sessionID).toBe("ses_struct")
+    expect(session.requestKind).toBe("primary")
+    expect(session.isCompaction).toBe(false)
+    expect(session.modelId).toBe("gemini-4-neon")
+    expect(session.toolDisplay).toBe("auto")
+    expect(session.toolNarration).toBe("summary")
+    expect(session.handle.done).toBeDefined()
+    expect(typeof session.handle.cancel).toBe("function")
+    await transport.dispose()
+  })
+
+  it("composes the tiered wire model id from the variant header", async () => {
+    const { transport, startTurnCalls } = makeTransport()
+    await transport.startStructuredTurn(
+      {
+        modelId: "gemini-4-neon",
+        contents: turnContents(),
+        headers: new Headers({ "x-opencode-model-variant": "high" }),
+        body: {},
+      },
+      { onUpdate: vi.fn() },
+    )
+    const input = startTurnCalls[0]!.input as { modelId: string }
+    expect(input.modelId).toBe("gemini-4-neon-high")
+    await transport.dispose()
+  })
+
+  it("falls back to live thoughtLevel when neither header nor body specifies a tier", async () => {
+    const { transport, setResolveTurnConfig, startTurnCalls } = makeTransport({ acp_thought_level: "low" })
+    setResolveTurnConfig(() => ({ thoughtLevel: "medium" }))
+    await transport.startStructuredTurn(
+      { modelId: "gemini-4-neon", contents: turnContents(), headers: new Headers(), body: {} },
+      { onUpdate: vi.fn() },
+    )
+    const input = startTurnCalls[0]!.input as { thoughtLevel: string | undefined; modelId: string }
+    expect(input.thoughtLevel).toBe("medium")
+    expect(input.modelId).toBe("gemini-4-neon-medium")
+    await transport.dispose()
+  })
+
+  it("uses the static acp_thought_level when resolveTurnConfig is absent", async () => {
+    const { transport, startTurnCalls } = makeTransport({ acp_thought_level: "xhigh" })
+    await transport.startStructuredTurn(
+      { modelId: "gemini-4-neon", contents: turnContents(), headers: new Headers(), body: {} },
+      { onUpdate: vi.fn() },
+    )
+    const input = startTurnCalls[0]!.input as { thoughtLevel: string | undefined; modelId: string }
+    expect(input.thoughtLevel).toBe("xhigh")
+    expect(input.modelId).toBe("gemini-4-neon-xhigh")
+    await transport.dispose()
+  })
+
+  it("enforces auxRequests skip for non-primary turns before starting the runtime", async () => {
+    const { transport, setResolveTurnConfig, startTurnCalls } = makeTransport()
+    setResolveTurnConfig(() => ({ auxRequests: "skip" }))
+    for (const kind of ["title", "compaction", "generate"] as const) {
+      await expect(
+        transport.startStructuredTurn(
+          {
+            modelId: "gemini-4-neon",
+            contents: turnContents(),
+            headers: new Headers({ "x-opencode-acp-kind": kind }),
+            body: {},
+          },
+          { onUpdate: vi.fn() },
+        ),
+      ).rejects.toThrow(`auxiliary ${kind} requests are disabled: acp_aux_requests is set to "skip"`)
+    }
+    // No agy session was started for any rejected aux request.
+    expect(startTurnCalls).toHaveLength(0)
+    // A primary request is unaffected.
+    await transport.startStructuredTurn(
+      { modelId: "gemini-4-neon", contents: turnContents(), headers: new Headers(), body: {} },
+      { onUpdate: vi.fn() },
+    )
+    expect(startTurnCalls).toHaveLength(1)
+    await transport.dispose()
+  })
+
+  it("applies live Tier 1 config changes between turns without recreating the transport", async () => {
+    const { transport, setResolveTurnConfig, startTurnCalls } = makeTransport()
+    setResolveTurnConfig(() => ({ toolNarration: "summary", auxRequests: "agy", toolDisplay: "auto" }))
+    const session1 = await transport.startStructuredTurn(
+      { modelId: "gemini-4-neon", contents: turnContents(), headers: new Headers(), body: {} },
+      { onUpdate: vi.fn() },
+    )
+    expect(session1.toolNarration).toBe("summary")
+    expect(session1.toolDisplay).toBe("auto")
+
+    // Change live config between turns; the same transport instance picks it up.
+    setResolveTurnConfig(() => ({ toolNarration: "full", auxRequests: "skip", toolDisplay: "narration" }))
+    const session2 = await transport.startStructuredTurn(
+      { modelId: "gemini-4-neon", contents: turnContents(), headers: new Headers(), body: {} },
+      { onUpdate: vi.fn() },
+    )
+    expect(session2.toolNarration).toBe("full")
+    expect(session2.toolDisplay).toBe("narration")
+    // startTurn was invoked twice on the same transport/runtime (no respawn).
+    expect(startTurnCalls).toHaveLength(2)
+    await transport.dispose()
+  })
+
+  it("makes recordVerifiedWindow a no-op on compaction turns", async () => {
+    const { transport, startTurnCalls } = makeTransport()
+    const session = await transport.startStructuredTurn(
+      {
+        modelId: "gemini-4-neon",
+        contents: turnContents(),
+        headers: new Headers({ "x-opencode-acp-kind": "compaction" }),
+        body: {},
+      },
+      { onUpdate: vi.fn() },
+    )
+    expect(session.isCompaction).toBe(true)
+    expect(session.recordVerifiedWindow).toBeDefined()
+    session.recordVerifiedWindow("gemini-4-neon", { used: 1, size: 2 })
+    const input = startTurnCalls[0]!.input as { key: { kind: string } }
+    expect(input.key.kind).toBe("aux")
+    await transport.dispose()
+  })
+
+  it("forwards recordVerifiedWindow to the runtime on primary turns", async () => {
+    const { transport, runtime } = makeTransport()
+    const session = await transport.startStructuredTurn(
+      { modelId: "gemini-4-neon", contents: turnContents(), headers: new Headers(), body: {} },
+      { onUpdate: vi.fn() },
+    )
+    session.recordVerifiedWindow("gemini-4-neon", { used: 10, size: 100 })
+    expect(runtime.recordVerifiedWindow).toHaveBeenCalledWith("gemini-4-neon", { used: 10, size: 100 })
+    await transport.dispose()
+  })
+
+  it("notifyParentTurnEnd is idempotent and guards subagent shadow sessions", async () => {
+    const onParentTurnEnd = vi.fn()
+    const subagentSessions: SubagentSessionBridge = { record: vi.fn(), onParentTurnEnd }
+    const { transport } = makeTransport({ subagentSessions })
+    const session = await transport.startStructuredTurn(
+      {
+        modelId: "gemini-4-neon",
+        contents: turnContents(),
+        headers: new Headers({ "x-opencode-session-id": "ses_parent" }),
+        body: {},
+      },
+      { onUpdate: vi.fn() },
+    )
+    session.notifyParentTurnEnd("completed")
+    session.notifyParentTurnEnd("completed")
+    expect(onParentTurnEnd).toHaveBeenCalledTimes(1)
+    expect(onParentTurnEnd).toHaveBeenCalledWith({ openCodeSessionID: "ses_parent", outcome: "completed" })
+    await transport.dispose()
+  })
+
+  it("notifyParentTurnEnd skips compaction and aux turns", async () => {
+    const onParentTurnEnd = vi.fn()
+    const subagentSessions: SubagentSessionBridge = { record: vi.fn(), onParentTurnEnd }
+    const { transport } = makeTransport({ subagentSessions })
+    for (const kind of ["compaction", "title", "generate"] as const) {
+      const session = await transport.startStructuredTurn(
+        {
+          modelId: "gemini-4-neon",
+          contents: turnContents(),
+          headers: new Headers({ "x-opencode-session-id": "ses_aux", "x-opencode-acp-kind": kind }),
+          body: {},
+        },
+        { onUpdate: vi.fn() },
+      )
+      session.notifyParentTurnEnd("completed")
+    }
+    expect(onParentTurnEnd).not.toHaveBeenCalled()
+    await transport.dispose()
+  })
+
+  it("notifyParentTurnEnd is skipped when live subagentShadowSessions is false", async () => {
+    const onParentTurnEnd = vi.fn()
+    const subagentSessions: SubagentSessionBridge = { record: vi.fn(), onParentTurnEnd }
+    const { transport, setResolveTurnConfig } = makeTransport({ subagentSessions })
+    setResolveTurnConfig(() => ({ subagentShadowSessions: false }))
+    const session = await transport.startStructuredTurn(
+      {
+        modelId: "gemini-4-neon",
+        contents: turnContents(),
+        headers: new Headers({ "x-opencode-session-id": "ses_shadow" }),
+        body: {},
+      },
+      { onUpdate: vi.fn() },
+    )
+    session.notifyParentTurnEnd("completed")
+    expect(onParentTurnEnd).not.toHaveBeenCalled()
+    await transport.dispose()
+  })
+
+  it("fetch applies live toolNarration from resolveTurnConfig on every turn", async () => {
+    const { transport, setResolveTurnConfig } = makeTransport()
+    setResolveTurnConfig(() => ({ toolNarration: "off" }))
+    const res = await transport.fetch(
+      "https://antigravity-provider.invalid/v1beta/models/gemini-4-neon-high:streamGenerateContent",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-opencode-session-id": "ses_live_narration" },
+        body: JSON.stringify({ contents: turnContents() }),
+      },
+    )
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text.split("\n").filter((line) => line.includes("[tool]"))).toHaveLength(0)
+    await transport.dispose()
+  })
+
+  it("fetch applies changed live toolNarration on the second turn without respawning", async () => {
+    let currentNarration: AcpToolNarrationMode = "summary"
+    const config: AcpTransportConfig = {
+      agyPath: "agy",
+      minVersion: "1.5.22",
+      sandbox: false,
+      idleMs: 5000,
+      permissionFallback: "deny",
+      autoApprove: false,
+      mcpScope: "inherit",
+      geminiDir: "",
+      disableTelemetry: false,
+      maxConcurrentChildren: 4,
+      resolveTurnConfig: () => ({ toolNarration: currentNarration }),
+    }
+    const transport = new AcpTransport({
+      config,
+      cwd: "/tmp/agy-acp-transport-live-change-test",
+      spawnProcess: () => createFakeAgy("tool-allow", { sessionCount: 100 }),
+      permission: { request: vi.fn().mockResolvedValue("allow" as const) } as unknown as PermissionGateway,
+    })
+    try {
+      const res1 = await transport.fetch(
+        "https://antigravity-provider.invalid/v1beta/models/gemini-4-neon-high:streamGenerateContent",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-opencode-session-id": "ses_live_change" },
+          body: JSON.stringify({ contents: turnContents() }),
+        },
+      )
+      expect(res1.status).toBe(200)
+      const text1 = await res1.text()
+      expect(text1).toContain("[tool]")
+
+      currentNarration = "off"
+      const res2 = await transport.fetch(
+        "https://antigravity-provider.invalid/v1beta/models/gemini-4-neon-high:streamGenerateContent",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-opencode-session-id": "ses_live_change" },
+          body: JSON.stringify({ contents: turnContents() }),
+        },
+      )
+      expect(res2.status).toBe(200)
+      const text2 = await res2.text()
+      expect(text2.split("\n").filter((line) => line.includes("[tool]"))).toHaveLength(0)
+    } finally {
+      await transport.dispose()
+    }
+  })
+
+  it("fetch honors toolDisplay narration by suppressing native tool-part display", async () => {
+    const toolParts: ToolPartGateway = { reflect: async () => true }
+    const config: AcpTransportConfig = {
+      agyPath: "agy",
+      minVersion: "1.5.22",
+      sandbox: false,
+      idleMs: 5000,
+      permissionFallback: "deny",
+      autoApprove: false,
+      mcpScope: "inherit",
+      geminiDir: "",
+      disableTelemetry: false,
+      maxConcurrentChildren: 4,
+      toolParts,
+      resolveTurnConfig: () => ({ toolDisplay: "narration" }),
+    }
+    const transport = new AcpTransport({
+      config,
+      cwd: "/tmp/agy-acp-transport-fetch-display-test",
+      spawnProcess: () => createFakeAgy("tool-allow"),
+    })
+    try {
+      const res = await transport.fetch(
+        "https://antigravity-provider.invalid/v1beta/models/gemini-4-neon-high:streamGenerateContent",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-opencode-session-id": "ses_display_narration",
+          },
+          body: JSON.stringify({ contents: turnContents() }),
+        },
+      )
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      // Narration mode forced by toolDisplay: the [tool] line is still emitted
+      // even though a tool-part gateway is present (native display suppressed).
+      expect(text.split("\n").some((line) => line.includes("[tool]"))).toBe(true)
+    } finally {
+      await transport.dispose()
+    }
   })
 })

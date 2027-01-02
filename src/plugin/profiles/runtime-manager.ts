@@ -19,7 +19,7 @@
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import type { AcpTransportConfig } from "../acp/transport"
+import type { AcpTransportConfig, TurnLiveConfig } from "../acp/transport"
 import { AcpTransport } from "../acp/transport"
 import { AcpRuntime } from "../acp/runtime"
 import type { SpawnAcpProcess } from "../acp/connection"
@@ -75,6 +75,9 @@ export interface ProfileRuntimeManagerOptions {
   sessionBindings: SessionProfileStore
   storage: OpencodeStorage
   transportConfig: AcpTransportConfig
+  // Resolves live Tier 1 turn-level config read by each created AcpTransport
+  // on every turn. Undefined keeps the static AcpTransportConfig defaults.
+  resolveTurnConfig?: () => TurnLiveConfig
   cwd: string
   spawnProcess?: SpawnAcpProcess
   registry?: ChildRegistry
@@ -146,6 +149,7 @@ export class ProfileRuntimeManager {
   private readonly sessionBindings: SessionProfileStore
   private readonly storage: OpencodeStorage
   private readonly transportConfig: AcpTransportConfig
+  private readonly resolveTurnConfig: (() => TurnLiveConfig) | undefined
   private readonly cwd: string
   private readonly spawnProcess: SpawnAcpProcess | undefined
   private readonly registry: ChildRegistry
@@ -182,6 +186,7 @@ export class ProfileRuntimeManager {
     this.sessionBindings = opts.sessionBindings
     this.storage = opts.storage
     this.transportConfig = opts.transportConfig
+    this.resolveTurnConfig = opts.resolveTurnConfig
     this.cwd = opts.cwd
     this.spawnProcess = opts.spawnProcess
     this.registry = opts.registry ?? childRegistry
@@ -717,6 +722,7 @@ export class ProfileRuntimeManager {
       mcpScope,
       geminiDir,
       ...(ensureGeminiDir !== undefined ? { ensureGeminiDir } : {}),
+      resolveTurnConfig: this.resolveTurnConfig,
     }
     // Deid activation is wired before the transport/runtime are constructed so a
     // provisioning failure fails stack creation with DeidActivationError

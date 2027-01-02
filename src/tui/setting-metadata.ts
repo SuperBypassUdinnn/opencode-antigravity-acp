@@ -184,6 +184,18 @@ const SETTING_METADATA: Readonly<Record<SettingKey, SettingDisplayMetadata>> = {
       off: "Suppress tool narration text.",
     },
   },
+  acp_tool_display: {
+    label: "Tool Display Mode",
+    summary: "Choose native tool cards or text narration for agy tool calls.",
+    detail: "Controls how agy tool activity is presented: \"auto\" uses native tool parts on hosts that support them (ctx.session.toolPart on OpenCode fork hosts, LanguageModelV3 on stock upstream OpenCode 2.7.0+); \"native\" explicitly requests native tool parts with narration as the only fallback; \"narration\" forces text narration via acp_tool_narration, bypassing native tool parts entirely on stock upstream OpenCode when the round-trip bridge is inactive.",
+    recommendation: "Keep \"auto\" so the plugin matches the host; use \"narration\" only as an escape hatch when native tool parts are unavailable or unwanted.",
+    recommendedValue: "auto",
+    options: {
+      auto: "Native tool parts when the host supports them (fork: ctx.session.toolPart; upstream OpenCode: LanguageModelV3).",
+      native: "Explicitly request native tool parts; narration is the only fallback.",
+      narration: "Force text narration via Tool Narration; bypass native tool parts entirely.",
+    },
+  },
   acp_deid_integration: {
     label: "Deid Integration",
     summary: "Auto-enable de-identification when a vault is detected.",

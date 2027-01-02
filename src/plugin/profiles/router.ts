@@ -17,6 +17,7 @@ import type { SessionCacheStateUpdate } from "../acp/ports"
 import type { ProfileInfo } from "./service"
 import { NO_ACCOUNT_ERROR_MESSAGE, ProfileService } from "./service"
 import { ProfileRuntimeManager } from "./runtime-manager"
+import type { ProfileStack } from "./runtime-manager"
 import type { SessionProfileStore } from "./store"
 import type { ProfileHealthService } from "./health"
 
@@ -66,6 +67,16 @@ function formatBenchMessage(bench: { message: string; appealUrl?: string }): str
 }
 
 /**
+ * The result of `ProfileRequestRouter.resolveTurnStack`: the resolved profile
+ * and its per-model runtime stack, computed with the exact same profile
+ * resolution, benching, and stack lookup as `fetch()`.
+ */
+export interface ResolvedTurnStack {
+  profile: ProfileInfo
+  stack: ProfileStack
+}
+
+/**
  * Routes ACP `fetch` requests to the profile stack bound to the requesting
  * OpenCode session, binding unmapped sessions to the current default.
  */
@@ -88,11 +99,28 @@ export class ProfileRequestRouter {
 
   async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
     const sessionID = requestHeaders(input, init).get("x-opencode-session-id") ?? undefined
+    const modelId = modelIdFromUrl(input)
+    let stack: ProfileStack
+    if (modelId !== undefined) {
+      stack = (await this.resolveTurnStack(sessionID, modelId)).stack
+    } else {
+      const profile = await this.resolveProfile(sessionID)
+      await this.throwIfBenched(profile)
+      stack = this.manager.getStack(profile)
+    }
+    return stack.transport.fetch(input, init)
+  }
+
+  /**
+   * Resolve the profile and per-model stack for a turn using the exact same
+   * `resolveProfile`, `throwIfBenched`, and `manager.getStackForModel` logic
+   * as `fetch()`. Zero routing or benching logic is duplicated here.
+   */
+  async resolveTurnStack(sessionID: string | undefined, modelId: string): Promise<ResolvedTurnStack> {
     const profile = await this.resolveProfile(sessionID)
     await this.throwIfBenched(profile)
-    const modelId = modelIdFromUrl(input)
-    const stack = modelId !== undefined ? await this.manager.getStackForModel(profile, modelId) : this.manager.getStack(profile)
-    return stack.transport.fetch(input, init)
+    const stack = await this.manager.getStackForModel(profile, modelId)
+    return { profile, stack }
   }
 
   async ensureDefaultConnection(): Promise<void> {

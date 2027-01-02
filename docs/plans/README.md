@@ -11,5 +11,6 @@ flowchart LR
     L --> V["scripts/check_ledger.py --all"]
 ```
 
-| Plan | Spec | Status | Ledger |
+| Plan | Status | Ledger | Summary |
 | --- | --- | --- | --- |
+| **0001** [`0001-stock-upstream-parity.md`](0001-stock-upstream-parity.md) | Completed | [`0001-stock-upstream-parity-ledger.md`](0001-stock-upstream-parity-ledger.md) | Stock upstream OpenCode 2.7.0+ full parity (spec in `docs/specs/`) |

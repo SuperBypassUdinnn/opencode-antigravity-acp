@@ -115,6 +115,8 @@ export interface DoctorReport {
   }
   toolParts: {
     mode: "native" | "narration"
+    provider?: "tool-part" | "aisdk-v3" | "narration"
+    displaySetting?: "auto" | "native" | "narration"
     narration: "summary" | "full" | "off"
   }
   expose: {
@@ -123,6 +125,7 @@ export interface DoctorReport {
     bridgeInjected: boolean
     capabilities: string[]
     hostToolExecuteSupported?: boolean
+    executionMode?: "direct" | "round-trip" | "unavailable"
     presets?: string[]
     diagnostic?: string
   }
@@ -165,6 +168,9 @@ export interface CollectDoctorReportInput {
   mcpHost?: unknown
   mcpBridgeStatus?: McpBridgeRuntimeStatus
   now?: Date
+  /** True when the stock upstream host exposes `ctx.aisdk.hook("language")`
+   * (OpenCode 2.7.0+), i.e. the aisdk-v3 native tool-card path is available. */
+  languageModelBridge?: boolean
 }
 
 /**
@@ -412,11 +418,19 @@ async function collectDeid(loaded: LoadedConfig, paths: PluginPaths): Promise<Do
  * environment, so the section is content-free and hermetic. `bridgeInjected`
  * mirrors the runtime's injection rule (local capabilities when present, or
  * non-denylisted allowlist entries when the host exposes `ctx.session.tool`).
+ * When `languageModelBridge` is true (stock upstream 2.7.0+ with the aisdk-v3
+ * path), host-tool execution is treated as supported through the round-trip
+ * bridge, so the section never reports bridging as unavailable.
  */
-function collectExpose(loaded: LoadedConfig, host: unknown): DoctorReport["expose"] {
+function collectExpose(
+  loaded: LoadedConfig,
+  host: unknown,
+  languageModelBridge: boolean,
+): DoctorReport["expose"] {
   const enabled = Boolean(loaded.config.acp_tool_expose)
   const allowlist: string[] = loaded.config.acp_tool_expose_allowlist ?? []
-  const hostToolExecuteSupported = detectSessionToolAPI(host) !== undefined
+  const sessionToolSupported = detectSessionToolAPI(host) !== undefined
+  const hostToolExecuteSupported = sessionToolSupported || languageModelBridge === true
   const capabilities = enabled ? normalizeAllowlist(allowlist) : []
   const expanded = enabled ? expandAllowlistTokens(allowlist) : []
   const allowedTokens = expanded.filter((token) => !HARD_DENYLIST.has(token))
@@ -430,12 +444,19 @@ function collectExpose(loaded: LoadedConfig, host: unknown): DoctorReport["expos
     enabled && !hostToolExecuteSupported && needsHostTools
       ? "acp_tool_expose is enabled, but this OpenCode host does not expose ctx.session.tool.{execute,definitions}; generic OpenCode tool bridging is disabled (local capabilities only)."
       : undefined
+  const executionMode: "direct" | "round-trip" | "unavailable" =
+    sessionToolSupported
+      ? "direct"
+      : languageModelBridge === true
+        ? "round-trip"
+        : "unavailable"
   return {
     enabled,
     allowlist,
     bridgeInjected,
     capabilities,
     hostToolExecuteSupported,
+    executionMode,
     ...(presets.length > 0 ? { presets } : {}),
     ...(diagnostic !== undefined ? { diagnostic } : {}),
   }
@@ -538,6 +559,7 @@ export async function collectDoctorReport(input: CollectDoctorReportInput): Prom
     host,
     probeAgy,
     legacyAccountsStatus,
+    languageModelBridge,
   } = input
   // `now` is reserved for future timestamped diagnostics; collection itself
   // does not depend on the clock.
@@ -546,7 +568,22 @@ export async function collectDoctorReport(input: CollectDoctorReportInput): Prom
   const loaded = loadConfigState(directory, env)
   const probeResult = await probeAgy()
   const toolPartAPI = detectToolPartAPI(host)
+  const displaySetting = loaded.config.acp_tool_display
   const narrationMode = loaded.config.acp_tool_narration
+
+  // Tool display resolution: the explicit display setting wins, then the
+  // native tool-part API, then the stock aisdk-v3 language-model bridge, then
+  // text narration. displaySetting is always reflected even when narration.
+  let toolParts: DoctorReport["toolParts"]
+  if (displaySetting === "narration") {
+    toolParts = { mode: "narration", provider: "narration", displaySetting, narration: narrationMode }
+  } else if (toolPartAPI !== undefined) {
+    toolParts = { mode: "native", provider: "tool-part", displaySetting, narration: narrationMode }
+  } else if (languageModelBridge === true) {
+    toolParts = { mode: "native", provider: "aisdk-v3", displaySetting, narration: narrationMode }
+  } else {
+    toolParts = { mode: "narration", provider: "narration", displaySetting, narration: narrationMode }
+  }
 
   const [active, benches, stale] = await Promise.all([
     activeProfile(loaded, realHome),
@@ -620,11 +657,8 @@ export async function collectDoctorReport(input: CollectDoctorReportInput): Prom
       },
       ...(legacyCompaction !== undefined ? { diagnostic: legacyCompaction.message } : {}),
     },
-    toolParts: {
-      mode: toolPartAPI ? "native" : "narration",
-      narration: narrationMode,
-    },
-    expose: collectExpose(loaded, host),
+    toolParts,
+    expose: collectExpose(loaded, host, languageModelBridge === true),
     mcp: collectMcp(loaded, input.mcpBridgeStatus, host, input.mcpHost),
     staleSessionMappings: stale,
     renameWarnings: [],

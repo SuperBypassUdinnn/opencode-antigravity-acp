@@ -7,12 +7,16 @@ import {
   buildDiffMetadata,
   extractDiffs,
   extractTextContent,
+  formatStructuredToolFailure,
+  formatStructuredToolNarration,
   mapToolForDisplay,
   normalizeTodoStatus,
   redactInput,
+  resolveToolNarrationIdentity,
   selectToolDisplay,
   toolEventMetadata,
   type NativeToolSpec,
+  type ResolvedToolNarrationIdentity,
   type ToolDisplayMode,
   type ToolPartCapability,
 } from "./tool-display"
@@ -904,5 +908,394 @@ describe("buildDiffMetadata", () => {
       ["src/first.ts", "update"],
       ["src/second.ts", "add"],
     ])
+  })
+})
+
+describe("resolveToolNarrationIdentity", () => {
+  function identity(observation: Parameters<typeof resolveToolNarrationIdentity>[0]): ResolvedToolNarrationIdentity {
+    return resolveToolNarrationIdentity(observation)
+  }
+
+  it("resolves write_file sharing the generic File title to a distinct write target", () => {
+    const resolved = identity({
+      toolCallId: "c1",
+      name: "write_file",
+      title: "File ../../tmp/dummy.txt",
+      status: "completed",
+      rawInput: { Path: "../../tmp/dummy.txt", Content: "hello" },
+    })
+    expect(resolved.canonicalName).toBe("write")
+    expect(resolved.target).toBe("../../tmp/dummy.txt")
+    expect(resolved.spec.name).toBe("write")
+  })
+
+  it("resolves read_file with offset and limit to a ranged line target", () => {
+    const resolved = identity({
+      toolCallId: "c1",
+      name: "read_file",
+      title: "File ../../tmp/dummy.txt",
+      rawInput: { Path: "../../tmp/dummy.txt", StartLine: 1, EndLine: 20 },
+    })
+    expect(resolved.canonicalName).toBe("read")
+    expect(resolved.target).toBe("../../tmp/dummy.txt (L1-20)")
+  })
+
+  it("resolves read_file with offset only to an open-ended line target", () => {
+    const resolved = identity({
+      toolCallId: "c1",
+      name: "read_file",
+      title: "File ../../tmp/dummy.txt",
+      rawInput: { Path: "../../tmp/dummy.txt", StartLine: 100 },
+    })
+    expect(resolved.target).toBe("../../tmp/dummy.txt (L100+)")
+  })
+
+  it("derives the path from the cleaned title when raw input has no path", () => {
+    const resolved = identity({
+      toolCallId: "c1",
+      name: "read_file",
+      title: "File ../../tmp/dummy.txt",
+    })
+    expect(resolved.canonicalName).toBe("read")
+    expect(resolved.target).toBe("../../tmp/dummy.txt")
+  })
+
+  it("resolves edit_file to a distinct edit target", () => {
+    const resolved = identity({
+      toolCallId: "c1",
+      name: "edit_file",
+      title: "File ../../tmp/dummy.txt",
+      rawInput: { Path: "../../tmp/dummy.txt", OldStr: "a", NewStr: "b" },
+    })
+    expect(resolved.canonicalName).toBe("edit")
+    expect(resolved.target).toBe("../../tmp/dummy.txt")
+    expect(resolved.spec.diff).toBe(true)
+  })
+
+  it("resolves shell to toolSummary, then command, then title", () => {
+    expect(
+      identity({ toolCallId: "c1", name: "shell", rawInput: { CommandLine: "echo hi", toolSummary: "run echo" } }),
+    ).toMatchObject({ canonicalName: "shell", target: "run echo" })
+    expect(identity({ toolCallId: "c1", name: "shell", rawInput: { CommandLine: "echo hi" } }).target).toBe("echo hi")
+    expect(identity({ toolCallId: "c1", name: "shell", title: "my shell" }).target).toBe("my shell")
+  })
+
+  it("resolves grep and glob with pattern and optional path", () => {
+    expect(
+      identity({ toolCallId: "c1", name: "grep", rawInput: { Pattern: "foo", Path: "/src" } }).target,
+    ).toBe(`"foo" in /src`)
+    expect(identity({ toolCallId: "c1", name: "grep", rawInput: { Pattern: "foo" } }).target).toBe(`"foo"`)
+    expect(identity({ toolCallId: "c1", name: "glob", rawInput: { Pattern: "*.ts" } }).target).toBe(`"*.ts"`)
+  })
+
+  it("resolves websearch and webfetch", () => {
+    expect(identity({ toolCallId: "c1", name: "websearch", rawInput: { Query: "hello" } }).target).toBe(`"hello"`)
+    expect(
+      identity({ toolCallId: "c1", name: "webfetch", rawInput: { Url: "https://example.com" } }).target,
+    ).toBe("https://example.com")
+  })
+
+  it("resolves subagent as (agent) description with fallbacks", () => {
+    expect(
+      identity({
+        toolCallId: "c1",
+        name: "invoke_subagent",
+        rawInput: { Description: "desc", Agent: "agent" },
+      }).target,
+    ).toBe("(agent) desc")
+    expect(
+      identity({ toolCallId: "c1", name: "invoke_subagent", rawInput: { Description: "desc" } }).target,
+    ).toBe("desc")
+    expect(identity({ toolCallId: "c1", name: "invoke_subagent", rawInput: { Agent: "agent" } }).target).toBe("agent")
+  })
+
+  it("resolves call_mcp_tool as server/tool", () => {
+    const resolved = identity({
+      toolCallId: "c1",
+      name: "call_mcp_tool",
+      rawInput: { ServerName: "echo-mcp", ToolName: "echo" },
+    })
+    expect(resolved.canonicalName).toBe("call_mcp_tool")
+    expect(resolved.target).toBe("echo-mcp/echo")
+  })
+
+  it("resolves list_resources and read_resource", () => {
+    expect(identity({ toolCallId: "c1", name: "list_resources", rawInput: { ServerName: "s" } }).target).toBe("s")
+    expect(
+      identity({
+        toolCallId: "c1",
+        name: "read_resource",
+        rawInput: { ServerName: "s", Uri: "u" },
+      }).target,
+    ).toBe("s u")
+  })
+
+  it("resolves todowrite as a bounded item count", () => {
+    const resolved = identity({
+      toolCallId: "c1",
+      name: "todowrite",
+      rawInput: { Todos: [{ content: "a", status: "completed" }, { content: "b", status: "pending" }] },
+    })
+    expect(resolved.canonicalName).toBe("todowrite")
+    expect(resolved.target).toBe("(2 items)")
+    expect(resolved.spec.todo).toBe(true)
+  })
+
+  it("resolves question as a question count", () => {
+    expect(
+      identity({ toolCallId: "c1", name: "ask_question", rawInput: { Questions: ["q1", "q2", "q3"] } }).target,
+    ).toBe("(3 questions)")
+    expect(identity({ toolCallId: "c1", name: "ask_question" }).target).toBe("")
+  })
+
+  it("resolves manage_subagents, manage_task, and swarm with action plus name", () => {
+    expect(
+      identity({ toolCallId: "c1", name: "manage_subagents", rawInput: { Action: "add", AgentName: "worker" } }).target,
+    ).toBe("add worker")
+    expect(
+      identity({ toolCallId: "c1", name: "manage_task", rawInput: { Action: "send_input", TaskId: "t1" } }).target,
+    ).toBe("send_input t1")
+    expect(
+      identity({ toolCallId: "c1", name: "swarm", rawInput: { Action: "add", Name: "worker" } }).target,
+    ).toBe("add worker")
+  })
+
+  it("resolves schedule, define_subagent, send_message, and run_workflow primary args", () => {
+    expect(identity({ toolCallId: "c1", name: "schedule", rawInput: { CronExpression: "0 * * * *" } }).target).toBe(
+      "0 * * * *",
+    )
+    expect(identity({ toolCallId: "c1", name: "schedule", rawInput: { DurationSeconds: 60 } }).target).toBe("60")
+    expect(identity({ toolCallId: "c1", name: "define_subagent", rawInput: { Name: "helper" } }).target).toBe("helper")
+    expect(identity({ toolCallId: "c1", name: "send_message", rawInput: { Recipient: "ses_1" } }).target).toBe("ses_1")
+    expect(
+      identity({ toolCallId: "c1", name: "run_workflow", rawInput: { Description: "fan out", ScriptPath: "p" } }).target,
+    ).toBe("fan out")
+    expect(identity({ toolCallId: "c1", name: "run_workflow", rawInput: { ScriptPath: "p" } }).target).toBe("p")
+  })
+
+  it("uses the kind fallback for unrecorded names", () => {
+    expect(identity({ toolCallId: "c1", name: "run", kind: "shell" })).toMatchObject({
+      canonicalName: "shell",
+      target: "",
+    })
+  })
+
+  it("keeps unmapped tools under their raw name with a clean title or toolSummary target", () => {
+    expect(identity({ toolCallId: "c1", name: "fiddle_sticks", title: "fiddle_sticks" })).toMatchObject({
+      canonicalName: "fiddle_sticks",
+      target: "",
+    })
+    expect(
+      identity({
+        toolCallId: "c1",
+        name: "fiddle_sticks",
+        title: "fiddle_sticks",
+        rawInput: { toolSummary: "do the thing" },
+      }).target,
+    ).toBe("do the thing")
+  })
+
+  it("falls back to the title when neither name nor kind is present", () => {
+    const resolved = identity({ toolCallId: "c1", title: "echo hi" })
+    expect(resolved.canonicalName).toBe("echo hi")
+    expect(resolved.target).toBe("")
+  })
+})
+
+describe("formatStructuredToolNarration", () => {
+  it("returns undefined in off mode", () => {
+    expect(
+      formatStructuredToolNarration({ toolCallId: "c1", name: "write_file", title: "File x.txt" }, "off"),
+    ).toBeUndefined()
+  })
+
+  it("formats summary mode as action-aware line without a trailing space", () => {
+    expect(
+      formatStructuredToolNarration(
+        { toolCallId: "c1", name: "write_file", title: "File ../../tmp/dummy.txt", rawInput: { Path: "../../tmp/dummy.txt" } },
+        "summary",
+      ),
+    ).toBe("[tool] write ../../tmp/dummy.txt")
+    expect(
+      formatStructuredToolNarration(
+        { toolCallId: "c1", name: "read_file", title: "File x.ts", rawInput: { Path: "x.ts", StartLine: 1, EndLine: 20 } },
+        "summary",
+      ),
+    ).toBe("[tool] read x.ts (L1-20)")
+    expect(
+      formatStructuredToolNarration({ toolCallId: "c1", name: "edit_file", title: "File x.ts", rawInput: { Path: "x.ts" } }, "summary"),
+    ).toBe("[tool] edit x.ts")
+    expect(
+      formatStructuredToolNarration({ toolCallId: "c1", name: "shell", rawInput: { CommandLine: "echo hi" } }, "summary"),
+    ).toBe("[tool] shell echo hi")
+    expect(
+      formatStructuredToolNarration(
+        { toolCallId: "c1", name: "websearch", rawInput: { Query: "hello" } },
+        "summary",
+      ),
+    ).toBe('[tool] websearch "hello"')
+    expect(
+      formatStructuredToolNarration(
+        { toolCallId: "c1", name: "call_mcp_tool", rawInput: { ServerName: "s", ToolName: "t" } },
+        "summary",
+      ),
+    ).toBe("[tool] mcp s/t")
+  })
+
+  it("title-only frames render as [tool] <title> in summary mode", () => {
+    expect(formatStructuredToolNarration({ toolCallId: "c1", title: "echo hi" }, "summary")).toBe("[tool] echo hi")
+    expect(formatStructuredToolNarration({ toolCallId: "c1", title: "echo hi" }, "full")).toBe("[tool] echo hi")
+  })
+
+  it("formats full mode with status and no trailing space when target is empty", () => {
+    expect(formatStructuredToolNarration({ toolCallId: "c1", title: "echo hi", status: "execute" }, "full")).toBe(
+      "[tool] echo hi (execute)",
+    )
+    expect(
+      formatStructuredToolNarration({ toolCallId: "c1", title: "echo hi", status: "completed" }, "full"),
+    ).toBe("[tool] echo hi (completed)")
+  })
+
+  it("formats call_mcp_tool full mode with mcp action and content excerpt", () => {
+    const line = formatStructuredToolNarration(
+      {
+        toolCallId: "c1",
+        name: "call_mcp_tool",
+        status: "completed",
+        rawInput: { ServerName: "s", ToolName: "t" },
+        content: [{ type: "text", text: "ok" }],
+      },
+      "full",
+    )
+    expect(line).toBe("[tool] mcp s/t (completed) — ok")
+  })
+
+  it("appends diff counts for edit on terminal status in full mode", () => {
+    const line = formatStructuredToolNarration(
+      {
+        toolCallId: "c1",
+        name: "edit_file",
+        status: "completed",
+        content: [{ type: "text", text: "- old\n+ new\n+ another" }],
+      },
+      "full",
+    )
+    expect(line).toBe("[tool] edit (completed) — +2/-1")
+  })
+
+  it("appends a todowrite checklist preview in full mode", () => {
+    const line = formatStructuredToolNarration(
+      {
+        toolCallId: "c1",
+        name: "todowrite",
+        status: "completed",
+        rawInput: { Todos: [{ content: "a", status: "completed" }, { content: "b", status: "pending" }] },
+      },
+      "full",
+    )
+    expect(line).toBe("[tool] todowrite (2 items) (completed) — [x] a | [ ] b")
+  })
+
+  it("appends a bounded content excerpt for shell on terminal status", () => {
+    const long = "a".repeat(300)
+    const line = formatStructuredToolNarration(
+      {
+        toolCallId: "c1",
+        name: "shell",
+        status: "failed",
+        rawInput: { CommandLine: "cmd" },
+        content: [{ type: "text", text: long }],
+      },
+      "full",
+    )
+    expect(line).toBe(`[tool] shell cmd (failed) — ${long.slice(0, 197)}...`)
+    expect(line!.length).toBeLessThanOrEqual(240)
+  })
+
+  it("omits the status in full mode when status is undefined", () => {
+    expect(formatStructuredToolNarration({ toolCallId: "c1", name: "write_file", rawInput: { Path: "x.ts" } }, "full")).toBe(
+      "[tool] write x.ts",
+    )
+  })
+
+  it("truncates summary lines longer than 100 characters", () => {
+    const long = "a".repeat(200)
+    const line = formatStructuredToolNarration(
+      { toolCallId: "c1", name: "write_file", title: "File " + long, rawInput: { Path: long } },
+      "summary",
+    )
+    expect(line!.length).toBe(100)
+    expect(line!.endsWith("...")).toBe(true)
+    expect(line!.startsWith("[tool] write ")).toBe(true)
+  })
+
+  it("retains prior identity on a sparse tool_call_update (Review Focus #1)", () => {
+    const prior: ResolvedToolNarrationIdentity = {
+      canonicalName: "edit",
+      target: "x.ts",
+      spec: mapToolForDisplay("edit_file"),
+    }
+    const sparse = { toolCallId: "c1", status: "completed" }
+    expect(formatStructuredToolNarration(sparse, "summary", prior)).toBe("[tool] edit x.ts")
+    expect(formatStructuredToolNarration(sparse, "full", prior)).toBe("[tool] edit x.ts (completed)")
+  })
+
+  it("re-resolves when the observation carries new identity fields", () => {
+    const prior: ResolvedToolNarrationIdentity = {
+      canonicalName: "edit",
+      target: "x.ts",
+      spec: mapToolForDisplay("edit_file"),
+    }
+    const updated = {
+      toolCallId: "c1",
+      name: "write_file",
+      title: "File y.ts",
+      rawInput: { Path: "y.ts" },
+    }
+    expect(formatStructuredToolNarration(updated, "summary", prior)).toBe("[tool] write y.ts")
+  })
+})
+
+describe("formatStructuredToolFailure", () => {
+  it("formats action-aware failure with bounded content detail", () => {
+    expect(
+      formatStructuredToolFailure({
+        toolCallId: "c1",
+        name: "write_file",
+        status: "failed",
+        rawInput: { Path: "x.ts" },
+        content: [{ type: "text", text: "permission denied" }],
+      }),
+    ).toBe("[tool] write x.ts (failed) — permission denied")
+  })
+
+  it("uses mcp as the display action for call_mcp_tool failures", () => {
+    expect(
+      formatStructuredToolFailure({
+        toolCallId: "c1",
+        name: "call_mcp_tool",
+        status: "failed",
+        rawInput: { ServerName: "s", ToolName: "t" },
+      }),
+    ).toBe("[tool] mcp s/t (failed)")
+  })
+
+  it("retains prior identity on a sparse failure update", () => {
+    const prior: ResolvedToolNarrationIdentity = {
+      canonicalName: "edit",
+      target: "x.ts",
+      spec: mapToolForDisplay("edit_file"),
+    }
+    expect(formatStructuredToolFailure({ toolCallId: "c1", status: "failed" }, prior)).toBe("[tool] edit x.ts (failed)")
+  })
+
+  it("omits the status when undefined", () => {
+    expect(
+      formatStructuredToolFailure({
+        toolCallId: "c1",
+        name: "write_file",
+        rawInput: { Path: "x.ts" },
+      }),
+    ).toBe("[tool] write x.ts")
   })
 })

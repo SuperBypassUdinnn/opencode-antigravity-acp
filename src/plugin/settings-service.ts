@@ -20,6 +20,7 @@
 import { z } from "zod"
 import { type AntigravityConfig, DEFAULT_CONFIG, SETTINGS, settingDefinition, type SettingKey } from "./config/registry"
 import { loadConfigState, type ConfigDiagnostic, type LoadedConfig } from "./config/loader"
+import { TIER1_HOT_RELOAD_KEYS } from "./config/live-config"
 import { migrateUserConfigV2ToV3, writeUserConfig, type BackupInfo } from "./config/writer"
 import { createLogger } from "./logger"
 
@@ -50,12 +51,15 @@ const NATIVE_TOOL_PARTS_NOTE =
   "Native tool parts are active on this host; tool call cards override text narration, which remains the fallback when native parts are unavailable."
 const DEGRADED_BRIDGE_MCP_NOTE =
   "Resources and prompts require OpenCode fork ctx.mcp APIs; bridge runs tools-only on this host."
+const BRIDGE_ROUND_TRIP_NOTE =
+  "Stock OpenCode executes exposed tools through the round-trip bridge (no zero-round-trip ctx.session.tool)."
 
 export interface HostCapabilities {
   sessionTool: boolean
   mcpHost?: boolean
   toolPart?: boolean
   shadowSession?: boolean
+  languageModelBridge?: boolean
 }
 
 const DEFAULT_HOST_CAPABILITIES: Required<HostCapabilities> = {
@@ -63,6 +67,7 @@ const DEFAULT_HOST_CAPABILITIES: Required<HostCapabilities> = {
   mcpHost: true,
   toolPart: true,
   shadowSession: true,
+  languageModelBridge: false,
 }
 
 export interface SettingView {
@@ -150,6 +155,9 @@ export interface SettingsServiceDeps {
   configDirectory: string
   env?: NodeJS.ProcessEnv
   markRestartPending?: (keys: SettingKey[]) => void
+  /** Invoked with the keys whose values actually changed after a successful
+   * user-config write. Used to refresh Tier 1 live config without restart. */
+  onSaved?: (keys: SettingKey[]) => void
   /** Optional resolver preserving the legacy builtin account during v2-to-v3 migration. */
   resolveBuiltinHome?: (legacyBuiltinName: string) => { home: string; include: boolean }
   /** Detected OpenCode host capabilities; omitted defaults to full fork capabilities. */
@@ -185,6 +193,7 @@ export class SettingsService {
   private readonly configDirectory: string
   private readonly env: NodeJS.ProcessEnv | undefined
   private readonly markRestartPending: (keys: SettingKey[]) => void
+  private readonly onSaved: (keys: SettingKey[]) => void
   private readonly resolveBuiltinHome: SettingsServiceDeps["resolveBuiltinHome"]
   private readonly hostCapabilities: Required<HostCapabilities>
   private readonly pendingRestartKeys = new Set<SettingKey>()
@@ -194,12 +203,15 @@ export class SettingsService {
     this.configDirectory = deps.configDirectory
     this.env = deps.env
     this.markRestartPending = deps.markRestartPending ?? (() => undefined)
+    this.onSaved = deps.onSaved ?? (() => undefined)
     this.resolveBuiltinHome = deps.resolveBuiltinHome
     this.hostCapabilities = {
       sessionTool: deps.hostCapabilities?.sessionTool ?? DEFAULT_HOST_CAPABILITIES.sessionTool,
       mcpHost: deps.hostCapabilities?.mcpHost ?? DEFAULT_HOST_CAPABILITIES.mcpHost,
       toolPart: deps.hostCapabilities?.toolPart ?? DEFAULT_HOST_CAPABILITIES.toolPart,
       shadowSession: deps.hostCapabilities?.shadowSession ?? DEFAULT_HOST_CAPABILITIES.shadowSession,
+      languageModelBridge:
+        deps.hostCapabilities?.languageModelBridge ?? DEFAULT_HOST_CAPABILITIES.languageModelBridge,
     }
   }
 
@@ -276,6 +288,7 @@ export class SettingsService {
     const validationErrors: string[] = []
     const riskyKeys: string[] = []
     const changedSpawnKeys: SettingKey[] = []
+    const changedKeys: SettingKey[] = []
 
     for (const [key, value] of Object.entries(updates)) {
       const settingKey = key as SettingKey
@@ -308,10 +321,17 @@ export class SettingsService {
         )
         continue
       }
-      if (configRecord[settingKey] !== nextValue && def.applies === "spawn") {
-        changedSpawnKeys.push(settingKey)
-        this.pendingRestartKeys.add(settingKey)
-      } else if (def.applies === "spawn") {
+      const changed = configRecord[settingKey] !== nextValue
+      const isTier1OrDashboard = TIER1_HOT_RELOAD_KEYS.has(settingKey) || def.channel === "dashboard"
+      if (changed) {
+        changedKeys.push(settingKey)
+        // Tier 1 keys (hot-reloaded live on the next turn) and dashboard-only
+        // keys never mark restartPending; only Tier 2/3 keys do.
+        if (!isTier1OrDashboard) {
+          changedSpawnKeys.push(settingKey)
+          this.pendingRestartKeys.add(settingKey)
+        }
+      } else if (!isTier1OrDashboard) {
         // Saved back to its current saved value: no restart needed.
         this.pendingRestartKeys.delete(settingKey)
       }
@@ -363,6 +383,14 @@ export class SettingsService {
     }
 
     this.markRestartPending(changedSpawnKeys)
+
+    try {
+      this.onSaved(changedKeys)
+    } catch (error) {
+      log.warn(`settings-service onSaved callback failed`, {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
 
     return {
       ok: true,
@@ -475,8 +503,13 @@ export class SettingsService {
     lockedValues?: readonly string[]
     hostNote?: string
   } {
+    const hasBridge = this.hostCapabilities.sessionTool || this.hostCapabilities.languageModelBridge === true
+    const hasNativeToolDisplay = this.hostCapabilities.toolPart || this.hostCapabilities.languageModelBridge === true
+    const bridgeOnlyHost =
+      !this.hostCapabilities.sessionTool && this.hostCapabilities.languageModelBridge === true
+
     if (key === "acp_mcp_transport") {
-      if (!this.hostCapabilities.sessionTool) {
+      if (!hasBridge) {
         // "auto" and "native" stay unlocked on upstream OpenCode; only the
         // bridge value (unavailable without ctx.session.tool) is locked out.
         return {
@@ -484,12 +517,14 @@ export class SettingsService {
           lockedReason: UPSTREAM_BRIDGE_LOCK_REASON,
         }
       }
-      if (!this.hostCapabilities.mcpHost) {
+      // Stock OpenCode 2.7.0+ with the round-trip bridge keeps "bridge"
+      // unlocked but runs tools-only: resources and prompts require fork ctx.mcp.
+      if (bridgeOnlyHost || !this.hostCapabilities.mcpHost) {
         return { hostNote: DEGRADED_BRIDGE_MCP_NOTE }
       }
       return {}
     }
-    if (!this.hostCapabilities.sessionTool) {
+    if (!hasBridge) {
       if (FORK_ONLY_BRIDGE_KEYS.includes(key)) {
         return {
           locked: true,
@@ -499,11 +534,21 @@ export class SettingsService {
       if (key === "acp_tool_expose" || key === "acp_tool_expose_allowlist") {
         return { locked: true, lockedReason: UPSTREAM_TOOL_EXPOSE_LOCK_REASON }
       }
+    } else if (bridgeOnlyHost) {
+      // Stock OpenCode 2.7.0+ executes exposed tools through the round-trip
+      // bridge; these keys stay unlocked but carry a host note.
+      if (
+        FORK_ONLY_BRIDGE_KEYS.includes(key) ||
+        key === "acp_tool_expose" ||
+        key === "acp_tool_expose_allowlist"
+      ) {
+        return { hostNote: BRIDGE_ROUND_TRIP_NOTE }
+      }
     }
     if (!this.hostCapabilities.shadowSession && key === "acp_subagent_shadow_sessions") {
       return { locked: true, lockedReason: UPSTREAM_SHADOW_SESSION_LOCK_REASON }
     }
-    if (this.hostCapabilities.toolPart === true && key === "acp_tool_narration") {
+    if (hasNativeToolDisplay && key === "acp_tool_narration") {
       return { hostNote: NATIVE_TOOL_PARTS_NOTE }
     }
     return {}
