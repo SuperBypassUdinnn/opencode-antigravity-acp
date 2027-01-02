@@ -26,6 +26,7 @@ on:
       - 'vitest.config.ts'
       - 'tsconfig*.json'
       - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
   pull_request:
     branches: [main]
     paths:
@@ -48,6 +49,7 @@ on:
       - 'vitest.config.ts'
       - 'tsconfig*.json'
       - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
 
 jobs:
   test:
