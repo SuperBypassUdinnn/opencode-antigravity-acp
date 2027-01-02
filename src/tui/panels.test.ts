@@ -1405,7 +1405,7 @@ describe("showReauth (single-stage + overwrite)", () => {
 })
 
 describe("showAccounts (Accounts UI, no Create/Rename, zero-account empty state, default promotion)", () => {
-  it("lists Accounts with Add account..., hides Create profile and Rename, and steps back on ESC", async () => {
+  it("lists Accounts without an Add account... row (ctrl+g only), hides Create profile and Rename, and steps back on ESC", async () => {
     const { ctx, rpc, dialogSteps, dialogSnapshots } = makePanelHarness({
       currentSessionID: "sess-1",
       rpc: {
@@ -1430,7 +1430,7 @@ describe("showAccounts (Accounts UI, no Create/Rename, zero-account empty state,
 
     expect(rpc.accounts).toHaveBeenCalledTimes(2)
     expect(dialogSnapshots[0]).toContain("Accounts")
-    expect(dialogSnapshots[0]).toContain("Add account...")
+    expect(dialogSnapshots[0]).not.toContain("Add account...")
     expect(dialogSnapshots[0]).not.toContain("Create profile")
     expect(dialogSnapshots[0]).toContain("def@example.com - default")
     expect(dialogSnapshots[0]).toContain("verified")
@@ -1521,7 +1521,7 @@ describe("showAccounts (Accounts UI, no Create/Rename, zero-account empty state,
     expect(dialogSnapshots[1]).not.toContain("Retry after review")
   })
 
-  it("shows explicit empty state instructing user to select Add account... when 0 accounts exist", async () => {
+  it("shows explicit empty state instructing user to press ctrl+g when 0 accounts exist", async () => {
     const { ctx, dialogSteps, dialogSnapshots } = makePanelHarness({
       rpc: {
         accounts: vi.fn().mockResolvedValueOnce({ accounts: [] }),
@@ -1532,8 +1532,9 @@ describe("showAccounts (Accounts UI, no Create/Rename, zero-account empty state,
     await showAccounts(ctx)
 
     expect(dialogSnapshots[0]).toContain("Accounts")
-    expect(dialogSnapshots[0]).toContain("Add account...")
-    expect(dialogSnapshots[0]).toContain("No Antigravity accounts configured")
+    expect(dialogSnapshots[0]).not.toContain("Add account...")
+    expect(dialogSnapshots[0]).toContain("No Antigravity accounts configured. Press ctrl+g to add an account.")
+    expect(dialogSnapshots[0]).toContain("ctrl+g")
   })
 
   it("shows toast naming newDefaultEmail when deleting the default account", async () => {

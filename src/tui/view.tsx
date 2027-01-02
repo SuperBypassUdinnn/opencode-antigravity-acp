@@ -61,9 +61,13 @@ export type SelectListKeyResult =
 interface ScrollBoxRef {
   readonly y?: number
   readonly height?: number
-  getChildren?(): ReadonlyArray<{ readonly y: number }>
+  getChildren?(): ReadonlyArray<{ readonly y: number; readonly height?: number }>
   scrollBy?(delta: number): void
   scrollTo?(position: number): void
+  scrollChildIntoView?(
+    child: unknown,
+    options?: { readonly align?: "nearest" | "start" | "end"; readonly inset?: number },
+  ): void
 }
 
 interface FocusInputRef {
@@ -643,6 +647,119 @@ export function renderSettingChoiceView(props: {
   })
 }
 
+const MEDIUM_CARD_CONTENT_WIDTH = 52
+const INLINE_REPO_LABEL_MAX_WIDTH = MEDIUM_CARD_CONTENT_WIDTH - "GitHub: ".length
+// Matches OpenTUI native OT_ATTR_UNDERLINE (TextAttributes.UNDERLINE).
+const TEXT_ATTR_UNDERLINE = 8
+
+interface AttrTextRef {
+  attributes?: number
+}
+
+interface ClickMouseEvent {
+  readonly modifiers?: {
+    readonly ctrl?: boolean
+    readonly alt?: boolean
+    readonly shift?: boolean
+  }
+}
+
+/** Splits a repository URL onto clean lines (preferring `/` boundaries) that fit beside
+ * `"GitHub: "` inside a medium (60-col) card while preserving the entire URL verbatim. */
+export function formatRepoLinkLines(
+  url: string,
+  maxWidth: number = INLINE_REPO_LABEL_MAX_WIDTH,
+): readonly string[] {
+  if (url.length <= maxWidth) return [url]
+  const lines: string[] = []
+  let rest = url
+  while (rest.length > maxWidth) {
+    const windowSlice = rest.slice(0, maxWidth + 1)
+    const slashIdx = windowSlice.lastIndexOf("/")
+    const breakAt = slashIdx > 0 && slashIdx < maxWidth ? slashIdx + 1 : maxWidth
+    lines.push(rest.slice(0, breakAt))
+    rest = rest.slice(breakAt)
+  }
+  if (rest.length > 0) lines.push(rest)
+  return lines
+}
+
+function renderRepoLinkRow(repoUrl: string, theme?: DialogCardTheme, onOpenRepo?: () => void) {
+  const lines = formatRepoLinkLines(repoUrl)
+  const [hovered, setHovered] = createSignal(false)
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined
+  if (getOwner() !== null) {
+    onCleanup(() => {
+      if (leaveTimer !== undefined) {
+        clearTimeout(leaveTimer)
+        leaveTimer = undefined
+      }
+    })
+  }
+  const textNodes: Array<AttrTextRef | undefined> = []
+  const applyHover = (active: boolean) => {
+    setHovered(active)
+    const attrs = active ? TEXT_ATTR_UNDERLINE : 0
+    for (const node of textNodes) {
+      if (node !== undefined) node.attributes = attrs
+    }
+  }
+  const enterHover = () => {
+    if (leaveTimer !== undefined) {
+      clearTimeout(leaveTimer)
+      leaveTimer = undefined
+    }
+    applyHover(true)
+  }
+  const leaveHover = () => {
+    if (leaveTimer !== undefined) clearTimeout(leaveTimer)
+    leaveTimer = setTimeout(() => {
+      leaveTimer = undefined
+      applyHover(false)
+    }, 0)
+  }
+  if (getOwner() !== null) {
+    createRenderEffect(() => {
+      const attrs = hovered() ? TEXT_ATTR_UNDERLINE : 0
+      for (const node of textNodes) {
+        if (node !== undefined) node.attributes = attrs
+      }
+    })
+  }
+  // Ignore modified clicks (e.g. ctrl+click) so the terminal's own hyperlink
+  // handler and onMouseUp do not open the same URL twice.
+  const handleClick = onOpenRepo !== undefined
+    ? (event?: ClickMouseEvent) => {
+        if (event?.modifiers?.ctrl || event?.modifiers?.alt || event?.modifiers?.shift) return
+        onOpenRepo()
+      }
+    : undefined
+  return (
+    <box flexDirection="row">
+      <text fg={theme?.textMuted} flexShrink={0}>{"GitHub: "}</text>
+      <box flexDirection="column" flexGrow={1} alignItems="flex-start">
+        {lines.map((line, idx) => (
+          <text
+            fg={theme?.textMuted}
+            attributes={0}
+            width={line.length}
+            wrapMode="none"
+            ref={(node: AttrTextRef) => {
+              textNodes[idx] = node
+              node.attributes = hovered() ? TEXT_ATTR_UNDERLINE : 0
+            }}
+            onMouseOver={enterHover}
+            onMouseOut={leaveHover}
+            onMouseUp={handleClick}
+          >
+            <a href={repoUrl}>{line}</a>
+          </text>
+        ))}
+      </box>
+    </box>
+  )
+}
+
 /** Renders the main dashboard menu card with navigable areas, credit/repo link,
  * and an optional upstream-only fork-upgrade recommendation notice. */
 export function renderDashboardMenuView(props: {
@@ -752,16 +869,7 @@ export function renderDashboardMenuView(props: {
           {creditLines.map((line) => (
             <text fg={props.theme?.textMuted} wrapMode="word">{line}</text>
           ))}
-          {hasRepoUrl ? (
-            <box flexDirection="row">
-              <text fg={props.theme?.textMuted} flexShrink={0}>{"GitHub: "}</text>
-              <box flexGrow={1}>
-                <text fg={props.theme?.textMuted} wrapMode="char">
-                  <a href={props.repoUrl!}>{props.repoUrl!}</a>
-                </text>
-              </box>
-            </box>
-          ) : null}
+          {hasRepoUrl ? renderRepoLinkRow(props.repoUrl!, props.theme, props.onOpenRepo) : null}
           {noticeLines.map((line) => (
             <text fg={props.theme?.textBase} wrapMode="word">{line}</text>
           ))}
@@ -785,6 +893,7 @@ export function renderSelectListView(props: {
   readonly options: readonly SelectListOption[]
   readonly initialValue?: string
   readonly placeholder?: string
+  readonly emptyMessage?: string
   readonly compactRows?: boolean
   readonly actions?: readonly SelectListAction[]
   readonly theme?: DialogCardTheme
@@ -804,10 +913,18 @@ export function renderSelectListView(props: {
   const scrollToFocused = (index: number) => {
     if (scrollRef === undefined) return
     const target = scrollRef.getChildren?.()[index]
-    if (target === undefined || typeof scrollRef.y !== "number" || typeof scrollRef.height !== "number") return
+    if (target === undefined) return
+    if (typeof scrollRef.scrollChildIntoView === "function") {
+      scrollRef.scrollChildIntoView(target, { align: "nearest" })
+      if (index === 0) scrollRef.scrollTo?.(0)
+      return
+    }
+    if (typeof scrollRef.y !== "number" || typeof scrollRef.height !== "number") return
     const relativeY = target.y - scrollRef.y
-    if (relativeY >= scrollRef.height) {
-      scrollRef.scrollBy?.(relativeY - scrollRef.height + 1)
+    const targetHeight = typeof target.height === "number" && target.height > 0 ? target.height : 1
+    const bottomY = relativeY + targetHeight
+    if (bottomY > scrollRef.height) {
+      scrollRef.scrollBy?.(bottomY - scrollRef.height)
     } else if (relativeY < 0) {
       scrollRef.scrollBy?.(relativeY)
       if (index === 0) scrollRef.scrollTo?.(0)
@@ -877,7 +994,11 @@ export function renderSelectListView(props: {
     },
     fallback: (
       <box paddingLeft={1} paddingRight={1}>
-        <text fg={props.theme?.textMuted}>No matching items</text>
+        <text fg={props.theme?.textMuted} wrapMode="word">
+          {props.options.length === 0 && props.emptyMessage !== undefined && props.emptyMessage !== ""
+            ? props.emptyMessage
+            : "No matching items"}
+        </text>
       </box>
     ),
     children: (option: SelectListOption, idx: () => number) => {
@@ -893,7 +1014,6 @@ export function renderSelectListView(props: {
         return (
           <box
             flexDirection="row"
-            gap={1}
             paddingLeft={1}
             paddingRight={1}
             backgroundColor={focusedIndex() === idx() ? props.theme?.footerBg : undefined}
@@ -909,7 +1029,7 @@ export function renderSelectListView(props: {
             </text>
             <text fg={props.theme?.textBase} flexShrink={0}>{option.title}</text>
             {option.description !== undefined && option.description !== "" ? (
-              <box flexGrow={1}>
+              <box flexGrow={1} paddingLeft={1}>
                 <text fg={props.theme?.textMuted} wrapMode="word">{option.description}</text>
               </box>
             ) : null}
@@ -986,9 +1106,22 @@ export function renderSelectListView(props: {
       </box>
       <scrollbox
         maxHeight={12}
-        scrollbarOptions={{ visible: false }}
+        horizontalScrollbarOptions={{ visible: false }}
+        verticalScrollbarOptions={{
+          showArrows: false,
+          trackOptions: {
+            foregroundColor: props.theme?.textMuted,
+            backgroundColor: props.theme?.footerBg,
+          },
+        }}
         ref={(node: ScrollBoxRef) => {
           scrollRef = node
+          if (initialIndex > 0) {
+            setTimeout(() => {
+              if (scrollRef !== node) return
+              scrollToFocused(focusedIndex())
+            }, 1)
+          }
         }}
       >
         {rows}

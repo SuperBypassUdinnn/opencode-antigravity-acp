@@ -399,6 +399,7 @@ async function openSelectCard(
     readonly options: readonly SelectListOption[]
     readonly current?: string
     readonly placeholder?: string
+    readonly emptyMessage?: string
     readonly compactRows?: boolean
     readonly size?: DialogSize
     readonly actions?: ReadonlyArray<{
@@ -439,6 +440,7 @@ async function openSelectCard(
         options: opts.options,
         initialValue: opts.current,
         placeholder: opts.placeholder,
+        emptyMessage: opts.emptyMessage,
         compactRows: opts.compactRows,
         actions: opts.actions?.map((action) => ({
           id: action.id,
@@ -1403,8 +1405,8 @@ async function deleteAccountAction(
   }
 }
 
-/** Accounts: nested loops (Accounts list <-> Account actions) with Add account...
- * primary action, no Create profile or Rename actions, and explicit empty state. */
+/** Accounts: nested loops (Accounts list <-> Account actions) with ctrl+g to add
+ * accounts, no Create profile or Rename actions, and an explicit empty state. */
 export async function showAccounts(ctx: DashboardContext): Promise<void> {
   const { rpc, ui, currentSessionID } = ctx
   let selectedAccountID: string | undefined
@@ -1430,11 +1432,6 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
         value: account.id,
         description: formatAccountDescription(account),
       }
-    })
-    options.push({
-      title: "Add account...",
-      value: ADD_ACCOUNT_VALUE,
-      description: accounts.length === 0 ? NO_ACCOUNT_EMPTY_MESSAGE : "Sign in to add or refresh an Antigravity account",
     })
     if (selectedAccountID !== undefined && !options.some((option) => option.value === selectedAccountID)) {
       selectedAccountID = undefined
@@ -1473,6 +1470,7 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
       title: "Accounts",
       current: selectedAccountID,
       options,
+      emptyMessage: "No Antigravity accounts configured. Press ctrl+g to add an account.",
       compactRows: true,
       size: "medium",
       actions,
@@ -1481,8 +1479,7 @@ export async function showAccounts(ctx: DashboardContext): Promise<void> {
       await clearPendingAccount(ctx)
       continue
     }
-    if (triggered === "add" || choice === ADD_ACCOUNT_VALUE) {
-      selectedAccountID = ADD_ACCOUNT_VALUE
+    if (triggered === "add") {
       await showAddAccount(ctx)
       continue
     }

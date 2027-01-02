@@ -33,6 +33,7 @@ vi.mock("@opentui/solid/jsx-dev-runtime", () => ({
 import {
   DIALOG_CARD_INSET,
   filterSelectListOptions,
+  formatRepoLinkLines,
   renderAlertView,
   renderConfirmView,
   renderDashboardMenuView,
@@ -772,6 +773,92 @@ describe("renderDashboardMenuView", () => {
     keyboardHandlers[0]!(makeKey({ name: "return" }))
     expect(onSelect).toHaveBeenCalledWith("fork-upgrade")
   })
+
+  it("keeps the full GitHub URL split cleanly at slash boundaries, underlines all lines only on hover, and ignores ctrl+click in onMouseUp", () => {
+    const longUrl = "https://github.com/example-owner-name/opencode-antigravity-provider"
+    expect(formatRepoLinkLines("https://github.com/example/repo")).toEqual([
+      "https://github.com/example/repo",
+    ])
+    expect(formatRepoLinkLines(longUrl)).toEqual([
+      "https://github.com/example-owner-name/",
+      "opencode-antigravity-provider",
+    ])
+
+    const onOpenRepo = vi.fn()
+    vi.useFakeTimers()
+    try {
+      createRoot((dispose) => {
+        const node = renderDashboardMenuView({
+          title: "Antigravity dashboard",
+          options: [{ value: "status", title: "Status", description: "ok" }],
+          repoUrl: longUrl,
+          theme: THEME,
+          onSelect: vi.fn(),
+          onOpenRepo,
+          onCancel: vi.fn(),
+        }) as unknown as MockNode
+
+        const links = collectNodes(node, (n) => n.type === "a")
+        expect(links).toHaveLength(2)
+        expect(links.map(textOf).join("")).toBe(longUrl)
+        for (const link of links) {
+          expect(link.props.href).toBe(longUrl)
+          expect(link.props.style).toBeUndefined()
+          expect(textOf(link).length).toBeLessThanOrEqual(44)
+        }
+        const linkTexts = collectNodes(
+          node,
+          (n) => n.type === "text" && collectNodes(n, (c) => c.type === "a").length > 0,
+        )
+        expect(linkTexts).toHaveLength(2)
+        // Tight hit-box: container aligns start with no hover handler; each text width matches its line length.
+        const linkColumn = collectNodes(
+          node,
+          (n) => n.type === "box" && n.props.flexDirection === "column" && n.props.alignItems === "flex-start",
+        )[0]
+        expect(linkColumn).toBeDefined()
+        expect(linkColumn?.props.onMouseOver).toBeUndefined()
+        expect(linkColumn?.props.onMouseOut).toBeUndefined()
+        expect(linkTexts[0]?.props.width).toBe("https://github.com/example-owner-name/".length)
+        expect(linkTexts[1]?.props.width).toBe("opencode-antigravity-provider".length)
+        expect(linkTexts[0]?.props.wrapMode).toBe("none")
+        expect(linkTexts[1]?.props.wrapMode).toBe("none")
+        const refs = [{ attributes: -1 }, { attributes: -1 }]
+        ;(linkTexts[0]!.props.ref as (n: { attributes: number }) => void)(refs[0]!)
+        ;(linkTexts[1]!.props.ref as (n: { attributes: number }) => void)(refs[1]!)
+        // Not hovered: no underline on either line.
+        expect(refs.map((r) => r.attributes)).toEqual([0, 0])
+
+        // Hovering line 2 underlines both lines simultaneously.
+        ;(linkTexts[1]!.props.onMouseOver as () => void)()
+        expect(refs.map((r) => r.attributes)).toEqual([8, 8])
+
+        // Moving from line 2 to line 1 keeps both underlined with no flicker.
+        ;(linkTexts[1]!.props.onMouseOut as () => void)()
+        ;(linkTexts[0]!.props.onMouseOver as () => void)()
+        vi.runAllTimers()
+        expect(refs.map((r) => r.attributes)).toEqual([8, 8])
+
+        // Leaving the link clears underline on both lines.
+        ;(linkTexts[0]!.props.onMouseOut as () => void)()
+        vi.runAllTimers()
+        expect(refs.map((r) => r.attributes)).toEqual([0, 0])
+
+        // Ctrl+click is ignored by onMouseUp (left to terminal handler); plain click opens once.
+        ;(linkTexts[0]!.props.onMouseUp as (event?: { modifiers?: { ctrl?: boolean } }) => void)({
+          modifiers: { ctrl: true },
+        })
+        expect(onOpenRepo).not.toHaveBeenCalled()
+        ;(linkTexts[1]!.props.onMouseUp as (event?: { modifiers?: { ctrl?: boolean } }) => void)({
+          modifiers: { ctrl: false },
+        })
+        expect(onOpenRepo).toHaveBeenCalledTimes(1)
+        dispose()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("renderSelectListView", () => {
@@ -828,6 +915,116 @@ describe("renderSelectListView", () => {
 
       keyboardHandlers[0]!(makeKey({ name: "escape" }))
       expect(onCancel).toHaveBeenCalledTimes(1)
+      dispose()
+    })
+  })
+
+  it("aligns compact row indentation without row gap, enables auto vertical scrollbar, renders emptyMessage, and scrolls full multi-line items into view", () => {
+    createRoot((dispose) => {
+      const compactNode = renderSelectListView({
+        title: "Accounts",
+        options: [{ value: "a", title: "alice@example.com", description: "verified" }],
+        compactRows: true,
+        theme: THEME,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      }) as unknown as MockNode
+
+      const scrollbox = collectNodes(compactNode, (n) => n.type === "scrollbox")[0]
+      expect(scrollbox?.props.horizontalScrollbarOptions).toEqual({ visible: false })
+      expect(scrollbox?.props.verticalScrollbarOptions).toMatchObject({
+        showArrows: false,
+        trackOptions: {
+          foregroundColor: THEME.textMuted,
+          backgroundColor: THEME.footerBg,
+        },
+      })
+
+      const row = collectNodes(compactNode, (n) => n.type === "box" && n.props.flexDirection === "row" && n.props.paddingLeft === 1 && n.props.paddingRight === 1 && typeof n.props.onMouseUp === "function")[0]
+      expect(row).toBeDefined()
+      expect(row!.props.gap).toBeUndefined()
+      const descBox = collectNodes(row, (n) => n.type === "box" && n.props.flexGrow === 1)[0]
+      expect(descBox).toBeDefined()
+      expect(descBox!.props.paddingLeft).toBe(1)
+      dispose()
+    })
+
+    createRoot((dispose) => {
+      const emptyNode = renderSelectListView({
+        title: "Accounts",
+        options: [],
+        emptyMessage: "No Antigravity accounts configured. Press ctrl+g to add an account.",
+        theme: THEME,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      }) as unknown as MockNode
+      const fallbackText = collectNodes(emptyNode, (n) => n.type === "text").map(textOf).join(" ")
+      expect(fallbackText).toContain("Press ctrl+g to add an account.")
+      dispose()
+    })
+
+    // Test height-aware scrolling when moving down to a multi-line option (fallback path + scrollChildIntoView path).
+    keyboardHandlers.length = 0
+    const scrolledBy: number[] = []
+    const childTargets = [
+      { y: 0, height: 3 },
+      { y: 3, height: 4 },
+      { y: 7, height: 4 },
+      { y: 11, height: 4 },
+    ]
+    createRoot((dispose) => {
+      const node = renderSelectListView({
+        title: "Settings",
+        options: [
+          { value: "k0", title: "K0", description: "desc 0" },
+          { value: "k1", title: "K1", description: "desc 1" },
+          { value: "k2", title: "K2", description: "desc 2" },
+          { value: "k3", title: "K3", description: "desc 3" },
+        ],
+        theme: THEME,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      }) as unknown as MockNode
+      const sb = collectNodes(node, (n) => n.type === "scrollbox")[0]
+      const sbRef = sb?.props.ref as (node: unknown) => void
+      sbRef({
+        y: 0,
+        height: 12,
+        getChildren: () => childTargets,
+        scrollBy: (delta: number) => scrolledBy.push(delta),
+        scrollTo: vi.fn(),
+      })
+      keyboardHandlers[0]!(makeKey({ name: "down" })) // idx 1: bottomY=7 <= 12
+      keyboardHandlers[0]!(makeKey({ name: "down" })) // idx 2: bottomY=11 <= 12
+      keyboardHandlers[0]!(makeKey({ name: "down" })) // idx 3: y=11 < 12, bottomY=15 > 12 -> scrollBy(3)
+      expect(scrolledBy).toEqual([3])
+      dispose()
+    })
+
+    keyboardHandlers.length = 0
+    const scrollChildIntoView = vi.fn()
+    createRoot((dispose) => {
+      const node = renderSelectListView({
+        title: "Settings",
+        options: [
+          { value: "k0", title: "K0", description: "desc 0" },
+          { value: "k1", title: "K1", description: "desc 1" },
+        ],
+        theme: THEME,
+        onSelect: vi.fn(),
+        onCancel: vi.fn(),
+      }) as unknown as MockNode
+      const sb = collectNodes(node, (n) => n.type === "scrollbox")[0]
+      const sbRef = sb?.props.ref as (node: unknown) => void
+      sbRef({
+        y: 0,
+        height: 12,
+        getChildren: () => childTargets,
+        scrollChildIntoView,
+        scrollTo: vi.fn(),
+      })
+      keyboardHandlers[0]!(makeKey({ name: "down" }))
+      expect(scrollChildIntoView).toHaveBeenCalledWith(childTargets[1], { align: "nearest" })
       dispose()
     })
   })
