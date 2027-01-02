@@ -212,4 +212,6 @@ Run the two-axis `code-review` check and resolve blocking findings before commit
 ### Git & Operational Constraints
 
 - No uninstructed git actions: never create commits, push branches, or open or merge pull requests unless the user commands it in the current turn.
+- Branch naming: use descriptive Conventional prefixes (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>`, `refactor/<slug>`) off `main`; never commit feature work directly to `main`.
+- One-problem PR scope and issue tracking: each PR addresses exactly one problem or approved plan and links its tracking issue (or `Fixes #<id>` when closing one); split unrelated changes into separate branches and PRs.
 - No PR to `main` for unfinished work: experimental or in-progress commits stay on their feature branches; a PR targeting `main` lands only when the referenced feature log or plan is fully resolved and verified end-to-end.
