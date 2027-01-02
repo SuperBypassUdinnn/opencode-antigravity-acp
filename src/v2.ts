@@ -1030,7 +1030,7 @@ export const AntigravityV2Plugin = Plugin.define({
         editor.add({
           info: {
             ...Provider.Info.empty(Provider.ID.make(ACP_PROVIDER_ID)),
-            name: "Antigravity ACP",
+            name: "Antigravity",
             package: GOOGLE_PACKAGE,
             settings: providerSettings,
           },
@@ -1038,6 +1038,9 @@ export const AntigravityV2Plugin = Plugin.define({
         })
       } else {
         editor.update(ACP_PROVIDER_ID, (target) => {
+          if (!target.name || target.name === ACP_PROVIDER_ID) {
+            target.name = "Antigravity"
+          }
           target.package = GOOGLE_PACKAGE
           target.settings = providerSettings
         })

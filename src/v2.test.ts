@@ -374,6 +374,7 @@ describe("AntigravityV2Plugin ACP-only setup", () => {
   it("registers the native google provider package with dummy settings and http.request short-circuit", async () => {
     const adapter = await host()
     const acpProvider = adapter.providers.get("antigravity-provider")
+    expect(acpProvider?.name).toBe("Antigravity")
     expect(acpProvider?.package).toBe("@opencode/ai/providers/google")
     expect(acpProvider?.settings).toEqual({
       apiKey: "antigravity-provider-token",

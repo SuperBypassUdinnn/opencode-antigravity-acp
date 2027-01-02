@@ -1009,7 +1009,7 @@ export const AntigravityTuiPlugin = {
         providerID: ACP_PROVIDER_ID,
         auth: {
           id: ACP_PROVIDER_ID,
-          name: "Antigravity (ACP)",
+          name: "Antigravity",
           category: "Popular",
           searchText: "antigravity agy gemini google acp account",
           status: () => {
